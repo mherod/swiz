@@ -1,11 +1,12 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test"
-import { mkdtemp, realpath, rm, symlink, unlink, utimes } from "node:fs/promises"
+import { mkdtemp, realpath, rm, symlink, truncate, unlink, utimes } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getGitClient } from "./git/client.ts"
 import {
   captureEditSnapshot,
   editSnapshotStats,
+  MAX_CONTENT_HASH_BYTES,
   resetEditSnapshotCacheForTests,
 } from "./session-edit-snapshot.ts"
 
@@ -141,5 +142,24 @@ describe("captureEditSnapshot", () => {
     ])
     expect(snapshot[join(dir, "missing/nested.txt")]).toBeNull()
     expect(snapshot[join(dir, "a.txt")]).toEndWith(`:${sha256("alpha")}`)
+  })
+
+  test("fingerprints files over 64 MiB by stat metadata without aborting observation", async () => {
+    const dir = await createRepo({ "a.txt": "alpha", "video.mp4": "" })
+    const bigPath = join(dir, "video.mp4")
+    await truncate(bigPath, MAX_CONTENT_HASH_BYTES + 1024)
+
+    const first = await captureEditSnapshot(dir)
+    const second = await captureEditSnapshot(dir)
+
+    expect(first[join(dir, "a.txt")]).toEndWith(`:${sha256("alpha")}`)
+    expect(first[bigPath]).toContain(`:stat:${MAX_CONTENT_HASH_BYTES + 1024}:`)
+    expect(second).toEqual(first)
+    expect(editSnapshotStats()).toEqual({ hashed: 2, reused: 2 })
+
+    await truncate(bigPath, MAX_CONTENT_HASH_BYTES + 2048)
+    const afterResize = await captureEditSnapshot(dir)
+    expect(afterResize[bigPath]).not.toBe(first[bigPath])
+    expect(afterResize[bigPath]).toContain(`:stat:${MAX_CONTENT_HASH_BYTES + 2048}:`)
   })
 })

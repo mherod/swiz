@@ -260,16 +260,14 @@ export async function evaluateUserpromptsubmitJbcontextSearch(
     return {}
   }
 
-  const configured = await isJbcontextConfigured({
-    projectPath: cwd,
-    requireProjectIndexed: false,
-  })
-  if (!configured) {
-    return {}
-  }
-
-  const binaryPath = await resolveJbcontextBinary()
-  if (!binaryPath) {
+  const [configured, binaryPath] = await Promise.all([
+    isJbcontextConfigured({
+      projectPath: cwd,
+      requireProjectIndexed: false,
+    }),
+    resolveJbcontextBinary(),
+  ])
+  if (!configured || !binaryPath) {
     return {}
   }
 

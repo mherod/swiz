@@ -104,7 +104,7 @@ export async function fetchSessionDivergenceFromDaemon(
 ): Promise<unknown> {
   const data = await postDaemonJson<{ snapshot?: { divergence?: unknown } }>(
     "/status-line/snapshot",
-    { cwd, sessionId },
+    { cwd, sessionId, divergenceOnly: true },
     options
   )
   return data?.snapshot?.divergence ?? null

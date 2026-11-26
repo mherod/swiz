@@ -129,8 +129,9 @@ ownership. This observation does not acquire a reservation or lock the filesyste
 Coverage requires both tool hooks, a stable call ID and a Git working directory.
 Snapshots include tracked and non-ignored untracked files under the hook cwd;
 explicit edit-tool targets also include ignored files within that directory.
-Each snapshot is bounded to 100,000 files and 64 MiB per file; exceeding a bound
-reports incomplete coverage. External editors, writes outside the observed
+Each snapshot is bounded to 100,000 files (exceeding the file count reports
+incomplete coverage); files over 64 MiB are fingerprinted by stat metadata
+(mode, size, and mtime) instead of content-hashing. External editors, writes outside the observed
 directory, ignored files changed by opaque scripts, and detached processes with
 no matching completion cannot be reliably attributed by these hooks. Concurrent
 external writers must still be coordinated separately. A hook-disabled runtime

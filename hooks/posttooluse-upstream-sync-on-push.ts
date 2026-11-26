@@ -24,7 +24,7 @@
 // Dual-mode: exports a SwizShellHook for inline dispatch and remains
 // executable as a standalone script for backwards compatibility and testing.
 
-import { resolveProjectIdentity } from "../src/project-identity.ts"
+import { resolveProjectIdentityResolution } from "../src/project-identity.ts"
 import { runSwizHookAsMain, type SwizHookOutput, type SwizShellHook } from "../src/SwizHook.ts"
 import type { ShellHookInput } from "../src/schemas.ts"
 import { swizUpstreamSyncDriftCooldownPath } from "../src/temp-paths.ts"
@@ -101,14 +101,15 @@ async function markDriftCooldown(repoKey: string): Promise<void> {
 }
 
 async function maybeTriggerDriftSync(cwd: string): Promise<void> {
-  const status = await fetchGitStatusFromDaemon(cwd, { timeoutMs: 300 })
-  if (!status) return
-
-  const defaultBranch = await getDefaultBranch(cwd)
-  if (!isDefaultBranchDrifted(status, defaultBranch)) return
-
-  const { repoKey } = await resolveProjectIdentity(cwd)
+  const { isGitRepo, repoKey } = await resolveProjectIdentityResolution(cwd)
+  if (!isGitRepo) return
   if (await isDriftCooldownActive(repoKey)) return
+
+  const [status, defaultBranch] = await Promise.all([
+    fetchGitStatusFromDaemon(cwd, { timeoutMs: 300 }),
+    getDefaultBranch(cwd),
+  ])
+  if (!isDefaultBranchDrifted(status, defaultBranch)) return
 
   await markDriftCooldown(repoKey)
   await triggerDaemonSync(cwd)

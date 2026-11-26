@@ -308,4 +308,28 @@ describe("compliance routes", () => {
       restore()
     }
   })
+
+  test("divergenceOnly skips full status-line snapshot resolution", async () => {
+    let snapshotCalls = 0
+    const ctx = createContext()
+    ctx.resolveSnapshot = async () => {
+      snapshotCalls++
+      return snapshot()
+    }
+    const request = new Request("http://daemon/status-line/snapshot", {
+      method: "POST",
+      body: JSON.stringify({
+        cwd: "/repo/divergence-only",
+        sessionId: "sess-1",
+        divergenceOnly: true,
+      }),
+    })
+
+    const res = await handleStatusLineSnapshot(request, ctx)
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(snapshotCalls).toBe(0)
+    expect(body).toHaveProperty("snapshot.divergence")
+  })
 })

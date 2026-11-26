@@ -36,22 +36,48 @@ export function resolveAbsoluteHomePath(homeDir: string | null | undefined): str
   return withoutTrailingSeparators
 }
 
-function splitNullTerminatedPaths(output: string): string[] {
+const PATHSPEC_CHUNK_SIZE = 200
+
+export function splitNullTerminatedPaths(output: string): string[] {
   return output.split("\0").filter(Boolean)
 }
 
-export async function findStagedHomePathMatches(cwd: string, homePath: string): Promise<string[]> {
+export async function getStagedAddedOrModifiedPaths(cwd: string): Promise<string[]> {
   const stagedOutput = await git(
     ["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
     cwd
   )
-  const stagedPaths = new Set(splitNullTerminatedPaths(stagedOutput))
-  if (stagedPaths.size === 0) return []
+  return splitNullTerminatedPaths(stagedOutput)
+}
 
-  const matchingOutput = await git(["grep", "--cached", "-F", "-l", "-z", "-e", homePath], cwd)
-  return splitNullTerminatedPaths(matchingOutput)
-    .filter((path) => stagedPaths.has(path))
-    .sort()
+export async function findStagedHomePathMatches(
+  cwd: string,
+  homePath: string,
+  precomputedStagedPaths?: readonly string[]
+): Promise<string[]> {
+  const stagedList = precomputedStagedPaths
+    ? [...new Set(precomputedStagedPaths.filter(Boolean))]
+    : await getStagedAddedOrModifiedPaths(cwd)
+  if (stagedList.length === 0) return []
+
+  const stagedPaths = new Set(stagedList)
+  // `git diff --cached --name-only` always emits paths relative to the repo root;
+  // run `git grep` from the toplevel so pathspecs resolve even when `cwd` is a subdir.
+  const repoRoot = (await git(["rev-parse", "--show-toplevel"], cwd)) || cwd
+  const matches = new Set<string>()
+
+  for (let i = 0; i < stagedList.length; i += PATHSPEC_CHUNK_SIZE) {
+    const chunk = stagedList.slice(i, i + PATHSPEC_CHUNK_SIZE)
+    const matchingOutput = await git(
+      ["--literal-pathspecs", "grep", "--cached", "-F", "-l", "-z", "-e", homePath, "--", ...chunk],
+      repoRoot
+    )
+    for (const path of splitNullTerminatedPaths(matchingOutput)) {
+      if (stagedPaths.has(path)) matches.add(path)
+    }
+  }
+
+  return [...matches].sort()
 }
 
 export function formatStagedHomePathDenyReason(paths: string[]): string {

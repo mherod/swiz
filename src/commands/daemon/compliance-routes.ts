@@ -123,22 +123,15 @@ export function resolveComplianceDurationSeconds(
   return Math.floor((Date.now() - entry.current.at) / 1000)
 }
 
-export async function handleStatusLineSnapshot(
-  req: Request,
+async function buildFullStatusLineSnapshot(
+  cwd: string,
+  sessionId: string | null,
   ctx: ComplianceRoutesContext
 ): Promise<Response> {
-  const body = (await req.json().catch(() => null)) as {
-    cwd?: string
-    sessionId?: string | null
-  } | null
-  if (typeof body?.cwd !== "string" || !body.cwd) {
-    return Response.json({ error: "Missing required field: cwd" }, { status: 400 })
-  }
-  const sessionId = body?.sessionId ?? null
   const [snapshot, taskCounts, divergence] = await Promise.all([
-    ctx.resolveSnapshot(body.cwd, sessionId),
-    resolveTaskCountsFromCache(sessionId, body.cwd, ctx.taskStateCache),
-    resolveDivergenceSnapshot(sessionId, body.cwd, ctx),
+    ctx.resolveSnapshot(cwd, sessionId),
+    resolveTaskCountsFromCache(sessionId, cwd, ctx.taskStateCache),
+    resolveDivergenceSnapshot(sessionId, cwd, ctx),
   ])
   const complianceDurationLabel = sessionId
     ? resolveComplianceDurationLabel(sessionId, ctx.sessionComplianceState)
@@ -149,7 +142,7 @@ export async function handleStatusLineSnapshot(
   // Match on canonical project root, not raw string equality — the status line
   // reports from whatever cwd the session is in, which is often a subdirectory
   // of the registered repo root (#717).
-  const syncEntry = ctx.upstreamSyncRegistry.findActiveForCwd(body.cwd)
+  const syncEntry = ctx.upstreamSyncRegistry.findActiveForCwd(cwd)
   const issueSyncStale = syncEntry
     ? syncEntry.lastSyncAt === null || Date.now() - syncEntry.lastSyncAt > STALE_SYNC_THRESHOLD_MS
     : null
@@ -168,6 +161,26 @@ export async function handleStatusLineSnapshot(
       divergence,
     },
   })
+}
+
+export async function handleStatusLineSnapshot(
+  req: Request,
+  ctx: ComplianceRoutesContext
+): Promise<Response> {
+  const body = (await req.json().catch(() => null)) as {
+    cwd?: string
+    sessionId?: string | null
+    divergenceOnly?: boolean
+  } | null
+  if (typeof body?.cwd !== "string" || !body.cwd) {
+    return Response.json({ error: "Missing required field: cwd" }, { status: 400 })
+  }
+  const sessionId = body.sessionId ?? null
+  if (body.divergenceOnly === true) {
+    const divergence = await resolveDivergenceSnapshot(sessionId, body.cwd, ctx)
+    return Response.json({ snapshot: { divergence } })
+  }
+  return await buildFullStatusLineSnapshot(body.cwd, sessionId, ctx)
 }
 
 /**

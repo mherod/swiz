@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { evaluateNoHomePaths } from "./pretooluse-no-home-paths.ts"
+import { evaluateNoHomePaths, findStagedHomePathMatches } from "./pretooluse-no-home-paths.ts"
 
 const TEST_HOME = "/Users/example-person"
 
@@ -136,5 +136,30 @@ describe("pretooluse-no-home-paths", () => {
 
     expect(statusResult).toEqual({})
     expect(quotedResult).toEqual({})
+  })
+
+  it("ignores already-committed home paths when only clean files are staged", async () => {
+    runGit(cwd, ["config", "user.email", "test@test.com"])
+    runGit(cwd, ["config", "user.name", "Test"])
+    await stage("legacy.txt", `legacy=${TEST_HOME}/old`)
+    runGit(cwd, ["commit", "-m", "chore: seed legacy file"])
+
+    await stage("clean.txt", "safe=~/new")
+
+    expect(await findStagedHomePathMatches(cwd, TEST_HOME)).toEqual([])
+    expect(await evaluateNoHomePaths(input(cwd), { homeDir: TEST_HOME })).toEqual({})
+  })
+
+  it("matches staged files with pathspec metacharacters, spaces, and leading dashes from a subdir", async () => {
+    const trickyPaths = ["app/[id]/page.tsx", "has space.txt", "-leading.txt"]
+    for (const rel of trickyPaths) {
+      await stage(rel, `path=${TEST_HOME}/secret`)
+    }
+    const subDir = join(cwd, "nested", "subdir")
+    await mkdir(subDir, { recursive: true })
+
+    const matches = await findStagedHomePathMatches(subDir, TEST_HOME)
+
+    expect(matches).toEqual([...trickyPaths].sort())
   })
 })

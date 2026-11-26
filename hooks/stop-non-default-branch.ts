@@ -15,7 +15,7 @@ import {
   detectForkTopology,
   forkPrCreateCmd,
   forkPushCmd,
-  ghJson,
+  ghJsonViaDaemon,
   git,
   hasGhCli,
 } from "../src/git-helpers.ts"
@@ -53,11 +53,14 @@ export interface OpenBranchPrState {
   pr: OpenBranchPr | null
 }
 
+const BRANCH_PR_CACHE_TTL_MS = 30_000
+
 async function getOpenBranchPrState(branch: string, cwd: string): Promise<OpenBranchPrState> {
   if (!hasGhCli() || !branch) return { known: false, pr: null }
-  const prs = await ghJson<OpenBranchPr[]>(
+  const prs = await ghJsonViaDaemon<OpenBranchPr[]>(
     ["pr", "list", "--head", branch, "--state", "open", "--json", "mergeable,number"],
-    cwd
+    cwd,
+    { ttlMs: BRANCH_PR_CACHE_TTL_MS }
   )
   if (!Array.isArray(prs)) return { known: false, pr: null }
   return { known: true, pr: prs[0] ?? null }
@@ -66,7 +69,7 @@ async function getOpenBranchPrState(branch: string, cwd: string): Promise<OpenBr
 /** Most recent merged PR whose head is this branch, or null when none (or gh unavailable). */
 async function getMergedBranchPr(branch: string, cwd: string): Promise<MergedBranchPr | null> {
   if (!hasGhCli() || !branch) return null
-  const prs = await ghJson<MergedBranchPr[]>(
+  const prs = await ghJsonViaDaemon<MergedBranchPr[]>(
     [
       "pr",
       "list",
@@ -79,7 +82,8 @@ async function getMergedBranchPr(branch: string, cwd: string): Promise<MergedBra
       "--json",
       "number,headRefOid",
     ],
-    cwd
+    cwd,
+    { ttlMs: BRANCH_PR_CACHE_TTL_MS }
   )
   return prs?.[0] ?? null
 }
@@ -225,10 +229,11 @@ export async function evaluateStopNonDefaultBranch(input: StopHookInput): Promis
 
   if (!(await isGitRepoForHookPayload(parsed, cwd))) return {}
 
-  const branch = await git(["branch", "--show-current"], cwd)
+  const [branch, defaultBranch] = await Promise.all([
+    git(["branch", "--show-current"], cwd),
+    getDefaultBranch(cwd),
+  ])
   if (!branch) return {}
-
-  const defaultBranch = await getDefaultBranch(cwd)
   if (isDefaultBranch(branch, defaultBranch)) return {}
 
   const peerHeldFiles = await resolvePeerHeldFiles(cwd, parsed.session_id)

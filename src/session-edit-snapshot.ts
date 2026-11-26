@@ -99,6 +99,8 @@ function checkDeadline(deadline: number, signal?: AbortSignal): void {
 
 /** Files up to this size are read in one call; a stream per file costs far more than the read. */
 const WHOLE_READ_MAX_BYTES = 4 * 1024 * 1024
+/** Files larger than this are fingerprinted by stat metadata so large binary assets do not abort observation. */
+export const MAX_CONTENT_HASH_BYTES = 64 * 1024 * 1024
 
 async function hashFileContent(
   file: Bun.BunFile,
@@ -139,7 +141,9 @@ async function fingerprintFile(
     const file = Bun.file(path)
     const stat = await file.stat()
     if (!stat.isFile()) return null
-    if (stat.size > 64 * 1024 * 1024) throw new Error("File exceeds observation size limit")
+    if (stat.size > MAX_CONTENT_HASH_BYTES) {
+      return `${stat.mode}:stat:${stat.size}:${stat.mtimeMs}`
+    }
     const digest = await hashFileContent(file, stat.size, deadline, signal)
     const finalStat = await Bun.file(path).stat()
     if (stat.mtimeMs !== finalStat.mtimeMs || stat.size !== finalStat.size)
@@ -272,18 +276,24 @@ export async function captureEditSnapshot(
   if (paths.length > 100_000) throw new Error("Worktree exceeds observation file limit")
   const snapshot: FileSnapshot = Object.create(null)
   let next = 0
+  let aborted = false
   const results = await Promise.allSettled(
     Array.from({ length: 16 }, async () => {
       let completed = 0
-      while (next < paths.length) {
+      while (next < paths.length && !aborted) {
         const relative = paths[next++]!
-        // Cached filesystem promises can resolve in one long microtask chain.
-        // Give HTTP handlers, cancellation and deadlines a turn between batches.
-        if (completed > 0 && completed % 32 === 0) await Bun.sleep(0)
-        checkDeadline(deadline, options.signal)
-        const observed = await observeFile(root, resolve(root, relative), deadline, options.signal)
-        if (observed) snapshot[observed.path] = observed.fingerprint
-        completed++
+        try {
+          // Cached filesystem promises can resolve in one long microtask chain.
+          // Give HTTP handlers, cancellation and deadlines a turn between batches.
+          if (completed > 0 && completed % 32 === 0) await Bun.sleep(0)
+          checkDeadline(deadline, options.signal)
+          const observed = await observeFile(root, resolve(root, relative), deadline, options.signal)
+          if (observed) snapshot[observed.path] = observed.fingerprint
+          completed++
+        } catch (error) {
+          aborted = true
+          throw error
+        }
       }
     })
   )

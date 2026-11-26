@@ -13,6 +13,7 @@ import { blockStopObj } from "../src/utils/hook-response.ts"
 import {
   findStagedHomePathMatches,
   formatStagedHomePathDenyReason,
+  getStagedAddedOrModifiedPaths,
   resolveAbsoluteHomePath,
 } from "./pretooluse-no-home-paths.ts"
 
@@ -30,15 +31,6 @@ export function isFocusedTestLine(line: string): boolean {
 const STAGED_SOURCE_RE = /\.(ts|tsx|js|jsx|mjs|cjs)$/
 /** Files excluded from focused test scanning — hook/test files legitimately reference these patterns. */
 const FOCUSED_TEST_EXCLUDE_RE = /^hooks\/|\.test\.(ts|tsx|js|jsx)$|__tests__\//
-
-async function getStagedFiles(cwd: string): Promise<string[]> {
-  const output = await git(["diff", "--cached", "--name-only", "--diff-filter=ACMR"], cwd)
-  if (!output) return []
-  return output
-    .split("\n")
-    .map((f) => f.trim())
-    .filter(Boolean)
-}
 
 async function getStagedDiff(cwd: string): Promise<string> {
   return (await git(["diff", "--cached", "-U0"], cwd)) ?? ""
@@ -112,18 +104,19 @@ export async function evaluatePrecommitStagedValidation(
 
     if (!(await isGitRepoForHookPayload(parsed, cwd, resolveGitRepo))) return {}
 
-    const stagedFiles = await getStagedFiles(cwd)
+    const stagedFiles = await getStagedAddedOrModifiedPaths(cwd)
     if (stagedFiles.length === 0) return {}
 
     const homePath = resolveAbsoluteHomePath(process.env.HOME)
-    if (homePath) {
-      const homePathMatches = await findStagedHomePathMatches(cwd, homePath)
-      if (homePathMatches.length > 0) {
-        return blockStopObj(formatStagedHomePathDenyReason(homePathMatches))
-      }
+    const [homePathMatches, diff] = await Promise.all([
+      homePath ? findStagedHomePathMatches(cwd, homePath, stagedFiles) : Promise.resolve([]),
+      getStagedDiff(cwd),
+    ])
+
+    if (homePathMatches.length > 0) {
+      return blockStopObj(formatStagedHomePathDenyReason(homePathMatches))
     }
 
-    const diff = await getStagedDiff(cwd)
     const findings = scanDiff(diff)
 
     if (findings.length === 0) return {}
