@@ -4,6 +4,7 @@ import { dirname, join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { type AgentSettingsId, getAgentSettingsPath } from "../agent-paths.ts"
 import { getAgent } from "../agents.ts"
+import { readProjectSettings, resolveProjectHooks } from "../settings.ts"
 import { spawnAndCapture } from "../test-utils/subprocess-helper.ts"
 import { runCommandInProcess } from "../utils/test-utils.ts"
 import type { PostInstallDoctorOptions } from "./doctor.ts"
@@ -14,7 +15,7 @@ import {
   daemonLaunchAgentPlistHasOpenRouterApiKey,
   redactDaemonLaunchAgentPlistSecrets,
 } from "./install/daemon-helpers.ts"
-import { installCommand } from "./install.ts"
+import { installCommand, installProjectHooks, uninstallProjectHooks } from "./install.ts"
 
 const SWIZ_DISPATCH_CMD = "command -v swiz >/dev/null 2>&1 || exit 0; swiz dispatch stop Stop"
 const STATUS_LINE_CMD = "command -v swiz >/dev/null 2>&1 || exit 0; swiz status-line"
@@ -237,6 +238,46 @@ describe("daemon LaunchAgent environment", () => {
     } finally {
       if (original !== undefined) process.env[DAEMON_OPENROUTER_API_KEY_ENV] = original
     }
+  })
+})
+
+describe("install project hooks", () => {
+  it("round-trips managed project hooks without rewriting a repeat install", async () => {
+    const home = await mkdtemp(join(tmpdir(), "swiz-project-hooks-"))
+    const path = join(home, ".swiz/config.json")
+    const script = join(home, "custom-hook.ts")
+    await Bun.write(script, "export {}\n")
+    const custom = { event: "postToolUse", matcher: "Edit", hooks: [{ file: "custom-hook.ts" }] }
+    const customEmpty = { event: "preCommit", matcher: "Edit", hooks: [] }
+    const original = { hooks: [custom], collaborationMode: "solo" }
+    await writeJson(path, original)
+
+    await installProjectHooks(home, false)
+    const managed = ["commitMsg", "preCommit", "prePush"].map((event) => ({ event, hooks: [] }))
+    expect(await Bun.file(path).json()).toEqual({ ...original, hooks: [custom, ...managed] })
+    await writeJson(path, { ...original, hooks: [custom, ...managed, customEmpty] })
+    const before = await Bun.file(path).text()
+    const backup = await Bun.file(`${path}.bak`).text()
+
+    const preview = await runInstall(["--dry-run"], home)
+    expect(preview.exitCode, preview.stderr).toBe(0)
+    expect(preview.stdout.split("\n").find((line) => line.includes("Project hooks:"))).toContain(
+      "Project hooks: already configured in .swiz/config.json"
+    )
+    await installProjectHooks(home, false)
+    expect(await Bun.file(path).text()).toBe(before)
+    expect(await Bun.file(`${path}.bak`).text()).toBe(backup)
+
+    const persisted = await readProjectSettings(home, { strict: true })
+    expect(resolveProjectHooks(persisted?.hooks ?? [], home)).toEqual({
+      resolved: [{ ...custom, hooks: [{ file: script }] }],
+      warnings: [],
+    })
+
+    await uninstallProjectHooks(home, true)
+    expect(await Bun.file(path).text()).toBe(before)
+    await uninstallProjectHooks(home, false)
+    expect(await Bun.file(path).json()).toEqual({ ...original, hooks: [custom, customEmpty] })
   })
 })
 

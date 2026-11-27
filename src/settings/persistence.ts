@@ -458,13 +458,13 @@ function normalizeProjectHooks(raw: unknown[]): HookGroup[] {
           typeof (h as Record<string, any>).file === "string"
       )
       .map(mapFileHookDef)
-    if (hooks.length > 0) {
-      groups.push({
-        event: g.event,
-        ...(typeof g.matcher === "string" ? { matcher: g.matcher } : {}),
-        hooks,
-      })
-    }
+    // Explicit empty groups are persisted installer state. Invalid entries still drop out.
+    if (g.hooks.length > 0 && hooks.length === 0) continue
+    groups.push({
+      event: g.event,
+      ...(typeof g.matcher === "string" ? { matcher: g.matcher } : {}),
+      hooks,
+    })
   }
   return groups
 }

@@ -284,13 +284,14 @@ async function uninstallHooksForTargets(args: string[], opts: InstallRunOptions)
   }
 }
 
-async function installProjectHooks(dryRun: boolean): Promise<void> {
-  const settings = await readProjectSettings(process.cwd())
+const MANAGED_PROJECT_HOOK_EVENTS = ["commitMsg", "preCommit", "prePush"]
+
+export async function installProjectHooks(cwd: string, dryRun: boolean): Promise<void> {
+  const settings = await readProjectSettings(cwd)
   if (!settings) return
 
-  const requiredEvents = ["commitMsg", "preCommit", "prePush"]
   const existingEvents = new Set((settings.hooks ?? []).map((g) => g.event))
-  const missingEvents = requiredEvents.filter((e) => !existingEvents.has(e))
+  const missingEvents = MANAGED_PROJECT_HOOK_EVENTS.filter((e) => !existingEvents.has(e))
 
   if (missingEvents.length === 0) {
     console.log(`  ${DIM}Project hooks: already configured in .swiz/config.json${RESET}\n`)
@@ -309,19 +310,21 @@ async function installProjectHooks(dryRun: boolean): Promise<void> {
     newHooks.push({ event, hooks: [] })
   }
 
-  await writeProjectSettings(process.cwd(), { hooks: newHooks })
+  await writeProjectSettings(cwd, { hooks: newHooks })
   console.log(
     `  ${GREEN}✓${RESET} Project hooks configured in .swiz/config.json (${missingEvents.join(", ")})\n`
   )
 }
 
-async function uninstallProjectHooks(dryRun: boolean): Promise<void> {
-  const settings = await readProjectSettings(process.cwd())
+export async function uninstallProjectHooks(cwd: string, dryRun: boolean): Promise<void> {
+  const settings = await readProjectSettings(cwd)
   if (!settings?.hooks?.length) return
 
-  const managedEvents = new Set(["commitMsg", "preCommit", "prePush"])
   const pruned = settings.hooks.filter(
-    (g) => !(managedEvents.has(g.event) && (!g.hooks || g.hooks.length === 0))
+    (g) =>
+      g.hooks.length > 0 ||
+      g.matcher !== undefined ||
+      !MANAGED_PROJECT_HOOK_EVENTS.includes(g.event)
   )
   const removedCount = settings.hooks.length - pruned.length
 
@@ -337,7 +340,7 @@ async function uninstallProjectHooks(dryRun: boolean): Promise<void> {
     return
   }
 
-  await writeProjectSettings(process.cwd(), { hooks: pruned })
+  await writeProjectSettings(cwd, { hooks: pruned })
   console.log(
     `  ${YELLOW}✗${RESET} Project hooks: removed ${removedCount} managed group(s) from .swiz/config.json\n`
   )
@@ -378,7 +381,7 @@ async function runUninstallMode(
   await uninstallShellShimStep(args, opts)
   await uninstallHooksForTargets(args, opts)
   const fullUninstall = isFullUninstall(args, opts)
-  if (fullUninstall) await uninstallProjectHooks(opts.dryRun)
+  if (fullUninstall) await uninstallProjectHooks(process.cwd(), opts.dryRun)
   if (!opts.dryRun && fullUninstall) await pauseSessionstartSelfHeal()
   if (opts.dryRun) console.log("  No changes written.\n")
 }
@@ -396,7 +399,7 @@ async function runInstallMode(
     return
   }
   await runOptionalInstallSteps(opts)
-  if (!isScopedInvocation(args, opts)) await installProjectHooks(opts.dryRun)
+  if (!isScopedInvocation(args, opts)) await installProjectHooks(process.cwd(), opts.dryRun)
   await installSwizMcpServerStep(args, opts)
   await installShellShimStep(args, opts)
   if (await installHooksForTargets(args, opts)) return
