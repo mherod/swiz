@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path"
 import { orderBy } from "lodash-es"
-import type { AgentDef } from "../../agents.ts"
+import { getAgentSettingsPath } from "../../agent-paths.ts"
+import { type AgentDef, getAgent } from "../../agents.ts"
 import { BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW } from "../../ansi.ts"
 import { isManagedSwizCommand, isSwizCommand, LEGACY_HOOK_DIRS } from "../../swiz-hook-commands.ts"
 import { formatUnifiedDiff } from "../../utils/diff-utils.ts"
@@ -68,13 +69,13 @@ async function sharedRulesStillNeeded(agent: AgentDef, targets: AgentDef[]): Pro
   if (agent.id !== "gemini" && agent.id !== "antigravity") return false
   const siblingId = agent.id === "gemini" ? "antigravity" : "gemini"
   if (targets.some((target) => target.id === siblingId)) return false
+  const sibling = getAgent(siblingId)
+  if (!sibling) return false
   const directory = dirname(agent.settingsPath)
-  const siblingPath =
-    agent.id === "gemini"
-      ? join(directory, "antigravity-cli", "hooks.json")
-      : join(dirname(directory), "settings.json")
+  const geminiDirectory = agent.id === "gemini" ? directory : dirname(directory)
+  const siblingPath = getAgentSettingsPath(siblingId, dirname(geminiDirectory))
   const settings = await readJsonFile(siblingPath)
-  return [...collectCommands(settings.hooks ?? {})].some(isManagedSwizCommand)
+  return [...collectCommands(extractOldHooks(settings, sibling))].some(isManagedSwizCommand)
 }
 
 function proposedRules(

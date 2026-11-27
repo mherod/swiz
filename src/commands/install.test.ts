@@ -124,23 +124,24 @@ describe("global stop-hook rules", () => {
     "gemini",
     "antigravity",
   ] as const)("keeps shared rules when removing %s while its sibling is installed", async (id) => {
-    const { home, agent } = await fixture(id)
+    const { home } = await fixture(id)
     const siblingId = id === "gemini" ? "antigravity" : "gemini"
-    const sibling = {
-      ...getAgent(siblingId)!,
-      settingsPath: getAgentSettingsPath(siblingId, home),
-    }
-    await Bun.write(
-      sibling.settingsPath,
-      JSON.stringify({ hooks: { Stop: [{ command: "swiz dispatch stop Stop" }] } })
-    )
     const path = join(home, ".gemini/GEMINI.md")
-    await syncGlobalStopHookRules(agent, false)
-    expect(await syncGlobalStopHookRules(sibling, false)).toEqual([])
-    expect(await syncGlobalStopHookRules(agent, false, [agent])).toEqual([])
-    expect(await Bun.file(path).text()).toContain(STOP_HOOK_GUIDANCE)
-    expect(await syncGlobalStopHookRules(agent, false, [agent, sibling])).toEqual([path])
-    expect(await Bun.file(path).text()).toBe("")
+    const userRules = "# User rules\n"
+    await Bun.write(path, userRules)
+    expect((await runInstall(["--gemini", "--antigravity", "--hooks-only"], home)).exitCode).toBe(0)
+    const installed = await Bun.file(path).text()
+    expect(installed).toContain(STOP_HOOK_GUIDANCE)
+    const siblingSettings = Bun.file(getAgentSettingsPath(siblingId, home))
+    const settingsBefore = await siblingSettings.text()
+    expect(settingsBefore).toContain("swiz dispatch")
+
+    expect((await runInstall(["--uninstall", `--${id}`], home)).exitCode).toBe(0)
+    expect(await siblingSettings.text()).toBe(settingsBefore)
+    expect(await Bun.file(path).text()).toBe(installed)
+
+    expect((await runInstall(["--uninstall", `--${siblingId}`], home)).exitCode).toBe(0)
+    expect(await Bun.file(path).text()).toBe(userRules)
   })
 
   it("leaves unsupported agents untouched", async () => {
