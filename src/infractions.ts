@@ -22,6 +22,7 @@ import type { JsonLike } from "./schemas.ts"
 import { isCodeChangeTool, isShellTool } from "./tool-matchers.ts"
 import { tryParseJsonLine } from "./utils/jsonl.ts"
 import { parseTimestampMs } from "./utils/timestamp.ts"
+import { mayContainTranscriptMessage } from "./utils/transcript-prefilter.ts"
 
 /** How far back denied attempts count toward an infraction. */
 export const INFRACTION_WINDOW_MS = 20 * 60 * 1000
@@ -195,6 +196,7 @@ type RawEntry = z.infer<typeof rawEntrySchema>
 
 /** Return the content-block array of a transcript entry, or null when absent. */
 function entryBlocks(line: string): { blocks: RawBlock[]; entry: RawEntry } | null {
+  if (!mayContainTranscriptMessage(line)) return null
   const parsed = tryParseJsonLine(line)
   if (!parsed || typeof parsed !== "object") return null
   const entryResult = rawEntrySchema.safeParse(parsed)

@@ -15,6 +15,7 @@ import {
 } from "../src/tool-matchers.ts"
 import { parseTimestampMs } from "../src/utils/timestamp.ts"
 import { resolveSessionLines } from "../src/utils/transcript.ts"
+import { mayContainTranscriptMessage } from "../src/utils/transcript-prefilter.ts"
 
 const WINDOW_MS = 20 * 60 * 1000
 const EDIT_LIMIT = 8
@@ -58,6 +59,7 @@ function textFromUnknown(value: any): string {
 }
 
 function parseLine(line: string): Record<string, any> | null {
+  if (!mayContainTranscriptMessage(line)) return null
   try {
     const parsed = JSON.parse(line)
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null

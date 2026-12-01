@@ -1,6 +1,7 @@
 import type { ContentBlock, PlainTurn, TextBlock } from "./transcript-schemas.ts"
 import { isTextBlockWithText } from "./transcript-schemas.ts"
 import { streamJsonlLines, tryParseJsonLine } from "./utils/jsonl.ts"
+import { mayContainTranscriptMessage } from "./utils/transcript-prefilter.ts"
 
 // ─── Text extraction ─────────────────────────────────────────────────────────
 
@@ -78,7 +79,7 @@ function extractTextFromEntry(entry: Record<string, any>): string {
 export function extractLastAssistantText(lines: string[]): string {
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]
-    if (!line?.trim()) continue
+    if (!line?.trim() || !mayContainTranscriptMessage(line)) continue
     const parsed = tryParseJsonLine(line)
     if (parsed === undefined || typeof parsed !== "object" || Array.isArray(parsed)) continue
     const text = extractTextFromEntry(parsed as Record<string, any>)

@@ -26,6 +26,10 @@ import {
 } from "./tool-matchers.ts"
 import { readJsonlTailText, splitJsonlLines, tryParseJsonLine } from "./utils/jsonl.ts"
 import { gitSubcommandRe } from "./utils/shell-patterns.ts"
+import {
+  mayContainTranscriptToolCall,
+  mayContainTranscriptUsage,
+} from "./utils/transcript-prefilter.ts"
 
 /**
  * Session scope classification based on change magnitude and type.
@@ -341,6 +345,7 @@ function toolBlocksFromEntry(entry: ParsedToolEntry | undefined): ToolBlock[] {
 }
 
 function parseAssistantToolBlocks(line: string): ToolBlock[] {
+  if (!mayContainTranscriptToolCall(line)) return []
   return toolBlocksFromEntry(tryParseJsonLine(line) as ParsedToolEntry | undefined)
 }
 
@@ -786,7 +791,7 @@ export function collectCurrentSessionUsageEvents(
   let turnIndex = 0
   for (const rawLine of sessionLines) {
     const line = rawLine ?? ""
-    if (!line.trim()) continue
+    if (!line.trim() || !mayContainTranscriptUsage(line)) continue
     const entry = tryParseJsonLine(line) as
       | { type?: string; payload?: { type?: string } }
       | undefined
