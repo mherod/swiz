@@ -58,13 +58,19 @@ describe("resolveLifecycleRequestId", () => {
 
 describe("dispatch execute integration", () => {
   let prevCaptureIncoming: string | undefined
+  let prevNoBackend: string | undefined
   beforeAll(() => {
     prevCaptureIncoming = process.env.SWIZ_CAPTURE_INCOMING
+    prevNoBackend = process.env.AI_TEST_NO_BACKEND
     process.env.SWIZ_CAPTURE_INCOMING = "0"
+    // Full-manifest dispatch must not start authenticated AI clients or their MCP servers.
+    process.env.AI_TEST_NO_BACKEND = "1"
   })
   afterAll(() => {
     if (prevCaptureIncoming === undefined) delete process.env.SWIZ_CAPTURE_INCOMING
     else process.env.SWIZ_CAPTURE_INCOMING = prevCaptureIncoming
+    if (prevNoBackend === undefined) delete process.env.AI_TEST_NO_BACKEND
+    else process.env.AI_TEST_NO_BACKEND = prevNoBackend
   })
 
   describe("executeDispatch", () => {

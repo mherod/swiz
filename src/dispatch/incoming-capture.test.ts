@@ -42,7 +42,6 @@ describe("failure capture process lifetime", () => {
           const dir = ${JSON.stringify(dir)};
           mock.module(${JSON.stringify(pathsModule)}, () => ({ ...paths, SWIZ_INCOMING_ROOT: dir }));
           const write = Bun.write.bind(Bun);
-          const started = performance.now();
           Bun.write = (path, ...args) => {
             if (typeof path === "string" && path.startsWith(dir)) {
               if (${JSON.stringify(mode)} === "stalled") return new Promise(() => {});
@@ -51,6 +50,8 @@ describe("failure capture process lifetime", () => {
             return write(path, ...args);
           };
           const entry = await import(${JSON.stringify(entryPath)});
+          // Measure capture shutdown independently of module loading under host contention.
+          const started = performance.now();
           await (${JSON.stringify(entry)} === "dispatch"
             ? entry.dispatchCommand.run(["preCompact", "PreCompact"])
             : entry.runThinDispatch(["preCompact", "PreCompact"]));
