@@ -7,10 +7,11 @@
  * `hook-utils.ts` to avoid a cycle — its deps (`debug`, `home`,
  * `hook-json-helpers`) do not import back, and `task-service` stays dynamic.
  */
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { stderrLog } from "../debug.ts"
 import { getHomeDirOrNull } from "../home.ts"
 import { createDefaultTaskStore } from "../task-roots.ts"
+import { DuplicateTaskError } from "../tasks/task-collisions.ts"
 import {
   isIncompleteTaskStatus,
   isSafeSessionId,
@@ -65,9 +66,9 @@ async function validateCreateTaskInputs(
 }
 
 /** Write sentinel file to mark a task as already created. */
-async function writeSentinel(sentinel: string): Promise<void> {
+async function writeSentinel(sentinel: string, createPath = true): Promise<void> {
   try {
-    await Bun.write(sentinel, "")
+    await Bun.write(sentinel, "", { createPath })
   } catch {}
 }
 
@@ -135,6 +136,12 @@ export async function createSessionTask(
     await createTaskInProcess({ sessionId: directoryName, storeKey, subject, description, cwd })
     await writeSentinel(sentinel)
   } catch (err) {
+    if (err instanceof DuplicateTaskError) {
+      // A collision leaves a legacy project store in place until the next task write.
+      const existingDir = await readTaskStorePath(storeKey, createDefaultTaskStore().tasksDir)
+      await writeSentinel(join(existingDir, basename(sentinel)), false)
+      return
+    }
     stderrLog(
       "createSessionTask fallback",
       `[swiz] createSessionTask: in-process creation failed (${messageFromUnknownError(err)}), falling back to subprocess`

@@ -13,9 +13,10 @@ import {
   STATE_TRANSITIONS,
   writeProjectState,
 } from "../settings.ts"
-import { computeSubjectFingerprint, subjectsOverlap } from "../subject-fingerprint.ts"
+import { computeSubjectFingerprint } from "../subject-fingerprint.ts"
 import { createDefaultTaskStore } from "../task-roots.ts"
 import { splitJsonlLines, tryParseJsonLine } from "../utils/jsonl.ts"
+import { DuplicateTaskError, findCollidingTask } from "./task-collisions.ts"
 import { pendingCompletionRefusal } from "./task-evidence.ts"
 import {
   compareTaskIds,
@@ -39,28 +40,6 @@ import { detect, formatMessage } from "./task-subject-validation.ts"
 import { verifyTaskSubject } from "./task-subject-verification.ts"
 
 export { compareTaskIds, legacySessionPrefix, parseTaskId, sessionPrefix }
-
-// ─── Deduplication ──────────────────────────────────────────────────────────
-
-/**
- * Check whether a subject collides with any existing incomplete (pending/in_progress)
- * task in the session. Returns the colliding task if found, or null.
- */
-export function findCollidingTask(
-  subject: string,
-  incompleteTasks: ReadonlyArray<Task>
-): Task | null {
-  const fp = computeSubjectFingerprint(subject)
-  for (const t of incompleteTasks) {
-    if (
-      (t.subjectFingerprint ?? computeSubjectFingerprint(t.subject)) === fp ||
-      subjectsOverlap(t.subject, subject)
-    ) {
-      return t
-    }
-  }
-  return null
-}
 
 /** A task id's sequence within this store, or 0 when it belongs to another prefix or is malformed. */
 function sequenceFor(taskId: string, prefix: string): number {
@@ -175,10 +154,7 @@ export function validateTaskCollision(subject: string, tasks: readonly Task[]): 
     subject,
     tasks.filter((task) => isIncompleteTaskStatus(task.status))
   )
-  if (collision)
-    throw new Error(
-      `Duplicate task: "${subject}" collides with existing #${collision.id} ("${collision.subject}")`
-    )
+  if (collision) throw new DuplicateTaskError(subject, collision)
 }
 
 export function validateTaskSubject(subject: string, skipCompoundValidation = false): void {
@@ -245,7 +221,7 @@ async function tryCreateMergedStepTask(
       skipSubjectValidation: true,
     })
   } catch (err) {
-    if (err instanceof Error && err.message.startsWith("Duplicate task:")) return null
+    if (err instanceof DuplicateTaskError) return null
     throw err
   }
 }

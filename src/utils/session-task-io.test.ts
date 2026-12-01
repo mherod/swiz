@@ -6,11 +6,11 @@ const temp = useTempDir("swiz-hook-task-store-")
 const repo = process.cwd()
 
 /** Exercise the real hook/MCP boundary without touching the user's task queue. */
-async function probe(body: string): Promise<void> {
+async function probe(body: string): Promise<string> {
   const home = await temp.create()
   const modulePath = (path: string) => JSON.stringify(join(repo, path))
   const script = `
-    import { mkdir } from "node:fs/promises"
+    import { mkdir, rename } from "node:fs/promises"
     import { join } from "node:path"
     import { runMcpTool } from ${modulePath("src/mcp-tool-core.ts")}
     import { projectKeyFromCwd } from ${modulePath("src/project-key.ts")}
@@ -18,7 +18,8 @@ async function probe(body: string): Promise<void> {
     import { readTasks, writeTask, writeAudit, sessionStoreKey, projectStoreKey } from ${modulePath("src/tasks/task-repository.ts")}
     import { readAuditLog } from ${modulePath("src/tasks/task-audit-verification.ts")}
     import { createTaskInProcess } from ${modulePath("src/tasks/task-service.ts")}
-    import { completeSessionTask } from ${modulePath("src/utils/session-task-io.ts")}
+    import { sessionDirPath } from ${modulePath("src/tasks/task-store-path.ts")}
+    import { completeSessionTask, createSessionTask } from ${modulePath("src/utils/session-task-io.ts")}
     import { mergeActionPlanIntoTasks } from ${modulePath("src/action-plan.ts")}
     import { prepareBlockingChecklistTasks } from ${modulePath("hooks/stop-ship-checklist/evaluate.ts")}
     import { resolveCompletionAuditContext } from ${modulePath("hooks/stop-completion-auditor/context.ts")}
@@ -33,6 +34,22 @@ async function probe(body: string): Promise<void> {
     const payload = { session_id: sessionId, cwd, _env: { CLAUDECODE: "1" } }
     const check = (ok, message) => { if (!ok) throw new Error(message) }
     const textOf = result => result.content.map(part => part.text ?? "").join("\\n")
+    const sentinelPath = (dir, sentinelKey) => {
+      const digest = Bun.CryptoHasher.hash("sha256", JSON.stringify([sessionId, sentinelKey]), "hex")
+      return join(dir, ".hook-dedup-" + digest + ".flag")
+    }
+    const watchFallback = () => {
+      const calls = []
+      const spawn = Bun.spawn
+      Bun.spawn = (args, options) => {
+        if (Array.isArray(args) && args[1] === "tasks" && args[2] === "create") {
+          calls.push(args)
+          return spawn(["/usr/bin/false"], options)
+        }
+        return spawn(args, options)
+      }
+      return calls
+    }
     ${body}
   `
   const proc = Bun.spawn(["bun", "-e", script], {
@@ -52,7 +69,52 @@ async function probe(body: string): Promise<void> {
     new Response(proc.stderr).text(),
   ])
   expect(await proc.exited, `${stdout}\n${stderr}`).toBe(0)
+  return stderr
 }
+
+describe("hook task deduplication (#1034)", () => {
+  test.each([
+    false,
+    true,
+  ])("an existing incomplete task records the sentinel quietly (legacy: %s)", async (legacy) => {
+    const stderr = await probe(`
+      const subject = "Check protected files"
+      const storeKey = projectStoreKey(cwd)
+      await createTaskInProcess({ sessionId, storeKey, subject, description: "existing", cwd })
+      let dir = sessionDirPath(storeKey, tasksRoot)
+      if (${legacy}) {
+        const namespace = join(tasksRoot, ".projects")
+        await mkdir(namespace, { recursive: true })
+        const legacyDir = join(namespace, storeKey.key)
+        await rename(dir, legacyDir)
+        dir = legacyDir
+      }
+      const calls = watchFallback()
+      await createSessionTask(sessionId, "collision", subject, "hook", cwd)
+      check(calls.length === 0, "duplicate task spawned the fallback")
+      check(await Bun.file(sentinelPath(dir, "collision")).exists(), "duplicate sentinel missing")
+      check(await completeSessionTask(sessionId, subject, { cwd, evidence: "test: fixture" }), "fixture did not complete")
+      await createSessionTask(sessionId, "collision", subject, "hook", cwd)
+      check((await readTasks(projectKey)).length === 1, "sentinel did not suppress repeated creation")
+    `)
+    expect(stderr).not.toContain("falling back to subprocess")
+  })
+
+  test("a genuine task-store write failure falls back and stays retryable", async () => {
+    const stderr = await probe(`
+      const storeKey = sessionStoreKey(sessionId)
+      const dir = sessionDirPath(storeKey, tasksRoot)
+      await Bun.write(dir, "a file where the task store should be")
+      const calls = watchFallback()
+      for (let i = 0; i < 2; i++) {
+        await createSessionTask(sessionId, "write-error", "Check protected files", "hook")
+      }
+      check(calls.length === 2, "a genuine error must retry the fallback")
+      check(!(await Bun.file(sentinelPath(dir, "write-error")).exists()), "failed fallback wrote a sentinel")
+    `)
+    expect(stderr).toContain("falling back to subprocess")
+  })
+})
 
 describe("hook task addressing (#868)", () => {
   test("checklist and action-plan tasks appear in MCP and complete through TaskUpdate", async () => {
