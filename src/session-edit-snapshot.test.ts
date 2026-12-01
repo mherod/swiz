@@ -50,6 +50,25 @@ describe("captureEditSnapshot", () => {
     expect(editSnapshotStats()).toEqual({ hashed: 3, reused: 3 })
   })
 
+  test("an explicit target snapshot leaves unrelated worktree files unread", async () => {
+    const dir = await createRepo({ "target.ts": "selected", "unrelated.txt": "untouched" })
+    const snapshot = await captureEditSnapshot(dir, ["target.ts", "new.ts"], { targetsOnly: true })
+    expect(Object.keys(snapshot).sort()).toEqual([join(dir, "new.ts"), join(dir, "target.ts")])
+    expect(snapshot[join(dir, "new.ts")]).toBeNull()
+    expect(snapshot[join(dir, "target.ts")]).toEndWith(`:${sha256("selected")}`)
+    expect(editSnapshotStats()).toEqual({ hashed: 1, reused: 0 })
+  })
+
+  test("a cancelled dispatch stops capture without hashing files", async () => {
+    const dir = await createRepo({ "target.ts": "selected" })
+    const controller = new AbortController()
+    controller.abort(new Error("dispatch stopped"))
+    await expect(captureEditSnapshot(dir, [], { signal: controller.signal })).rejects.toThrow(
+      "dispatch stopped"
+    )
+    expect(editSnapshotStats()).toEqual({ hashed: 0, reused: 0 })
+  })
+
   test("preserves every file across concurrent snapshot batches", async () => {
     const files = Object.fromEntries(
       Array.from({ length: 529 }, (_, index) => [`file-${index}.txt`, `content-${index}`])

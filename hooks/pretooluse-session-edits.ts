@@ -15,7 +15,7 @@ import {
   editContinuationInput,
   editObservationIdentity,
   explicitEditTargets,
-  isObservedEditTool,
+  isObservedEditCall,
   SESSION_EDIT_OBSERVATION_MATCHER,
 } from "../src/session-edit-snapshot.ts"
 
@@ -27,13 +27,18 @@ async function beginObservation(
 ): Promise<void> {
   const { cwd, project, session, tool } = identity
   const continuation = editContinuationInput(input)
+  const signal = context?.signal
   if (continuation && store.editObservations.pending(project, session, continuation)) return
-  if (context?.signal?.aborted) return
+  if (signal?.aborted) return
   if (!store.editObservations.begin(project, session, tool)) return
   const cancel = () => store.editObservations.cancel(project, session, tool)
-  context?.signal?.addEventListener("abort", cancel, { once: true })
+  signal?.addEventListener("abort", cancel, { once: true })
   try {
-    const snapshot = await captureEditSnapshot(cwd, explicitEditTargets(input))
+    const targets = explicitEditTargets(input)
+    const snapshot = await captureEditSnapshot(cwd, targets, {
+      targetsOnly: targets.length > 0,
+      signal,
+    })
     store.editObservations.save(project, session, tool, snapshot)
   } catch (error) {
     cancel()
@@ -45,7 +50,7 @@ export async function evaluatePretooluseSessionEdits(
   input: ToolHookInput,
   context?: SwizHookRunContext
 ): Promise<SwizHookOutput> {
-  if (!isObservedEditTool(input.tool_name ?? "")) return {}
+  if (!isObservedEditCall(input)) return {}
   try {
     const identity = editObservationIdentity(input)
     if (!identity) return {}

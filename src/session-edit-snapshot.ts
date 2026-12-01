@@ -8,6 +8,11 @@ import { isPathInsideRoot } from "./session-edit-identity.ts"
 import type { FileSnapshot } from "./session-edit-observations.ts"
 import { canonicalClaimPathAsync, fileClaimProjectKey } from "./session-file-claims.ts"
 import { extractFileEditTargetPaths, isFileEditTool, isShellTool } from "./tool-matchers.ts"
+import {
+  isReadOnlyInspectionCommand,
+  splitShellSegments,
+  tokenizeShellSegment,
+} from "./utils/shell-patterns.ts"
 
 export const SESSION_EDIT_OBSERVATION_MATCHER =
   "Edit|Write|NotebookEdit|Bash|exec|functions.exec|wait|functions.wait|write_stdin|functions.write_stdin"
@@ -45,6 +50,21 @@ export function isObservedEditTool(name: string): boolean {
   )
 }
 
+/** Keep script interpreters, pagers, sed programs and unknown commands under observation. */
+const SNAPSHOT_FREE_READ_COMMANDS = new Set(["cat", "head", "tail", "grep", "rg", "ls", "git"])
+
+export function isObservedEditCall(input: ToolHookInput): boolean {
+  const name = input.tool_name ?? ""
+  if (!isObservedEditTool(name)) return false
+  if (!isShellTool(name)) return true
+  const args = input.tool_input
+  const command = typeof args === "object" && args ? (args.command ?? args.cmd) : args
+  if (typeof command !== "string" || !isReadOnlyInspectionCommand(command)) return true
+  return !splitShellSegments(command)
+    .filter((segment) => segment.trim())
+    .every((segment) => SNAPSHOT_FREE_READ_COMMANDS.has(tokenizeShellSegment(segment)[0] ?? ""))
+}
+
 export function editContinuationInput(input: ToolHookInput): string | null {
   const args = input.tool_input
   if (!args || typeof args !== "object") return null
@@ -72,27 +92,36 @@ export function explicitEditTargets(input: ToolHookInput): string[] {
   return extractFileEditTargetPaths(input.tool_input ?? {})
 }
 
-function checkDeadline(deadline: number): void {
+function checkDeadline(deadline: number, signal?: AbortSignal): void {
+  signal?.throwIfAborted()
   if (performance.now() > deadline) throw new Error("File observation timed out")
 }
 
 /** Files up to this size are read in one call; a stream per file costs far more than the read. */
 const WHOLE_READ_MAX_BYTES = 4 * 1024 * 1024
 
-async function hashFileContent(file: Bun.BunFile, size: number, deadline: number): Promise<string> {
+async function hashFileContent(
+  file: Bun.BunFile,
+  size: number,
+  deadline: number,
+  signal?: AbortSignal
+): Promise<string> {
   const hash = new Bun.CryptoHasher("sha256")
   if (size <= WHOLE_READ_MAX_BYTES) {
     hash.update(await file.arrayBuffer())
-    checkDeadline(deadline)
+    checkDeadline(deadline, signal)
     return hash.digest("hex")
   }
   const reader = file.stream().getReader()
+  let chunks = 0
   try {
     for (;;) {
-      checkDeadline(deadline)
+      if (chunks > 0 && chunks % 16 === 0) await Bun.sleep(0)
+      checkDeadline(deadline, signal)
       const { done, value } = await reader.read()
       if (done) break
       hash.update(value)
+      chunks++
     }
   } finally {
     await reader.cancel()
@@ -101,13 +130,17 @@ async function hashFileContent(file: Bun.BunFile, size: number, deadline: number
   return hash.digest("hex")
 }
 
-async function fingerprintFile(path: string, deadline: number): Promise<string | null> {
+async function fingerprintFile(
+  path: string,
+  deadline: number,
+  signal?: AbortSignal
+): Promise<string | null> {
   try {
     const file = Bun.file(path)
     const stat = await file.stat()
     if (!stat.isFile()) return null
     if (stat.size > 64 * 1024 * 1024) throw new Error("File exceeds observation size limit")
-    const digest = await hashFileContent(file, stat.size, deadline)
+    const digest = await hashFileContent(file, stat.size, deadline, signal)
     const finalStat = await Bun.file(path).stat()
     if (stat.mtimeMs !== finalStat.mtimeMs || stat.size !== finalStat.size)
       throw new Error("File changed while capturing observation")
@@ -176,21 +209,24 @@ interface FileObservation {
 async function observeUncached(
   root: string,
   absolute: string,
-  deadline: number
+  deadline: number,
+  signal?: AbortSignal
 ): Promise<FileObservation | null> {
   const path = await canonicalClaimPathAsync(absolute)
   return isPathInsideRoot(root, path)
-    ? { path, fingerprint: await fingerprintFile(path, deadline) }
+    ? { path, fingerprint: await fingerprintFile(path, deadline, signal) }
     : null
 }
 
 async function observeFile(
   root: string,
   absolute: string,
-  deadline: number
+  deadline: number,
+  signal?: AbortSignal
 ): Promise<FileObservation | null> {
   const stats = await lstatOrNull(absolute)
-  if (!stats?.isFile()) return await observeUncached(root, absolute, deadline)
+  if (!stats?.isFile()) return await observeUncached(root, absolute, deadline, signal)
+  checkDeadline(deadline, signal)
   const known = observedFiles.get(absolute)
   const knownInode = sameInode(known, stats)
   const canonical = knownInode ? known.canonical : await canonicalClaimPathAsync(absolute)
@@ -199,7 +235,7 @@ async function observeFile(
     snapshotStats.reused += 1
     return { path: canonical, fingerprint: known.fingerprint }
   }
-  const fingerprint = await fingerprintFile(canonical, deadline)
+  const fingerprint = await fingerprintFile(canonical, deadline, signal)
   snapshotStats.hashed += 1
   if (fingerprint !== null) {
     const { dev, ino, size, mtimeMs, mode } = stats
@@ -208,21 +244,33 @@ async function observeFile(
   return { path: canonical, fingerprint }
 }
 
-/** A whole-worktree snapshot catches dynamic scripts without interpreting or executing them. */
-export async function captureEditSnapshot(
-  cwd: string,
-  extraPaths: string[] = []
-): Promise<FileSnapshot> {
-  const root = await canonicalClaimPathAsync(cwd)
+async function snapshotPaths(
+  root: string,
+  extraPaths: string[],
+  targetsOnly: boolean
+): Promise<string[]> {
+  if (targetsOnly) return [...new Set(extraPaths)]
   const listing = await getGitClient().run(
     ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
     { cwd: root }
   )
   if (listing.exitCode !== 0) throw new Error("Cannot enumerate worktree files")
-  const paths = [...new Set([...listing.stdout.split("\0").filter(Boolean), ...extraPaths])]
+  return [...new Set([...listing.stdout.split("\0").filter(Boolean), ...extraPaths])]
+}
+
+/** Dynamic scripts cover the worktree; native edit tools may restrict capture to their targets. */
+export async function captureEditSnapshot(
+  cwd: string,
+  extraPaths: string[] = [],
+  options: { targetsOnly?: boolean; signal?: AbortSignal } = {}
+): Promise<FileSnapshot> {
+  const deadline = performance.now() + 5_000
+  checkDeadline(deadline, options.signal)
+  const root = await canonicalClaimPathAsync(cwd)
+  const paths = await snapshotPaths(root, extraPaths, options.targetsOnly === true)
+  checkDeadline(deadline, options.signal)
   if (paths.length > 100_000) throw new Error("Worktree exceeds observation file limit")
   const snapshot: FileSnapshot = Object.create(null)
-  const deadline = performance.now() + 5_000
   let next = 0
   const results = await Promise.allSettled(
     Array.from({ length: 16 }, async () => {
@@ -232,8 +280,8 @@ export async function captureEditSnapshot(
         // Cached filesystem promises can resolve in one long microtask chain.
         // Give HTTP handlers, cancellation and deadlines a turn between batches.
         if (completed > 0 && completed % 32 === 0) await Bun.sleep(0)
-        checkDeadline(deadline)
-        const observed = await observeFile(root, resolve(root, relative), deadline)
+        checkDeadline(deadline, options.signal)
+        const observed = await observeFile(root, resolve(root, relative), deadline, options.signal)
         if (observed) snapshot[observed.path] = observed.fingerprint
         completed++
       }

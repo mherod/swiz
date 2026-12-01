@@ -7,6 +7,7 @@ import {
   runSwizHookAsMain,
   type SwizHook,
   type SwizHookOutput,
+  type SwizHookRunContext,
 } from "../src/SwizHook.ts"
 import { type PostToolHookInput, toolHookInputSchema } from "../src/schemas.ts"
 import {
@@ -17,7 +18,7 @@ import {
   editObservationIdentity,
   explicitEditTargets,
   failedEditResponse,
-  isObservedEditTool,
+  isObservedEditCall,
 } from "../src/session-edit-snapshot.ts"
 import { extractFileEditTargetPaths, isFileEditTool } from "../src/tool-matchers.ts"
 
@@ -66,7 +67,8 @@ async function recordExplicitEdits(input: PostToolHookInput): Promise<SwizHookOu
 async function finishObservation(
   store: IssueStore,
   identity: EditObservationIdentity,
-  input: PostToolHookInput
+  input: PostToolHookInput,
+  context?: SwizHookRunContext
 ): Promise<SwizHookOutput | null> {
   const { cwd, project, session, tool } = identity
   const continuation = editContinuationInput(input)
@@ -81,10 +83,11 @@ async function finishObservation(
     return {}
   }
   const previousPaths = Object.keys(JSON.parse(observation.snapshot ?? "{}"))
-  const after = await captureEditSnapshot(cwd, [
-    ...previousPaths,
-    ...explicitEditTargets(input),
-  ]).catch((error) => {
+  const targets = explicitEditTargets(input)
+  const after = await captureEditSnapshot(cwd, [...previousPaths, ...targets], {
+    targetsOnly: targets.length > 0,
+    signal: context?.signal,
+  }).catch((error) => {
     store.editObservations.abandon(project, session, observation.tool_id)
     throw error
   })
@@ -93,24 +96,28 @@ async function finishObservation(
   return observation.snapshot ? uncertainOwnership() : unavailableOwnership(input)
 }
 
-async function recordObservedEdits(input: PostToolHookInput): Promise<SwizHookOutput | null> {
+async function recordObservedEdits(
+  input: PostToolHookInput,
+  context?: SwizHookRunContext
+): Promise<SwizHookOutput | null> {
   try {
     const identity = editObservationIdentity(input)
     if (!identity) return null
     const { getIssueStore } = await import("../src/issue-store.ts")
     const store = getIssueStore()
     if (store.isNoOp) return unavailableOwnership(input)
-    return await finishObservation(store, identity, input)
+    return await finishObservation(store, identity, input, context)
   } catch {
     return unavailableOwnership(input)
   }
 }
 
 export async function evaluatePosttooluseSessionEdits(
-  input: PostToolHookInput
+  input: PostToolHookInput,
+  context?: SwizHookRunContext
 ): Promise<SwizHookOutput> {
-  if (!isObservedEditTool(input.tool_name ?? "")) return {}
-  const observed = await recordObservedEdits(input)
+  if (!isObservedEditCall(input)) return {}
+  const observed = await recordObservedEdits(input, context)
   if (observed) return observed
   if (isFileEditTool(input.tool_name ?? "")) return await recordExplicitEdits(input)
   return {}

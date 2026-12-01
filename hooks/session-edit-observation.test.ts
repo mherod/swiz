@@ -84,6 +84,42 @@ describe("session edit observation", () => {
     expect(paths()).toEqual([join(cwd, "generated.ts")])
   })
 
+  test.each([
+    "cat source.ts",
+    "rg pattern src | head -5",
+    "git -C /repo status --short",
+  ])("read-only inspection has no edit baseline: %s", async (command) => {
+    const { cwd, input, store, paths } = await fixture("Bash")
+    const call = { ...input, tool_input: { command } }
+    expect(await observeBefore(call)).toEqual({})
+    expect(
+      store.editObservations.get(fileClaimProjectKey(cwd), "owner", call.tool_use_id)
+    ).toBeNull()
+    await Bun.write(join(cwd, "peer.ts"), "external change")
+    expect(await observeAfter(call)).toEqual({})
+    expect(paths()).toEqual([])
+  })
+
+  test.each([
+    "cat source.ts > copied.ts",
+    "rg pattern src | tee copied.ts",
+    "cat source.ts; bun script.ts",
+    "cat $(bun script.ts)",
+    "sed -n 'w copied.ts' source.ts",
+    "rg --pre=./script pattern",
+    "git diff --output=patch.diff",
+    "git config key value",
+    "bun script.ts",
+  ])("potential writes retain observation: %s", async (cmd) => {
+    const { cwd, input, store } = await fixture("exec_command")
+    const call = { ...input, tool_input: { cmd } }
+    expect(await observeBefore(call)).toEqual({})
+    expect(
+      store.editObservations.get(fileClaimProjectKey(cwd), "owner", call.tool_use_id)?.snapshot
+    ).toBe("{}")
+    await observeAfter(call)
+  })
+
   test("survives a store restart between pre and post events", async () => {
     const { cwd, input } = await fixture()
     await observeBefore(input)
@@ -107,6 +143,56 @@ describe("session edit observation", () => {
     await Bun.write(join(cwd, "ignored.ts"), "x")
     await observeAfter(call)
     expect(paths()).toEqual([join(cwd, "ignored.ts")])
+  })
+
+  test("native patches observe every changed target without scanning unrelated files", async () => {
+    const { cwd, input, store, paths } = await fixture("apply_patch")
+    await Bun.write(join(cwd, "old.ts"), "original")
+    await Bun.write(join(cwd, "deleted.ts"), "remove")
+    await Bun.write(join(cwd, "unrelated.ts"), "peer")
+    const call = {
+      ...input,
+      tool_input: {
+        patch: [
+          "*** Begin Patch",
+          "*** Update File: old.ts",
+          "*** Move to: new.ts",
+          "@@",
+          "-original",
+          "+updated",
+          "*** Delete File: deleted.ts",
+          "*** End Patch",
+        ].join("\n"),
+      },
+    }
+    expect(await observeBefore(call)).toEqual({})
+    const observation = store.editObservations.get(
+      fileClaimProjectKey(cwd),
+      "owner",
+      call.tool_use_id
+    )
+    expect(Object.keys(JSON.parse(observation!.snapshot!)).sort()).toEqual(
+      ["deleted.ts", "new.ts", "old.ts"].map((path) => join(cwd, path))
+    )
+    await Bun.write(join(cwd, "new.ts"), "updated")
+    await Bun.file(join(cwd, "old.ts")).delete()
+    await Bun.file(join(cwd, "deleted.ts")).delete()
+    await Bun.write(join(cwd, "unrelated.ts"), "external change")
+    expect(await observeAfter(call)).toEqual({})
+    expect(paths()).toEqual(["deleted.ts", "new.ts", "old.ts"].map((path) => join(cwd, path)))
+  })
+
+  test("a cancelled post capture closes the observation without attributing writes", async () => {
+    const { cwd, input, store, paths } = await fixture()
+    await observeBefore(input)
+    await Bun.write(join(cwd, "changed.ts"), "uncertain")
+    const controller = new AbortController()
+    controller.abort(new Error("dispatch stopped"))
+    expect(await observeAfter(input, { signal: controller.signal })).toEqual({})
+    expect(paths()).toEqual([])
+    expect(
+      store.editObservations.get(fileClaimProjectKey(cwd), "owner", input.tool_use_id)?.finished_at
+    ).not.toBeNull()
   })
 
   test("does not misread newly ignored files as deleted", async () => {
