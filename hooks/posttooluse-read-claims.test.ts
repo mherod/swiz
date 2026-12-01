@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { mkdirSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -90,6 +90,22 @@ describe("posttooluse-read-claims", () => {
     getIssueStore().recordSessionEdit(fileClaimProjectKey(repo), PEER, join(repo, "dirty.ts"))
     await read("Read", { file_path: join(repo, "dirty.ts") })
     expect(claims()).toEqual([])
+  })
+
+  test.each([
+    SESSION,
+    PEER,
+  ])("does not read transcript history for files owned by %s", async (owner) => {
+    const transcript = join(repo, "..", "unnecessary-history.jsonl")
+    getIssueStore().recordSessionEdit(fileClaimProjectKey(repo), owner, join(repo, "dirty.ts"))
+    const files = spyOn(Bun, "file")
+    try {
+      await read("Read", { file_path: join(repo, "dirty.ts") }, { transcript_path: transcript })
+      expect(files).not.toHaveBeenCalledWith(transcript)
+      expect(claims()).toEqual([])
+    } finally {
+      files.mockRestore()
+    }
   })
 
   test("leaves a dirty file another session claimed", async () => {

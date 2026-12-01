@@ -1,5 +1,6 @@
 import { resolve } from "node:path"
 import { canonicalClaimPath } from "../session-file-claims.ts"
+import { streamJsonlLines } from "./jsonl.ts"
 import type { SessionFileOwnership } from "./session-file-ownership.ts"
 
 /**
@@ -13,19 +14,19 @@ export async function readDisownedPaths(
 ): Promise<Set<string>> {
   const disowned = new Set<string>()
   if (!transcriptPath) return disowned
-  let text: string
   try {
-    text = await Bun.file(transcriptPath).text()
-  } catch {
-    return disowned
-  }
-  for (const line of text.split("\n")) {
-    if (!line.includes("FileOwnership") || !line.includes("disown")) continue
-    for (const path of disownPathsInLine(line)) {
-      try {
-        disowned.add(canonicalClaimPath(resolve(cwd, path)))
-      } catch {}
+    let linesRead = 0
+    for await (const line of streamJsonlLines(transcriptPath)) {
+      if (++linesRead % 64 === 0) await Bun.sleep(0)
+      if (!line.includes("FileOwnership") || !line.includes("disown")) continue
+      for (const path of disownPathsInLine(line)) {
+        try {
+          disowned.add(canonicalClaimPath(resolve(cwd, path)))
+        } catch {}
+      }
     }
+  } catch {
+    return new Set<string>()
   }
   return disowned
 }

@@ -57,7 +57,7 @@ async function unownedDirtyReads(input: PostToolHookInput, cwd: string, sessionI
   const dirty = await dirtyPaths(cwd, absolute)
   if (dirty.length === 0) return []
   const result = await resolveSessionFileOwnershipResult(cwd, sessionId, dirty)
-  if (!result.known) return []
+  if (!result.known || result.ownership.unattributed.length === 0) return []
   const disowned = await readDisownedPaths(input.transcript_path, cwd)
   return result.ownership.unattributed.filter((path) => !disowned.has(path))
 }

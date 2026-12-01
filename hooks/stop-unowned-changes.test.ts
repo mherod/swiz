@@ -80,6 +80,24 @@ describe("disowns", () => {
     expect([...(await readDisownedPaths(transcript, dir))]).toEqual([join(dir, "a.ts")])
   })
 
+  test("streams large output records while preserving disowns across chunk boundaries", async () => {
+    const dir = await tempDir("swiz-disown-stream-")
+    const transcript = join(dir, "t.jsonl")
+    await Bun.write(
+      transcript,
+      [
+        transcriptLine("mcp__swiz__FileOwnership", { action: "disown", paths: ["first.ts"] }),
+        JSON.stringify({ type: "user", message: { content: "noise ".repeat(400_000) } }),
+        "invalid JSON",
+        transcriptLine("mcp__swiz__FileOwnership", { action: "disown", paths: ["café.ts"] }),
+      ].join("\n")
+    )
+    expect([...(await readDisownedPaths(transcript, dir))]).toEqual([
+      join(dir, "first.ts"),
+      join(dir, "café.ts"),
+    ])
+  })
+
   test("moves only unattributed disowned files, expanding untracked directories", async () => {
     const dir = await tempDir("swiz-disown-")
     const disowned = new Set([join(dir, "x.ts"), join(dir, "mine.ts"), join(dir, "new/one.ts")])
