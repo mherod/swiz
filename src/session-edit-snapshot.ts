@@ -226,11 +226,16 @@ export async function captureEditSnapshot(
   let next = 0
   const results = await Promise.allSettled(
     Array.from({ length: 16 }, async () => {
+      let completed = 0
       while (next < paths.length) {
         const relative = paths[next++]!
+        // Cached filesystem promises can resolve in one long microtask chain.
+        // Give HTTP handlers, cancellation and deadlines a turn between batches.
+        if (completed > 0 && completed % 32 === 0) await Bun.sleep(0)
         checkDeadline(deadline)
         const observed = await observeFile(root, resolve(root, relative), deadline)
         if (observed) snapshot[observed.path] = observed.fingerprint
+        completed++
       }
     })
   )

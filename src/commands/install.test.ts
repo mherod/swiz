@@ -199,6 +199,15 @@ describe("install post-install doctor", () => {
 })
 
 describe("daemon LaunchAgent environment", () => {
+  it("keeps source edits from restarting the shared background service", () => {
+    const plist = buildDaemonLaunchAgentPlist(7943)
+    expect(plist).not.toContain("--watch")
+    expect(plist).not.toContain("<key>WatchPaths</key>")
+    expect(plist).toMatch(/<key>RunAtLoad<\/key>\s*<true\/>/)
+    expect(plist).toMatch(/<key>KeepAlive<\/key>\s*<true\/>/)
+    expect(plist).toContain("daemon --port 7943")
+  })
+
   it("keeps the daemon alive unconditionally", () => {
     // A SIGTERM shutdown exits 143 — neither Crashed nor SuccessfulExit — so a
     // conditional KeepAlive dict leaves launchd with the daemon down.

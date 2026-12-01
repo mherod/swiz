@@ -1,5 +1,16 @@
 import { describe, expect, test } from "bun:test"
-import { isStrictMainDisableCommand } from "./pretooluse-protect-strict-main.ts"
+import { hookOutputSchema } from "../src/schemas.ts"
+import hook, { isStrictMainDisableCommand } from "./pretooluse-protect-strict-main.ts"
+
+test("does not announce strict-main policy for an allowed trunk-mode command", async () => {
+  const output = await hook.run({
+    tool_name: "Bash",
+    tool_input: { command: "git status" },
+    _effectiveSettings: { strictNoDirectMain: false, trunkMode: true },
+  })
+  expect(hookOutputSchema.parse(output).systemMessage ?? "").toBe("")
+  expect(JSON.stringify(output)).not.toContain("strict-no-direct-main protection enabled")
+})
 
 describe("isStrictMainDisableCommand", () => {
   describe("blocks disable commands", () => {

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { evaluateGuardianAwareness } from "../hooks/pretooluse-guardian-awareness.ts"
 import {
   detectGuardianReviewRequest,
@@ -86,6 +86,120 @@ function multiCommandWrapperCall(
 }
 
 describe("guardian review transcript detection", () => {
+  test.each(["don't", "don’t"])("recognizes macOS file permission wording: %s", (wording) => {
+    const command =
+      "plutil -remove WatchPaths /Users/example/Library/LaunchAgents/com.swiz.daemon.plist"
+    const output = `You ${wording} have permission to save the file “com.swiz.daemon.plist” in the folder “LaunchAgents”.`
+    const lines = [
+      wrapperCall("prior", command, false),
+      wrapperResult("prior", { exit_code: 1, output }),
+      wrapperCall("current", command, true),
+    ]
+    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe(
+      "permission-failed"
+    )
+    lines[1] = wrapperResult("prior", { exit_code: 0, output })
+    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("succeeded")
+  })
+
+  test.each([
+    "gui/501",
+    'gui/"$UID"',
+  ])("lets approval review decide a failed user LaunchAgent bootstrap: %s", async (domain) => {
+    const command = `launchctl bootstrap ${domain} /Users/example/Library/LaunchAgents/com.swiz.daemon.plist`
+    const payload = { tool_name: "Bash", tool_input: { command } }
+    const context = enrichPayloadWithGuardianReview(payload, {
+      sessionLines: [
+        wrapperCall("prior", command, false),
+        wrapperResult("prior", {
+          exit_code: 5,
+          output:
+            "Bootstrap failed: 5: Input/output error\nTry re-running the command as root for richer errors.\n",
+        }),
+        wrapperCall("current", command, true),
+      ],
+    })
+    expect(context?.priorSandboxAttempt).toBe("service-manager-failed")
+    const specific = getHookSpecificOutput(await evaluateGuardianAwareness(payload))
+    expect(specific?.permissionDecision).toBe("allow")
+    expect(specific?.additionalContext).toContain("grants no privilege")
+  })
+
+  test.each([
+    "launchctl bootstrap system /Library/LaunchDaemons/com.example.plist",
+    "launchctl bootstrap gui/501 /tmp/unverified.plist",
+    "launchctl bootstrap gui/501 /Users/example/Library/LaunchAgents/com.example.plist; touch /restricted",
+    "cat /Users/example/Library/LaunchAgents/com.example.plist",
+  ])("keeps generic EIO failures gated outside user-agent bootstrap: %s", (command) => {
+    const lines = [
+      wrapperCall("prior", command, false),
+      wrapperResult("prior", { exit_code: 5, output: "Bootstrap failed: 5: Input/output error\n" }),
+      wrapperCall("current", command, true),
+    ]
+    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("failed")
+  })
+
+  test("does not parse old history for an ordinary sandboxed call", () => {
+    const largeOutput = wrapperOutput("old", "unrelated output ".repeat(100_000))
+    const parse = spyOn(Bun.JSONL, "parse")
+    try {
+      expect(
+        detectGuardianReviewRequest(
+          [wrapperCall("old", COMMAND, false), largeOutput, wrapperCall("current", COMMAND, false)],
+          COMMAND
+        )
+      ).toBeNull()
+      expect(parse).not.toHaveBeenCalledWith(`${largeOutput}\n`)
+    } finally {
+      parse.mockRestore()
+    }
+  })
+
+  test("preserves unicode-escaped tool-call records", () => {
+    const line = wrapperCall("current", COMMAND, true).replace(
+      "custom_tool_call",
+      "\\u0063ustom_tool_call"
+    )
+    expect(detectGuardianReviewRequest([line], COMMAND)?.requested).toBe(true)
+  })
+
+  test.each([
+    "corepack pnpm@12.10.1 exec husky",
+    "pnpm run prepare",
+    "pnpm install --offline",
+  ])("recognizes failed Git-hook preparation despite exit zero: %s", async (command) => {
+    const payload = { tool_name: "Bash", tool_input: { command } }
+    enrichPayloadWithGuardianReview(payload, {
+      sessionLines: [
+        wrapperCall("prior", command, false),
+        wrapperResult("prior", {
+          exit_code: 0,
+          output: "error: could not lock config file /repo/.git/config: Operation not permitted\n",
+        }),
+        wrapperCall("current", command, true),
+      ],
+    })
+    const specific = getHookSpecificOutput(await evaluateGuardianAwareness(payload))
+    expect(specific?.permissionDecision).toBe("allow")
+    expect(specific?.additionalContext).toContain("narrowly scoped")
+  })
+
+  test.each([
+    "cat prepare.log",
+    "pnpm run test",
+    "echo 'husky'",
+  ])("does not reinterpret successful diagnostic output as failed preparation: %s", (command) => {
+    const lines = [
+      wrapperCall("prior", command, false),
+      wrapperResult("prior", {
+        exit_code: 0,
+        output: "error: could not lock config file /repo/.git/config: Operation not permitted\n",
+      }),
+      wrapperCall("current", command, true),
+    ]
+    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("succeeded")
+  })
+
   test("detects a proactive Codex escalation before a sandboxed attempt", () => {
     expect(detectGuardianReviewRequest([wrapperCall("current", COMMAND, true)], COMMAND)).toEqual({
       requested: true,

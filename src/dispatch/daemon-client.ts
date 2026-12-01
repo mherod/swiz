@@ -156,8 +156,6 @@ type CircuitMode = "closed" | "open" | "probing"
 
 interface CircuitEntry {
   mode: CircuitMode
-  /** True when a healthy answer has something to clear. */
-  dirty: boolean
 }
 
 /**
@@ -170,11 +168,11 @@ async function enterCircuit(path: string): Promise<CircuitEntry> {
   const state = await readDaemonCircuitState(path)
   // A marker from the future (clock change) must not hold the breaker open.
   if (state.openedAt === 0 || state.openedAt > now) {
-    return { mode: "closed", dirty: state.consecutiveTimeouts > 0 || state.openedAt > 0 }
+    return { mode: "closed" }
   }
-  if (now - state.openedAt < DAEMON_CIRCUIT_OPEN_MS) return { mode: "open", dirty: true }
+  if (now - state.openedAt < DAEMON_CIRCUIT_OPEN_MS) return { mode: "open" }
   await writeCircuit(path, { ...state, openedAt: now })
-  return { mode: "probing", dirty: true }
+  return { mode: "probing" }
 }
 
 function afterTimeout(state: DaemonCircuitState, mode: CircuitMode): DaemonCircuitState {
@@ -205,10 +203,10 @@ async function settleCircuit(
   entry: CircuitEntry,
   kind: DaemonDispatchResult["kind"]
 ): Promise<void> {
-  // The common case, a healthy answer with nothing recorded, costs no write.
-  if (kind !== "timeout" && !entry.dirty) return
-  // Re-read so concurrent dispatches add to each other's counts.
+  // Another client may time out while this request is in flight. A healthy answer
+  // must clear that newer state too, rather than trusting the entry-time snapshot.
   const state = await readDaemonCircuitState(path)
+  if (kind !== "timeout" && state.consecutiveTimeouts === 0 && state.openedAt === 0) return
   await writeCircuit(
     path,
     kind === "timeout" ? afterTimeout(state, entry.mode) : afterAnswer(state)

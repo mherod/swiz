@@ -61,7 +61,8 @@ const pretoolusePprotectStrictMain: SwizHook = {
       )
     }
 
-    return preToolUseAllow("Continue with strict-no-direct-main protection enabled.")
+    // Protecting the setting does not mean it is enabled for this project.
+    return preToolUseAllow("")
   },
 }
 

@@ -336,6 +336,43 @@ describe("daemon circuit breaker", () => {
     expect(state).toMatchObject({ openedAt: 0, consecutiveTimeouts: 1, trips: 0 })
   })
 
+  test.each([
+    1,
+    DAEMON_CIRCUIT_TRIP_THRESHOLD,
+  ])("an in-flight healthy answer clears %i overlapping timeouts", async (timeouts) => {
+    const circuitPath = await circuit()
+    const started = Promise.withResolvers<void>()
+    const answer = Promise.withResolvers<Response>()
+    const healthy = tryDaemonDispatch("preToolUse", "PreToolUse", "{}", {
+      circuitPath,
+      timeoutMs: 2_000,
+      fetch: async () => {
+        started.resolve()
+        return answer.promise
+      },
+    })
+    await started.promise
+    for (let i = 0; i < timeouts; i++) {
+      expect(await dispatch(circuitPath, hang)).toEqual({ kind: "timeout" })
+    }
+    const before = await readDaemonCircuitState(circuitPath)
+    expect(before.consecutiveTimeouts).toBe(timeouts)
+    answer.resolve(await ok())
+    expect((await healthy).kind).toBe("response")
+    expect(await readDaemonCircuitState(circuitPath)).toMatchObject({
+      openedAt: 0,
+      consecutiveTimeouts: 0,
+      trips: before.trips,
+    })
+
+    await dispatch(circuitPath, hang)
+    expect(await readDaemonCircuitState(circuitPath)).toMatchObject({
+      openedAt: 0,
+      consecutiveTimeouts: 1,
+      trips: before.trips,
+    })
+  })
+
   test("closing records how long tool hooks went unchecked", async () => {
     const circuitPath = await circuit()
     const trippedAt = Date.now() - DAEMON_CIRCUIT_OPEN_MS - 5_000

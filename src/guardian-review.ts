@@ -1,5 +1,11 @@
+import { basename, isAbsolute } from "node:path"
 import { z } from "zod"
 import type { JsonLike } from "./schemas.ts"
+import {
+  packageInstall,
+  type ShellInvocation,
+  shellInvocations,
+} from "./utils/dependency-commands.ts"
 import { tryParseJsonLine } from "./utils/jsonl.ts"
 import { parseTimestampMs } from "./utils/timestamp.ts"
 
@@ -7,6 +13,7 @@ export type SandboxAttemptEvidence =
   | "not-attempted"
   | "succeeded"
   | "permission-failed"
+  | "service-manager-failed"
   | "failed"
   | "unknown"
 
@@ -72,6 +79,7 @@ const guardianReviewContextSchema = z.object({
     "not-attempted",
     "succeeded",
     "permission-failed",
+    "service-manager-failed",
     "failed",
     "unknown",
   ]),
@@ -85,7 +93,7 @@ type ExecCommandInput = z.infer<typeof execCommandInputSchema>
 const WRAPPER_TOKENS_RE =
   /\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|[^\s]/g
 const PERMISSION_FAILURE_RE =
-  /operation not permitted|permission denied|read-only file system|sandbox(?:ed)?\s+(?:denied|blocked|restriction)|network (?:is )?unreachable|could not resolve host|name or service not known/i
+  /operation not permitted|permission denied|you don['’]t have permission to|read-only file system|cannot run while sandboxed|sandbox(?:ed)?\s+(?:denied|blocked|restriction)|network (?:is )?unreachable|could not resolve host|name or service not known/i
 const OS_PERMISSION_ERROR_RE =
   /(?:^|\n|\\n)\s*(?:error:\s*)?(?:EPERM|EACCES)(?=\s*(?::|,|$))|\b(?:EPERM|EACCES):\s|\b(?:code|errno)\s*[:=]\s*["']?(?:EPERM|EACCES)\b/im
 const SUCCESS_RE =
@@ -99,6 +107,13 @@ export const GIT_ADD_GUARDIAN_DENIAL_MARKER = "Guardian review avoided: this `gi
 export const GIT_ADD_GUARDIAN_DENIAL_TOKEN = "`swiz:guardian-git-add-denial`"
 const PRE_TOOL_USE_DENIAL_OUTPUT_PREFIX = "Script error:\nCommand blocked by PreToolUse hook: "
 const MAX_ENCODED_OUTPUT_DEPTH = 2
+const SHELL_CALL_RECORD_RE = /"type"\s*:\s*"(?:function_call|custom_tool_call)"/
+const OUTPUT_RECORD_RE = /"type"\s*:\s*"(?:function_call_output|custom_tool_call_output)"/
+
+function mayContainRecord(line: string, pattern: RegExp): boolean {
+  // Preserve valid JSON records whose field names or values use Unicode escapes.
+  return pattern.test(line) || line.includes("\\u")
+}
 
 function parseResponseItem(line: string): CodexResponseItem | null {
   const result = codexResponseItemSchema.safeParse(tryParseJsonLine(line))
@@ -220,11 +235,21 @@ function shellCallMetadata(line: string): {
   callId: string
   extractCall: typeof directMatchingToolCall
 } | null {
+  if (!mayContainRecord(line, SHELL_CALL_RECORD_RE)) return null
   const payload = parseResponseItem(line)?.payload
   if (!payload || !TOOL_CALL_TYPES.has(payload.type)) return null
   const extractCall = selectToolCallExtractor(payload.name ?? "")
   const callId = payload.call_id ?? payload.id ?? ""
   return extractCall && callId ? { payload, callId, extractCall } : null
+}
+
+function latestMatchingShellCall(lines: string[], command: string): CodexToolCall | null {
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const metadata = shellCallMetadata(lines[index] ?? "")
+    if (!metadata) continue
+    return metadata.extractCall(metadata.payload, metadata.callId, index, command)
+  }
+  return null
 }
 
 function collectMatchingToolCalls(
@@ -311,6 +336,7 @@ function buildOutputEvidence(value: JsonLike): SandboxOutputEvidence {
 }
 
 function extractOutputRecord(line: string): [string, SandboxOutputEvidence, number | null] | null {
+  if (!mayContainRecord(line, OUTPUT_RECORD_RE)) return null
   const item = parseResponseItem(line)
   const payload = item?.payload
   if (
@@ -391,6 +417,7 @@ function eligibleGuardianOutput(
   calls: Map<string, CodexToolCall>,
   nowMs: number
 ): { call: CodexToolCall; payload: CodexResponsePayload } | null {
+  if (!mayContainRecord(line, OUTPUT_RECORD_RE)) return null
   const item = parseResponseItem(line)
   if (!item || TOOL_CALL_TYPES.has(item.payload.type)) return null
   const call = calls.get(item.payload.call_id ?? "")
@@ -399,10 +426,59 @@ function eligibleGuardianOutput(
   return { call, payload: item.payload }
 }
 
-function classifyPriorSandboxAttempt(
-  output: SandboxOutputEvidence | undefined
-): SandboxAttemptEvidence {
-  if (!output) return "unknown"
+function isPackagePreparationCommand(first: string, second: string): boolean {
+  return (
+    first === "prepare" ||
+    (first === "run" && second === "prepare") ||
+    (first === "exec" && ["husky", "lefthook"].includes(basename(second)))
+  )
+}
+
+function isHookPreparationInvocation(invocation: ShellInvocation): boolean {
+  if (packageInstall(invocation)) return true
+  const [executable = "", first = "", second = ""] = invocation.args
+  const name = basename(executable)
+  if (["husky", "lefthook"].includes(name)) return true
+  if (["node", "bun"].includes(name) && /(?:^|[/\\])(?:husky|lefthook)[/\\]/.test(first))
+    return true
+  if (!["npm", "pnpm", "yarn", "bun"].includes(name)) return false
+  return isPackagePreparationCommand(first, second)
+}
+
+/** Husky can print Git's configuration error while returning a successful outer exit. */
+function hasFailedHookPreparation(command: string, output: string): boolean {
+  return (
+    /(?:^|\n)\s*(?:error:\s*)?could not lock config file[^\n]*:\s*(?:operation not permitted|permission denied|read-only file system)\s*$/im.test(
+      Bun.stripANSI(output)
+    ) && shellInvocations(command).some(isHookPreparationInvocation)
+  )
+}
+
+function isUserAgentBootstrapCommand(command: string): boolean {
+  const invocations = shellInvocations(command)
+  if (invocations.length !== 1) return false
+  const args = invocations[0]!.args
+  const [executable = "", action, domain = "", path = ""] = args
+  return (
+    args.length === 4 &&
+    basename(executable) === "launchctl" &&
+    action === "bootstrap" &&
+    /^gui\/(?:\d+|\$(?:UID|\{UID\}))$/.test(domain) &&
+    isAbsolute(path) &&
+    /\/Library\/LaunchAgents\/[^/]+\.plist$/.test(path)
+  )
+}
+
+/** launchctl obscures bootstrap sandbox failures as EIO; let approval review decide. */
+function isFailedUserAgentBootstrap(command: string, output: SandboxOutputEvidence): boolean {
+  return (
+    output.exitCodes.includes(5) &&
+    /(?:^|\n)Bootstrap failed: 5: Input\/output error(?:\n|$)/.test(output.text) &&
+    isUserAgentBootstrapCommand(command)
+  )
+}
+
+function classifyOutputEvidence(output: SandboxOutputEvidence): SandboxAttemptEvidence {
   const hasSuccessfulExit = output.exitCodes.includes(0)
   const hasFailedExit = output.exitCodes.some((code) => code > 0)
   const hasOsPermissionError = OS_PERMISSION_ERROR_RE.test(output.text)
@@ -415,12 +491,25 @@ function classifyPriorSandboxAttempt(
   return "unknown"
 }
 
+function classifyPriorSandboxAttempt(
+  output: SandboxOutputEvidence | undefined,
+  command = ""
+): SandboxAttemptEvidence {
+  if (!output) return "unknown"
+  if (hasFailedHookPreparation(command, output.text)) return "permission-failed"
+  if (isFailedUserAgentBootstrap(command, output)) return "service-manager-failed"
+  return classifyOutputEvidence(output)
+}
+
 /** Correlate the current shell command with Codex's latest escalation-bearing tool call. */
 export function detectGuardianReviewRequest(
   sessionLines: string[],
   command: string,
   nowMs: number = Date.now()
 ): GuardianReviewContext | null {
+  // Ordinary sandboxed calls need no history correlation. Starting at the tail
+  // avoids repeatedly parsing large outputs for every tool call in a long chat.
+  if (!latestMatchingShellCall(sessionLines, command)?.escalated) return null
   const { calls: matchingCalls, latestCallId } = collectMatchingToolCalls(sessionLines, command)
 
   const current = matchingCalls.at(-1)
@@ -433,7 +522,10 @@ export function detectGuardianReviewRequest(
       (call) => !call.escalated && call.outputAttributable && call.lineIndex < current.lineIndex
     )
   const priorSandboxAttempt = previousSandboxed
-    ? classifyPriorSandboxAttempt(collectOutputEvidence(sessionLines).get(previousSandboxed.callId))
+    ? classifyPriorSandboxAttempt(
+        collectOutputEvidence(sessionLines).get(previousSandboxed.callId),
+        command
+      )
     : "not-attempted"
 
   return {

@@ -109,6 +109,32 @@ async function runHook(opts: {
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe("pretooluse-block-preexisting-dismissals", () => {
+  test("does not scan Codex history with a Claude-only transcript parser", async () => {
+    let reads = 0
+    const output = await evaluatePretooluseBlockPreexistingDismissals(
+      {
+        _agent: "codex",
+        tool_name: "Bash",
+        tool_input: { command: "echo hello" },
+        transcript_path: "/test/large-codex-transcript.jsonl",
+        cwd: "/test/repo",
+      },
+      {
+        runtime: {
+          isGitRepo: () => Promise.resolve(true),
+          readTranscriptLines: () => {
+            reads++
+            return Promise.resolve([])
+          },
+        },
+      }
+    )
+    expect(reads).toBe(0)
+    expect((output as any).hookSpecificOutput?.permissionDecisionReason).toContain(
+      "diagnostic-ownership"
+    )
+  })
+
   describe("passthrough — no diagnostic output", () => {
     test("empty transcript allows tool calls", async () => {
       const result = await runHook({ transcriptContent: "" })

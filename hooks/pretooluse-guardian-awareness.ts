@@ -87,7 +87,9 @@ function gitSandboxAdvice(input: object, command: string): SwizHookOutput {
   return preToolUseAllow("")
 }
 
-function avoidanceMessage(evidence: Exclude<SandboxAttemptEvidence, "permission-failed">): string {
+function avoidanceMessage(
+  evidence: Exclude<SandboxAttemptEvidence, "permission-failed" | "service-manager-failed">
+): string {
   const preamble =
     evidence === "succeeded"
       ? "Guardian review avoided: this command already completed successfully inside the sandbox."
@@ -204,8 +206,27 @@ export async function evaluateGuardianAwareness(input: unknown): Promise<SwizHoo
   if (!context)
     return enforceGitSandbox ? gitSandboxAdvice(parsed, rawCommand) : preToolUseAllow("")
 
+  return await escalationReviewOutput(parsed, context, enforceGitSandbox)
+}
+
+async function escalationReviewOutput(
+  parsed: ShellHookInput,
+  context: GuardianReviewContext,
+  enforceGitSandbox: boolean
+): Promise<SwizHookOutput> {
   if (context.priorSandboxAttempt === "permission-failed") {
     return await confirmedRestrictionOutput(parsed, context, enforceGitSandbox)
+  }
+
+  if (context.priorSandboxAttempt === "service-manager-failed") {
+    return preToolUseAllowWithContext(
+      "Approval review follows a failed user LaunchAgent bootstrap.",
+      "The same launchctl bootstrap failed inside the sandbox with error 5 (Input/output error). " +
+        "That generic service-manager error does not establish whether the plist or sandbox access caused the failure. " +
+        "Verify the plist and existing service state, then let normal approval review decide the narrowly scoped bootstrap retry. " +
+        "Preserve the error in the justification; this guidance grants no privilege and does not override a denied approval.",
+      { rephrase: false }
+    )
   }
 
   return preToolUseDeny(avoidanceMessage(context.priorSandboxAttempt))

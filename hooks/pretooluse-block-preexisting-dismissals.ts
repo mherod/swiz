@@ -23,6 +23,7 @@
 //   - A scoped verification run (e.g. lint on specific files)
 //   - Transcript-visible baseline evidence for the exact diagnostic
 
+import { detectCurrentAgentFromHookPayload } from "../src/agent-paths.ts"
 import { isGitRepo } from "../src/git-helpers.ts"
 import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import type { SwizHookOutput, SwizToolHook } from "../src/SwizHook.ts"
@@ -306,6 +307,10 @@ export async function evaluatePretooluseBlockPreexistingDismissals(
   input: unknown,
   options: PreexistingDismissalOptions = {}
 ): Promise<SwizHookOutput> {
+  // This scanner consumes Claude assistant/tool_result records. Codex records
+  // cannot affect its state; reading its complete history only delays dispatch.
+  if (detectCurrentAgentFromHookPayload(input as object)?.id === "codex")
+    return preToolUseAllow("Continue in diagnostic-ownership mode: fix or prove diagnostic claims.")
   const runtime = { ...defaultRuntime, ...options.runtime }
   const raw = input as Record<string, any>
   const parsed = toolHookInputSchema.parse(raw)

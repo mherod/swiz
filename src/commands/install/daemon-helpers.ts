@@ -89,8 +89,6 @@ export function buildDaemonLaunchAgentPlist(port: number): string {
   const bunPath = Bun.which("bun") ?? "/opt/homebrew/bin/bun"
   const projectRoot = dirname(Bun.main)
   const indexPath = join(projectRoot, "index.ts")
-  const daemonTs = join(projectRoot, "src", "commands", "daemon.ts")
-  const hooksDir = join(projectRoot, "hooks")
   const envPath = buildDaemonPath(bunPath)
 
   // language=XML
@@ -106,7 +104,7 @@ export function buildDaemonLaunchAgentPlist(port: number): string {
       <array>
         <string>/bin/sh</string>
         <string>-c</string>
-        <string>exec ${bunPath} run --watch ${indexPath} daemon --port ${port} 2&gt;&amp;1</string>
+        <string>exec ${bunPath} run ${indexPath} daemon --port ${port} 2&gt;&amp;1</string>
       </array>
 
       <key>WorkingDirectory</key>
@@ -132,13 +130,6 @@ export function buildDaemonLaunchAgentPlist(port: number): string {
 
       <key>StandardErrorPath</key>
       <string>/tmp/swiz-daemon.log</string>
-
-      <key>WatchPaths</key>
-      <array>
-        <string>${daemonTs}</string>
-        <string>${indexPath}</string>
-        <string>${hooksDir}</string>
-      </array>
 
       <key>EnvironmentVariables</key>
       <dict>

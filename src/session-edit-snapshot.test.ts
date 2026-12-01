@@ -50,6 +50,18 @@ describe("captureEditSnapshot", () => {
     expect(editSnapshotStats()).toEqual({ hashed: 3, reused: 3 })
   })
 
+  test("preserves every file across concurrent snapshot batches", async () => {
+    const files = Object.fromEntries(
+      Array.from({ length: 529 }, (_, index) => [`file-${index}.txt`, `content-${index}`])
+    )
+    const dir = await createRepo(files)
+    const first = await captureEditSnapshot(dir)
+    expect(Object.keys(first)).toHaveLength(529)
+    const second = await captureEditSnapshot(dir)
+    expect(second).toEqual(first)
+    expect(editSnapshotStats()).toEqual({ hashed: 529, reused: 529 })
+  })
+
   test("re-reads only the file whose content changed", async () => {
     const dir = await createRepo({ "a.txt": "alpha", "b.txt": "beta" })
     const before = await captureEditSnapshot(dir)
