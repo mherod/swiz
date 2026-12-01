@@ -167,6 +167,116 @@ describe("install registry requirement", () => {
   })
 })
 
+describe("package runner registry requirement", () => {
+  test.each([
+    "npx cowsay hello",
+    "npx -y cowsay",
+    "npx -p typescript tsc --version",
+    "npx -ptypescript -c 'tsc --version'",
+    "npx -p=typescript --call 'tsc --version'",
+    "npx --package=typescript --call 'tsc --version'",
+    "npm exec cowsay",
+    "npm -- exec cowsay",
+    "npm -- exec cowsay --registry=https://registry.example",
+    "npm x -- cowsay --help",
+    "npm --package typescript exec -- tsc --version",
+    "pnpm dlx cowsay",
+    "pnpm --package typescript dlx tsc --version",
+    "pnpm --filter app dlx cowsay",
+    "pnpx cowsay",
+    "pnx cowsay",
+    "bunx cowsay",
+    "bun x cowsay",
+    "bun --cwd packages/app x cowsay",
+    "bunx -p typescript tsc --version",
+    "yarn dlx cowsay",
+    "yarn dlx -p typescript tsc --version",
+    "corepack pnpm dlx cowsay",
+    "env CI=1 /usr/local/bin/npx cowsay",
+    "sh -c 'bunx cowsay'",
+    "npx cowsay --registry=https://registry.example",
+    "pnpm dlx cowsay --registry=https://registry.example",
+    "bunx cowsay --registry=https://registry.example",
+    "npx cowsay --offline",
+    "pnpm dlx cowsay --offline",
+    "bunx cowsay --no-install",
+    "npx cowsay --help",
+    "pnpm dlx cowsay --version",
+    "bunx cowsay --help",
+    "npm exec -- cowsay --offline --registry=https://registry.example",
+    "npx -- cowsay --offline",
+    "bunx -- cowsay --no-install",
+    "npx --package '--offline' cowsay",
+    "bunx --env-file '--offline' cowsay",
+    "pnpm --package '--registry=https://registry.example' dlx cowsay",
+    "npm exec --package cowsay -c 'echo --offline'",
+    "npx --offline=false cowsay",
+    "npm_config_offline=true npx --no-offline cowsay",
+    "bunx --prefer-offline cowsay",
+    "bunx --no-install=false cowsay",
+    "npx --no-install cowsay",
+    "npx --no cowsay",
+    "yarn dlx --offline cowsay",
+    "npx --registry= cowsay",
+    "npm_config_registry=https://registry.example npx --registry= cowsay",
+    "npx --offline cowsay && bunx cowsay",
+    "echo --registry=https://registry.example; pnpm dlx cowsay",
+    "bunx cowsay > --offline",
+  ])("blocks %s", (command) => {
+    expect(findInstallWithoutRegistry(command)).not.toBeNull()
+  })
+
+  test.each([
+    "npx --registry=https://registry.example cowsay",
+    "npx --registry https://registry.example -p typescript tsc --version",
+    "npm exec cowsay --registry=https://registry.example",
+    "npm --registry=https://registry.example x -- cowsay --help",
+    "npm --registry=https://registry.example -- exec cowsay",
+    "pnpm --registry=https://registry.example dlx cowsay",
+    "pnpm dlx --registry https://registry.example cowsay",
+    "pnpx --registry=https://registry.example cowsay",
+    "pnx --registry=https://registry.example cowsay",
+    "bunx --registry=https://registry.example cowsay",
+    "bun --registry=https://registry.example x cowsay",
+    "bun x --registry=https://registry.example cowsay",
+    "npm_config_registry=https://registry.example npx cowsay",
+    "NPM_CONFIG_REGISTRY=https://registry.example pnpm dlx cowsay",
+    "NPM_CONFIG_REGISTRY=https://registry.example bunx cowsay",
+    "YARN_NPM_REGISTRY_SERVER=https://registry.example yarn dlx cowsay",
+    "npx --offline cowsay",
+    "npx --offline=true cowsay",
+    "npm exec --offline -- cowsay --help",
+    "npm_config_offline=true npx cowsay",
+    "pnpm --offline dlx cowsay",
+    "pnpm dlx --offline cowsay",
+    "NPM_CONFIG_OFFLINE=true pnpm dlx cowsay",
+    "bunx --no-install cowsay",
+    "bun x --no-install -p typescript tsc --version",
+    "bunx --offline cowsay",
+    "YARN_ENABLE_NETWORK=0 yarn dlx cowsay",
+    "npx --help",
+    "npx --version",
+    "pnpm dlx --help",
+    "bunx --help",
+    "bun x --help",
+    "yarn dlx --help",
+    "npx -c 'echo hello'",
+    "npm exec --call 'echo hello'",
+    "npx",
+    "npm exec",
+    "pnpm dlx",
+    "bunx",
+    "pnpm exec cowsay",
+    "yarn exec cowsay",
+    "bun run cowsay",
+    "command -v bunx",
+    "printf '%s' 'pnpm dlx cowsay'",
+    "cat <<'EOF'\nnpx cowsay\nEOF",
+  ])("allows %s", (command) => {
+    expect(findInstallWithoutRegistry(command)).toBeNull()
+  })
+})
+
 describe("install registry hook integration", () => {
   test("is registered once as a synchronous shell hook", () => {
     const entries = bundledHookManifest.flatMap((group) =>
@@ -196,6 +306,8 @@ describe("install registry hook integration", () => {
     expect(reason).toContain("--offline")
     expect(reason).toContain("ditto")
     expect(reason).toContain("same lockfile")
+    expect(reason).toContain("before the package")
+    expect(reason).toContain("bunx --no-install")
   })
 
   test("ignores non-shell tools", async () => {
@@ -204,12 +316,17 @@ describe("install registry hook integration", () => {
     ).toEqual({})
   })
 
-  test("emits a standalone denial", async () => {
+  test.each([
+    "bun install",
+    "npx cowsay",
+    "pnpm dlx cowsay",
+    "bunx cowsay",
+  ])("emits a standalone denial for %s", async (command) => {
     const result = await runHook(
       "hooks/pretooluse-install-registry.ts",
       {
         tool_name: "Bash",
-        tool_input: { command: "bun install" },
+        tool_input: { command },
       },
       { SWIZ_CAPTURE_INCOMING: "0", AI_TEST_NO_BACKEND: "1" }
     )

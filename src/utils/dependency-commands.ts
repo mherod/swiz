@@ -32,6 +32,33 @@ const INSTALL_COMMANDS: Record<string, ReadonlySet<string>> = {
   pnpm: new Set(["install", "i", "add"]),
   bun: new Set(["install", "i", "add", "a", "ci"]),
 }
+const RUNNER_ALIASES: Record<string, string> = {
+  npx: "npm",
+  pnpx: "pnpm",
+  pnx: "pnpm",
+  bunx: "bun",
+}
+const RUNNER_COMMANDS: Record<string, ReadonlySet<string>> = {
+  npm: new Set(["exec", "x"]),
+  pnpm: new Set(["dlx"]),
+  yarn: new Set(["dlx"]),
+  bun: new Set(["x"]),
+}
+const RUNNER_VALUE_OPTIONS = new Set([
+  "--call",
+  "--shell",
+  "--script-shell",
+  "--env-file",
+  "--minimum-release-age",
+  "--minimum-release-age-exclude",
+  "--allow-build",
+  "--cpu",
+  "--os",
+  "--libc",
+  "--ca",
+  "--cafile",
+  "--node-options",
+])
 const VALUE_OPTIONS = new Set([
   "--registry",
   "--prefix",
@@ -293,6 +320,110 @@ function offlineInstall(
   )
 }
 
+interface RunnerInvocation {
+  executable: string
+  manager: string
+  command: string
+  args: string[]
+}
+
+interface RunnerOptions extends InstallOptions {
+  packages: boolean
+  localOnly: boolean
+}
+
+function emptyRunnerOptions(): RunnerOptions {
+  return { positionals: [], help: false, packages: false, localOnly: false }
+}
+
+function runnerPackageOption(executable: string, arg: string): "value" | "attached" | null {
+  if (arg === "--package") return "value"
+  if (arg.startsWith("--package=")) return "attached"
+  if (!["npx", "bunx", "bun", "yarn"].includes(executable)) return null
+  if (arg === "-p") return "value"
+  return arg.startsWith("-p") && arg.length > 2 ? "attached" : null
+}
+
+function runnerOption(
+  runner: Pick<RunnerInvocation, "executable" | "manager">,
+  args: string[],
+  index: number,
+  result: RunnerOptions
+): number {
+  const arg = args[index]!
+  const flag = arg.split("=", 1)[0]!
+  const packageOption = runnerPackageOption(runner.executable, arg)
+  if (packageOption) {
+    result.packages = true
+    return packageOption === "value" ? index + 1 : index
+  }
+  if (RUNNER_VALUE_OPTIONS.has(flag)) {
+    return arg.includes("=") ? index : index + 1
+  }
+  if (runner.manager === "pnpm" && flag === "-c") return index
+  // npm's --no-install becomes --no, but can fetch manifests before refusing installation.
+  if (runner.manager === "bun" && arg === "--no-install") result.localOnly = true
+  if (arg === "-v") result.help = true
+  return installOption(runner.manager, args, index, result)
+}
+
+function runnerInvocation(executable: string, args: string[]): RunnerInvocation | null {
+  if (Object.hasOwn(RUNNER_ALIASES, executable)) {
+    return { executable, manager: RUNNER_ALIASES[executable]!, command: executable, args }
+  }
+  if (!Object.hasOwn(RUNNER_COMMANDS, executable)) return null
+  const runner = { executable, manager: executable }
+  const options = emptyRunnerOptions()
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!
+    if (arg !== "--" && arg.startsWith("-")) {
+      index = runnerOption(runner, args, index, options)
+      continue
+    }
+    const commandIndex = arg === "--" ? index + 1 : index
+    const command = args[commandIndex] ?? ""
+    if (!RUNNER_COMMANDS[executable]!.has(command)) return null
+    return {
+      ...runner,
+      command: `${executable} ${command}`,
+      args: [...args.slice(0, commandIndex), ...args.slice(commandIndex + 1)],
+    }
+  }
+  return null
+}
+
+/** Runners pass trailing flags to the child; npm exec alone parses flags until `--`. */
+function runnerOptions(runner: RunnerInvocation): RunnerOptions {
+  const result = emptyRunnerOptions()
+  for (let index = 0; index < runner.args.length; index++) {
+    const arg = runner.args[index]!
+    if (arg === "--") {
+      result.positionals.push(...runner.args.slice(index + 1))
+      break
+    }
+    if (!arg.startsWith("-")) {
+      result.positionals.push(arg)
+      if (runner.executable !== "npm") break
+    } else {
+      index = runnerOption(runner, runner.args, index, result)
+    }
+  }
+  return result
+}
+
+function runnerInstall(runner: RunnerInvocation, env: Map<string, string>): PackageInstall | null {
+  const options = runnerOptions(runner)
+  if (options.help || (!options.packages && options.positionals.length === 0)) return null
+  // Modern Yarn dlx uses network settings, not Classic Yarn's --offline install flag.
+  if (runner.manager === "yarn") options.offline = undefined
+  return {
+    manager: runner.manager,
+    command: runner.command,
+    offline: options.localOnly || offlineInstall(runner.manager, options, env),
+    explicitRegistry: explicitRegistry(runner.manager, options, env),
+  }
+}
+
 function shellCommandBody(args: string[]): string | null {
   const inlineCommand = args.find((arg) => arg.startsWith("--command="))
   if (inlineCommand) return inlineCommand.slice(10)
@@ -318,6 +449,8 @@ function inspectTokens(
 export function packageInstall(invocation: ShellInvocation): PackageInstall | null {
   const [executable, ...args] = invocation.args
   const manager = basename(executable ?? "")
+  const runner = runnerInvocation(manager, args)
+  if (runner) return runnerInstall(runner, invocation.env)
   if (!Object.hasOwn(INSTALL_COMMANDS, manager)) return null
   const options = installOptions(manager, args)
   const subcommand = installSubcommand(manager, options.positionals)
