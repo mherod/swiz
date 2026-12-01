@@ -43,6 +43,10 @@ import {
   enrichDispatchPayload,
   tryDaemonDispatch,
 } from "../dispatch/daemon-client.ts"
+import {
+  mergeDependencyGuidance,
+  prepareDependencyGuidance,
+} from "../dispatch/dependency-guidance-fast-path.ts"
 import { dispatchToolUseId, ensureDispatchId } from "../dispatch/dispatch-id.ts"
 import {
   flushIncomingDispatchCaptures,
@@ -223,7 +227,9 @@ function buildDispatchFailureFallback(
   logPath: string
 ): Record<string, any> {
   const { message } = describeDispatchFailure(err)
-  const systemMessage = `Dispatch runtime failure in ${canonicalEvent}. Allowed by fallback; details captured in ${logPath}.`
+  const systemMessage =
+    `Dispatch runtime failure in ${canonicalEvent}. ` +
+    `Allowed by fallback; details captured in ${logPath}.`
   if (isStopLikeEvent(canonicalEvent)) {
     return {
       continue: true,
@@ -433,6 +439,11 @@ async function executeLocalDispatch(
 
 async function dispatchPreparedRequest(prepared: PreparedDispatch): Promise<void> {
   const { timing, payload } = prepared
+  const guidance = await prepareDependencyGuidance(
+    timing.canonicalEvent,
+    timing.hookEventName,
+    payload
+  )
   const payloadStr = JSON.stringify(payload)
   const tDaemon = performance.now()
   const daemonResponse = await tryDaemonDispatch(
@@ -452,13 +463,16 @@ async function dispatchPreparedRequest(prepared: PreparedDispatch): Promise<void
   }
   if (daemonResponse.kind === "timeout") {
     process.stderr.write(
-      `swiz daemon did not answer ${timing.canonicalEvent} within ${daemonClientTimeoutMs(timing.canonicalEvent)}ms; allowing without local re-run\n`
+      `swiz daemon did not answer ${timing.canonicalEvent} within ` +
+        `${daemonClientTimeoutMs(timing.canonicalEvent)}ms; allowing without local re-run\n`
     )
-    writeResponse({})
+    writeResponse(guidance ?? {})
     return
   }
   if (daemonResponse.kind !== "response") return
-  const agentResponse = sanitizeHookOutputForCurrentAgent(daemonResponse.response)
+  const agentResponse = sanitizeHookOutputForCurrentAgent(
+    mergeDependencyGuidance(daemonResponse.response, guidance)
+  )
   markDispatchResponseWritten()
   process.stdout.write(`${JSON.stringify(agentResponse)}\n`)
   const totalMs = Math.round(performance.now() - timing.t0)
@@ -614,7 +628,8 @@ async function handleDispatchCommandFailure(args: string[], err: unknown): Promi
   )
   stderrLog(
     "dispatch command fail-open reporting",
-    `Dispatch failed for ${context.scope}: ${message}. Falling back to allow and capturing details in ${logPath}`
+    `Dispatch failed for ${context.scope}: ${message}. ` +
+      `Falling back to allow and capturing details in ${logPath}`
   )
   writeDispatchFailureResponse(context, err, logPath)
   process.exitCode = 0
@@ -641,7 +656,8 @@ export const dispatchCommand: Command = {
     {
       flags: "--agent <name>",
       description:
-        "Agent id already known by the caller (claude | cursor | gemini | codex). Injects payload._agent so daemon hooks skip env-based detection.",
+        "Agent id already known by the caller (claude | cursor | gemini | codex). " +
+        "Injects payload._agent so daemon hooks skip env-based detection.",
     },
     {
       flags: "--json",

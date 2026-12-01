@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test"
+import { afterEach, describe, expect, it, spyOn } from "bun:test"
 import { mkdir, readFile, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -7,6 +7,7 @@ import { acquireEnvLock, releaseEnvLockFn } from "../utils/test-utils.ts"
 import {
   codexPlanSyncMarkerPath,
   extractCodexUpdatePlanSnapshots,
+  extractCodexUpdatePlanSnapshotsFromRawJsonl,
   getCodexPlanSyncMetrics,
   resetCodexPlanSyncStateForTests,
   syncCodexUpdatePlanFromTranscriptSummary,
@@ -44,6 +45,31 @@ describe("codex-update-plan", () => {
   afterEach(() => {
     for (const sessionId of TEST_SESSIONS) pruneSession(sessionId)
     resetCodexPlanSyncStateForTests()
+  })
+
+  it("does not decode large unrelated tool output while locating a plan", () => {
+    const output = JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "function_call_output",
+        output: "x".repeat(2_000_000),
+      },
+    })
+    const plan = codexPlanLine({ plan: [{ step: "Preserve plan syncing", status: "pending" }] })
+    const parse = spyOn(JSON, "parse")
+    try {
+      expect(extractCodexUpdatePlanSnapshotsFromRawJsonl(`${output}\n${plan}`)).toHaveLength(1)
+      expect(parse.mock.calls.some(([text]) => text === output)).toBe(false)
+    } finally {
+      parse.mockRestore()
+    }
+  })
+
+  it("preserves tool names encoded with JSON unicode escapes", () => {
+    const plan = codexPlanLine({
+      plan: [{ step: "Read escaped names", status: "pending" }],
+    }).replace("update_plan", "\\u0075pdate_plan")
+    expect(extractCodexUpdatePlanSnapshotsFromRawJsonl(plan)).toHaveLength(1)
   })
 
   it("extracts Codex update_plan snapshots from transcript lines", () => {

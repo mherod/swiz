@@ -1,8 +1,25 @@
 import { describe, expect, test } from "bun:test"
+import { CodexPostToolUseStdoutSchema } from "agent-hook-schemas/codex"
+import postDependencyHook from "../../hooks/posttooluse-dependency-setup.ts"
+import { parseValidatedAgentDispatchWireJson } from "../dispatch/dispatch-zod-surfaces.ts"
 import { getHomeDir } from "../home.ts"
 import { sanitizeHookOutputForAgent } from "./hook-output-agent-compat.ts"
 
 describe("sanitizeHookOutputForAgent", () => {
+  test("dependency recovery reaches the Codex model through the validated wire response", async () => {
+    const result = await postDependencyHook.run({
+      tool_name: "Bash",
+      tool_input: { command: "corepack pnpm@12.10.1 install --offline" },
+      tool_response: "ERR_PNPM_NO_OFFLINE_META Failed to resolve pinned package metadata",
+    })
+    const wire = parseValidatedAgentDispatchWireJson(result, "postToolUse", "PostToolUse", "codex")
+    const parsed = CodexPostToolUseStdoutSchema.parse(wire)
+    expect(parsed.hookSpecificOutput?.additionalContext).toContain("registry-specific metadata")
+    expect(parsed.hookSpecificOutput?.additionalContext).toContain("chosen explicit registry")
+    expect(parsed.decision).not.toBe("block")
+    expect(sanitizeHookOutputForAgent(wire, "codex")).toEqual(wire)
+  })
+
   test("leaves non-Codex hook output unchanged", () => {
     const output = {
       suppressOutput: true,
@@ -55,7 +72,7 @@ describe("sanitizeHookOutputForAgent", () => {
     expect(sanitizeHookOutputForAgent(output, "claude")).toBe(output)
   })
 
-  test("omits additionalContext for Codex and preserves it as systemMessage", () => {
+  test("preserves model-visible additionalContext for Codex", () => {
     const output = sanitizeHookOutputForAgent<Record<string, unknown>>(
       {
         suppressOutput: true,
@@ -68,11 +85,11 @@ describe("sanitizeHookOutputForAgent", () => {
     )
 
     expect(output).toEqual({
-      systemMessage: "session guidance",
+      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "session guidance" },
     })
   })
 
-  test("flattens multiline Codex context with full stops", () => {
+  test("preserves multiline Codex context separately from UI warnings", () => {
     const output = sanitizeHookOutputForAgent<Record<string, unknown>>(
       {
         systemMessage: "top\nlevel",
@@ -85,11 +102,15 @@ describe("sanitizeHookOutputForAgent", () => {
     )
 
     expect(output).toEqual({
-      systemMessage: "top. level first line. second line",
+      systemMessage: "top\nlevel",
+      hookSpecificOutput: {
+        hookEventName: "PostToolUse",
+        additionalContext: "first line\nsecond line",
+      },
     })
   })
 
-  test("does not duplicate existing Codex line punctuation", () => {
+  test("does not change Codex context punctuation", () => {
     const output = sanitizeHookOutputForAgent<Record<string, unknown>>(
       {
         hookSpecificOutput: {
@@ -101,11 +122,14 @@ describe("sanitizeHookOutputForAgent", () => {
     )
 
     expect(output).toEqual({
-      systemMessage: "already done. what next? keep going!",
+      hookSpecificOutput: {
+        hookEventName: "PostToolUse",
+        additionalContext: "already done.\nwhat next?\nkeep going!",
+      },
     })
   })
 
-  test("uses PreToolUse allow reason as Codex systemMessage instead of additionalContext", () => {
+  test("delivers PreToolUse advice without granting permission", () => {
     const output = sanitizeHookOutputForAgent<Record<string, unknown>>(
       {
         suppressOutput: true,
@@ -119,7 +143,7 @@ describe("sanitizeHookOutputForAgent", () => {
     )
 
     expect(output).toEqual({
-      systemMessage: "hint for codex",
+      hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: "hint for codex" },
     })
   })
 
@@ -134,9 +158,13 @@ describe("sanitizeHookOutputForAgent", () => {
     },
   }
 
-  test("renders an advisory notice as Codex systemMessage, like an allow reason", () => {
+  test("delivers advisory notices to Codex as model context", () => {
     expect(sanitizeHookOutputForAgent<Record<string, unknown>>(advisory, "codex")).toEqual({
-      systemMessage: "Tasks: 1 in_progress. Continue in ditto-preferred copy mode.",
+      systemMessage: "Tasks: 1 in_progress.",
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        additionalContext: "Tasks: 1 in_progress.\n\nContinue in ditto-preferred copy mode.",
+      },
     })
   })
 
@@ -192,7 +220,7 @@ describe("sanitizeHookOutputForAgent", () => {
     })
   })
 
-  test("removes Codex additionalContext without duplicating an existing systemMessage", () => {
+  test("keeps context model-visible even when the UI warning repeats it", () => {
     const output = sanitizeHookOutputForAgent<Record<string, unknown>>(
       {
         systemMessage: "git push succeeded.",
@@ -206,6 +234,10 @@ describe("sanitizeHookOutputForAgent", () => {
 
     expect(output).toEqual({
       systemMessage: "git push succeeded.",
+      hookSpecificOutput: {
+        hookEventName: "PostToolUse",
+        additionalContext: "git push succeeded.",
+      },
     })
   })
 })
@@ -261,7 +293,7 @@ describe("sanitizeHookOutputForAgent tool-name translation", () => {
       },
       "codex"
     )
-    expect(output.systemMessage).toBe(
+    expect(output.hookSpecificOutput.additionalContext).toBe(
       "Use apply_patch to apply the change, then shell_command to verify."
     )
   })

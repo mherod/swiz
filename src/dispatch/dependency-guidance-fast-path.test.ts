@@ -1,0 +1,103 @@
+import { describe, expect, test } from "bun:test"
+import { mkdir } from "node:fs/promises"
+import { join } from "node:path"
+import { neutralAgentEnv, useTempDir } from "../utils/test-utils.ts"
+import { mergeDependencyGuidance } from "./dependency-guidance-fast-path.ts"
+
+const temp = useTempDir("swiz-guidance-fallback-")
+const guidance = {
+  hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Recovery advice" },
+}
+
+describe("dependency guidance preservation", () => {
+  test("keeps daemon feedback and distinct context, without duplicate advice", () => {
+    const response = {
+      decision: "block",
+      reason: "Review this output",
+      hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Other advice" },
+    }
+    const merged = mergeDependencyGuidance(response, guidance)
+    expect(merged.decision).toBe("block")
+    expect(merged.reason).toBe(response.reason)
+    expect(merged.hookSpecificOutput.additionalContext).toBe("Other advice\n\nRecovery advice")
+    expect(mergeDependencyGuidance(merged, guidance)).toBe(merged)
+    expect(response.hookSpecificOutput.additionalContext).toBe("Other advice")
+  })
+
+  for (const mode of ["thin", "full"] as const) {
+    test(`${mode} dispatch preserves recovery advice across timeouts and an open circuit`, async () => {
+      const directory = await temp.create()
+      const cwd = join(directory, "repo")
+      await mkdir(cwd)
+      const init = Bun.spawn(["git", "init", cwd], { stdout: "ignore", stderr: "pipe" })
+      const initError = await new Response(init.stderr).text()
+      expect(await init.exited, initError).toBe(0)
+      const entry = join(directory, "entry.ts")
+      const bootstrap = join(import.meta.dir, "../commands/dispatch-bootstrap.ts")
+      const full = join(import.meta.dir, "../commands/dispatch.ts")
+      await Bun.write(
+        entry,
+        mode === "thin"
+          ? `import { runThinDispatch } from ${JSON.stringify(bootstrap)}; await runThinDispatch(["--agent","codex","postToolUse","PostToolUse"]);`
+          : `import { dispatchCommand } from ${JSON.stringify(full)}; await dispatchCommand.run(["--agent","codex","postToolUse","PostToolUse"]);`
+      )
+      let requests = 0
+      const server = Bun.serve({
+        port: 0,
+        fetch() {
+          requests++
+          return new Response("Dispatch deadline exceeded", { status: 504 })
+        },
+      })
+      try {
+        for (let attempt = 0; attempt < 4; attempt++) {
+          if (attempt === 3) {
+            await mkdir(join(cwd, ".swiz"))
+            await Bun.write(
+              join(cwd, ".swiz/config.json"),
+              JSON.stringify({ disabledHooks: ["posttooluse-dependency-setup.ts"] })
+            )
+          }
+          const proc = Bun.spawn([process.execPath, entry], {
+            cwd,
+            stdin: new Blob([
+              JSON.stringify({
+                session_id: crypto.randomUUID(),
+                cwd,
+                tool_name: "Bash",
+                tool_input: { command: "corepack pnpm@12.10.1 install --offline" },
+                tool_response: "ERR_PNPM_NO_OFFLINE_META Failed to resolve pinned package metadata",
+              }),
+            ]),
+            stdout: "pipe",
+            stderr: "pipe",
+            env: neutralAgentEnv({
+              HOME: directory,
+              SWIZ_DIRECT: "1",
+              SWIZ_NO_DAEMON: "",
+              SWIZ_DAEMON_PORT: String(server.port),
+              SWIZ_CAPTURE_INCOMING: "0",
+              AI_TEST_NO_BACKEND: "1",
+            }),
+          })
+          const [out, err] = await Promise.all([
+            new Response(proc.stdout).text(),
+            new Response(proc.stderr).text(),
+          ])
+          expect(await proc.exited, err).toBe(0)
+          const wire = JSON.parse(out.trim())
+          if (attempt === 3) expect(wire).toEqual({})
+          else
+            expect(wire.hookSpecificOutput?.additionalContext).toContain(
+              "registry-specific metadata"
+            )
+          expect(wire.hookSpecificOutput?.permissionDecision).toBeUndefined()
+          expect(wire.decision).toBeUndefined()
+        }
+        expect(requests).toBe(2)
+      } finally {
+        await server.stop(true)
+      }
+    }, 30_000)
+  }
+})

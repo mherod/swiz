@@ -416,7 +416,7 @@ describe("dispatch routing", () => {
       )
 
       expect(result.exitCode).toBe(0)
-      expect(result.parsed?.systemMessage).toContain("daemon hint")
+      expect(result.parsed?.hookSpecificOutput?.additionalContext).toContain("daemon hint")
       expect(result.stdout).not.toContain("permissionDecision")
       expect(result.stdout).not.toContain("suppressOutput")
     } finally {

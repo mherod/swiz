@@ -22,6 +22,7 @@
  */
 
 import { z } from "zod"
+import { JsonlAppendCursor } from "./utils/jsonl.ts"
 
 /** The peer-message tag, built at runtime so this file does not match its own detector. */
 const INBOUND_TAG_RE = new RegExp(`<cross${"-"}session-message([^>]*)>`, "g")
@@ -48,6 +49,7 @@ interface PeerState {
   address: string | null
   lastInboundLine: number
   lastOutboundLine: number
+  toolCallsAtInbound: number
   /** The latest inbound message explicitly asked for no reply (#966). */
   noReplyNeeded: boolean
 }
@@ -105,16 +107,16 @@ function readInbound(text: string): { peer: string; address: string | null } | n
 }
 
 /** The fragment of a transcript record this scan reads; everything else passes through. */
-const contentBlockSchema = z.looseObject({
+const contentBlockSchema = z.object({
   type: z.string().optional(),
   name: z.string().optional(),
-  input: z.looseObject({ to: z.string().optional() }).optional(),
+  input: z.object({ to: z.string().optional() }).optional(),
 })
 
-const transcriptRecordSchema = z.looseObject({
+const transcriptRecordSchema = z.object({
   type: z.string().optional(),
   message: z
-    .looseObject({
+    .object({
       content: z.union([z.string(), z.array(contentBlockSchema)]).optional(),
     })
     .optional(),
@@ -156,7 +158,8 @@ function recordInbound(
   states: Map<string, PeerState>,
   inbound: { peer: string; address: string | null },
   line: number,
-  text: string
+  text: string,
+  toolCalls: number
 ): void {
   const key = normalizeAddress(inbound.peer)
   const noReplyNeeded = NO_REPLY_RE.test(text)
@@ -165,6 +168,7 @@ function recordInbound(
     existing.lastInboundLine = line
     existing.address = inbound.address ?? existing.address
     existing.noReplyNeeded = noReplyNeeded
+    existing.toolCallsAtInbound = toolCalls
     return
   }
   states.set(key, {
@@ -172,6 +176,7 @@ function recordInbound(
     address: inbound.address,
     lastInboundLine: line,
     lastOutboundLine: -1,
+    toolCallsAtInbound: toolCalls,
     noReplyNeeded,
   })
 }
@@ -198,17 +203,45 @@ function recordOutbound(
  * A line that cannot be parsed contributes nothing and counts zero — it is skipped rather than
  * failing the scan, because a truncated tail is normal on a live transcript.
  */
-function scanLine(line: string, states: Map<string, PeerState>, index: number): number {
-  if (!line.trim()) return 0
-  const record = parseTranscriptRecord(line)
-  if (!record) return 0
+class UnansweredPeerAccumulator {
+  private states = new Map<string, PeerState>()
+  private lineCount = 0
+  private toolCalls = 0
 
-  const delivered = deliveryText(record, line)
-  const inbound = delivered ? readInbound(delivered) : null
-  if (inbound && delivered) recordInbound(states, inbound, index, delivered)
+  add(line: string): void {
+    const index = this.lineCount++
+    if (!line.trim()) return
+    const record = parseTranscriptRecord(line)
+    if (!record) return
+    this.toolCalls += toolUseBlocks(record).length
+    const delivered = deliveryText(record, line)
+    const inbound = delivered ? readInbound(delivered) : null
+    if (inbound && delivered) {
+      recordInbound(this.states, inbound, index, delivered, this.toolCalls)
+    }
+    recordOutbound(this.states, readOutboundRecipients(record), index)
+  }
 
-  recordOutbound(states, readOutboundRecipients(record), index)
-  return toolUseBlocks(record).length
+  result(pendingTail = ""): UnansweredPeer[] {
+    if (pendingTail) {
+      /** A complete but unterminated record is provisional until its newline arrives. */
+      const copy = new UnansweredPeerAccumulator()
+      copy.states = new Map([...this.states].map(([key, state]) => [key, { ...state }]))
+      copy.lineCount = this.lineCount
+      copy.toolCalls = this.toolCalls
+      copy.add(pendingTail)
+      return copy.result()
+    }
+    return [...this.states.values()]
+      .filter((state) => state.lastOutboundLine < state.lastInboundLine && !state.noReplyNeeded)
+      .map((state) => ({
+        peer: state.peer,
+        address: state.address,
+        receivedAtLine: state.lastInboundLine,
+        toolCallsSince: this.toolCalls - state.toolCallsAtInbound,
+      }))
+      .sort((a, b) => a.receivedAtLine - b.receivedAtLine)
+  }
 }
 
 /**
@@ -218,29 +251,70 @@ function scanLine(line: string, states: Map<string, PeerState>, index: number): 
  * scan: a truncated tail is normal on a live transcript and must not blind the whole check.
  */
 export function findUnansweredPeerMessages(lines: readonly string[]): UnansweredPeer[] {
-  const states = new Map<string, PeerState>()
-  const toolUsesAtLine: number[] = []
+  const accumulator = new UnansweredPeerAccumulator()
+  for (const line of lines) accumulator.add(line)
+  return accumulator.result()
+}
 
-  for (let i = 0; i < lines.length; i++) {
-    toolUsesAtLine.push(scanLine(lines[i] ?? "", states, i))
-  }
+interface TranscriptScan {
+  cursor: JsonlAppendCursor
+  accumulator: UnansweredPeerAccumulator
+  busy: boolean
+}
 
-  const unanswered: UnansweredPeer[] = []
-  for (const state of states.values()) {
-    if (state.lastOutboundLine >= state.lastInboundLine || state.noReplyNeeded) continue
-    let toolCallsSince = 0
-    for (let i = state.lastInboundLine + 1; i < toolUsesAtLine.length; i++) {
-      toolCallsSince += toolUsesAtLine[i] ?? 0
+/** Keep only peer state and a bounded partial line, never complete transcript text. */
+export class UnansweredPeerTranscriptReader {
+  private scans = new Map<string, TranscriptScan>()
+
+  async read(path: string, signal?: AbortSignal): Promise<UnansweredPeer[]> {
+    signal?.throwIfAborted()
+    const existing = this.scans.get(path)
+    /** Overlapping dispatches must not reduce the same append twice. */
+    if (existing?.busy) return []
+    const scan = existing ?? {
+      cursor: new JsonlAppendCursor(),
+      accumulator: new UnansweredPeerAccumulator(),
+      busy: false,
     }
-    unanswered.push({
-      peer: state.peer,
-      address: state.address,
-      receivedAtLine: state.lastInboundLine,
-      toolCallsSince,
-    })
+    this.scans.delete(path)
+    this.scans.set(path, scan)
+    while (this.scans.size > 32) this.scans.delete(this.scans.keys().next().value!)
+    scan.busy = true
+    try {
+      return await this.scanFile(path, scan, signal)
+    } catch (error) {
+      if (this.scans.get(path) === scan) this.scans.delete(path)
+      throw error
+    } finally {
+      scan.busy = false
+    }
   }
 
-  return unanswered.sort((a, b) => a.receivedAtLine - b.receivedAtLine)
+  private async scanFile(
+    path: string,
+    scan: TranscriptScan,
+    signal?: AbortSignal
+  ): Promise<UnansweredPeer[]> {
+    const file = Bun.file(path)
+    const metadata = await file.stat()
+    signal?.throwIfAborted()
+    const update = await scan.cursor.read(file, metadata)
+    if (update.kind === "cold") scan.accumulator = new UnansweredPeerAccumulator()
+    const lines = update.kind === "cold" ? scan.cursor.rebuild(file, metadata) : update.lines
+    let yieldedAt = performance.now()
+    for await (const line of lines) {
+      signal?.throwIfAborted()
+      scan.accumulator.add(line)
+      if (performance.now() - yieldedAt >= 8) {
+        /** Promise microtasks alone starve the daemon's HTTP requests and timeout timers. */
+        await Bun.sleep(0)
+        signal?.throwIfAborted()
+        yieldedAt = performance.now()
+      }
+    }
+    signal?.throwIfAborted()
+    return scan.accumulator.result(scan.cursor.tailText)
+  }
 }
 
 /**

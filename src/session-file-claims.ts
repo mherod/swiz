@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite"
-import { mkdtempSync, realpathSync, rmdirSync, statSync } from "node:fs"
+import { mkdtempSync, realpath, realpathSync, rmdirSync, statSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import { LRUCache } from "lru-cache"
 import { projectKeyFromCwd } from "./project-key.ts"
@@ -24,6 +24,21 @@ export function canonicalClaimPath(path: string): string {
     const parent = dirname(absolute)
     if (parent === absolute) throw error
     return resolve(canonicalClaimPath(parent), basename(absolute))
+  }
+}
+
+/** The snapshot hot path must not perform filesystem resolution on the HTTP thread. */
+export async function canonicalClaimPathAsync(path: string): Promise<string> {
+  const absolute = resolve(path)
+  try {
+    return await new Promise<string>((resolvePath, reject) => {
+      realpath(absolute, (error, result) => (error ? reject(error) : resolvePath(result)))
+    })
+  } catch (error) {
+    if ((error as { code?: string }).code !== "ENOENT") throw error
+    const parent = dirname(absolute)
+    if (parent === absolute) throw error
+    return resolve(await canonicalClaimPathAsync(parent), basename(absolute))
   }
 }
 

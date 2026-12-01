@@ -1,7 +1,11 @@
-import { describe, expect, it } from "bun:test"
+import { afterEach, describe, expect, it } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import {
   findUnansweredPeerMessages,
   formatUnansweredPeerContext,
+  UnansweredPeerTranscriptReader,
 } from "./unanswered-peer-messages.ts"
 
 /** The tag is assembled at runtime so this test file does not trip the detector it exercises. */
@@ -66,6 +70,77 @@ describe("explicit no-reply messages (#966)", () => {
     const lines = [inboundLine("peer-a", ADDR, "Can you rebase first?"), ...tools]
     expect(findUnansweredPeerMessages(lines)).toHaveLength(1)
     expect(formatUnansweredPeerContext(findUnansweredPeerMessages(lines))).not.toBeNull()
+  })
+})
+
+describe("UnansweredPeerTranscriptReader", () => {
+  const directories: string[] = []
+
+  async function transcript(text: string): Promise<string> {
+    const directory = await mkdtemp(join(tmpdir(), "swiz-peer-scan-"))
+    directories.push(directory)
+    const path = join(directory, "transcript.jsonl")
+    await Bun.write(path, text)
+    return path
+  }
+
+  afterEach(async () => {
+    await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true })))
+  })
+
+  it("preserves old unanswered messages while folding only new records", async () => {
+    const reader = new UnansweredPeerTranscriptReader()
+    const initial = `${inboundLine("peer-a")}\n${toolCallLine()}\n`
+    const path = await transcript(initial)
+    expect((await reader.read(path))[0]?.toolCallsSince).toBe(1)
+    expect((await reader.read(path))[0]?.toolCallsSince).toBe(1)
+    await Bun.write(path, `${initial}${toolCallLine()}\n${toolCallLine()}\n`)
+    expect((await reader.read(path))[0]?.toolCallsSince).toBe(3)
+    await Bun.write(path, `${initial}${outboundLine("peer-a")}\n`)
+    expect(await reader.read(path)).toEqual([])
+  })
+
+  it("does not count an unterminated record twice when its newline arrives", async () => {
+    const reader = new UnansweredPeerTranscriptReader()
+    const initial = `${inboundLine("peer-a")}\n${toolCallLine()}`
+    const path = await transcript(initial)
+    expect((await reader.read(path))[0]?.toolCallsSince).toBe(1)
+    await Bun.write(path, `${initial}\n${toolCallLine()}\n`)
+    expect((await reader.read(path))[0]?.toolCallsSince).toBe(2)
+  })
+
+  it("retains a truncated record until it is complete", async () => {
+    const reader = new UnansweredPeerTranscriptReader()
+    const line = toolCallLine()
+    const initial = `${inboundLine("peer-a")}\n`
+    const path = await transcript(`${initial}${line.slice(0, 40)}`)
+    expect((await reader.read(path))[0]?.toolCallsSince).toBe(0)
+    await Bun.write(path, `${initial}${line}\n`)
+    expect((await reader.read(path))[0]?.toolCallsSince).toBe(1)
+  })
+
+  it("rebuilds after truncation instead of retaining a stale peer", async () => {
+    const reader = new UnansweredPeerTranscriptReader()
+    const path = await transcript(`${inboundLine("peer-a")}\n${toolCallLine()}\n`)
+    expect(await reader.read(path)).toHaveLength(1)
+    await Bun.write(path, `${toolCallLine()}\n`)
+    expect(await reader.read(path)).toEqual([])
+  })
+
+  it("yields during large cold scans and recovers after cancellation", async () => {
+    const reader = new UnansweredPeerTranscriptReader()
+    const count = 40_000
+    const path = await transcript(
+      `${inboundLine("peer-a")}\n${`${toolCallLine()}\n`.repeat(count)}`
+    )
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 10)
+    try {
+      await expect(reader.read(path, controller.signal)).rejects.toThrow()
+    } finally {
+      clearTimeout(timer)
+    }
+    expect((await reader.read(path))[0]?.toolCallsSince).toBe(count)
   })
 })
 

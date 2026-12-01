@@ -103,7 +103,7 @@ describe("context route envelopes", () => {
   })
 
   for (const agent of ["codex", "cursor", "gemini"]) {
-    test(`${agent} retains its existing sanitizer behavior`, async () => {
+    test(`${agent} retains model-visible merged context`, async () => {
       const { wire } = await execute(
         "sessionStart",
         [
@@ -114,10 +114,8 @@ describe("context route envelopes", () => {
         ],
         agent
       )
-      expect(wire.systemMessage).toBe(agent === "codex" ? "First. Second." : "First.\n\nSecond.")
-      expect(wire.hookSpecificOutput?.additionalContext).toBe(
-        agent === "codex" ? undefined : "First.\n\nSecond."
-      )
+      expect(wire.systemMessage).toBe("First.\n\nSecond.")
+      expect(wire.hookSpecificOutput?.additionalContext).toBe("First.\n\nSecond.")
     })
   }
 

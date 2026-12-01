@@ -15,6 +15,7 @@ import {
 } from "../../repository-capability.ts"
 import { messageFromUnknownError } from "../../utils/hook-json-helpers.ts"
 import { isRegisterableProjectCwd } from "./route-helpers.ts"
+import { UpstreamSyncRuntime } from "./upstream-sync-runtime.ts"
 
 const DEFAULT_SYNC_INTERVAL_MS = 2 * 60 * 1000 // 2 minutes
 const DEFAULT_SYNC_TIMEOUT_MS = 30 * 1000 // 30 seconds
@@ -48,6 +49,10 @@ interface Registration {
 }
 
 const CANCELLED_REGISTRATION: RegistrationResult = { deduped: false, registered: false }
+
+function createSyncWorker(sync: SyncRunner | undefined, store: IssueStore | null) {
+  return !sync && !store ? new UpstreamSyncRuntime() : null
+}
 
 /** Stop waiting immediately even when a resolver cannot itself be cancelled. */
 async function resolveWhileActive<T>(
@@ -93,6 +98,7 @@ export class UpstreamSyncRegistry {
   private readonly resolveFork: ForkTopologyResolver
   private readonly sync: SyncRunner
   private readonly store: IssueStore | null
+  private readonly workerRuntime: UpstreamSyncRuntime | null
 
   constructor(opts?: {
     intervalMs?: number
@@ -107,14 +113,20 @@ export class UpstreamSyncRegistry {
       timeoutMs = DEFAULT_SYNC_TIMEOUT_MS,
       resolveSlug = defaultResolveSlug,
       resolveFork = defaultResolveFork,
-      sync = syncUpstreamState,
+      sync,
       store = null,
     } = opts ?? {}
     this.intervalMs = intervalMs
     this.timeoutMs = timeoutMs
     this.resolveSlug = resolveSlug
     this.resolveFork = resolveFork
-    this.sync = sync
+    this.workerRuntime = createSyncWorker(sync, store)
+    const workerRuntime = this.workerRuntime
+    this.sync =
+      sync ??
+      (workerRuntime
+        ? (repo, cwd, options) => workerRuntime.run(repo, cwd, options?.signal)
+        : syncUpstreamState)
     this.store = store
   }
 
@@ -304,6 +316,7 @@ export class UpstreamSyncRegistry {
 
   close(): void {
     this.closed = true
+    this.workerRuntime?.close()
     for (const identity of this.resolvingIdentities) identity.controller.abort()
     this.resolvingIdentities.clear()
     for (const registration of this.inFlightRegistrations.values()) registration.controller.abort()

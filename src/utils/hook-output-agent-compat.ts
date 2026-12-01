@@ -13,30 +13,12 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined
 }
 
-function flattenCodexSystemMessage(value: string): string {
-  return value
-    .trim()
-    .replace(/[^\S\r\n]+/g, " ")
-    .replace(/\s*([.!?])\s*[\r\n]+\s*/g, "$1 ")
-    .replace(/\s*[\r\n]+\s*/g, ". ")
-    .trim()
-}
-
-function appendSystemMessage(output: HookOutputLike, context: string): void {
-  const next = flattenCodexSystemMessage(context)
-  if (!next) return
-
-  const existing = nonEmptyString(output.systemMessage)
-  if (!existing) {
-    output.systemMessage = next
-    return
+function appendAdditionalContext(hookSpecificOutput: HookOutputLike, context: string): void {
+  const existing = nonEmptyString(hookSpecificOutput.additionalContext)
+  if (!existing) hookSpecificOutput.additionalContext = context
+  else if (!existing.includes(context)) {
+    hookSpecificOutput.additionalContext = `${existing}\n\n${context}`
   }
-  const flattenedExisting = flattenCodexSystemMessage(existing)
-  if (flattenedExisting.includes(next)) {
-    output.systemMessage = flattenedExisting
-    return
-  }
-  output.systemMessage = `${flattenedExisting} ${next}`
 }
 
 function removeEmptyHookSpecificOutput(output: HookOutputLike): void {
@@ -56,14 +38,16 @@ function sanitizeCodexHookOutput(output: HookOutputLike): HookOutputLike {
   const hookSpecificOutput = cloned.hookSpecificOutput
   if (!isPlainObject(hookSpecificOutput)) return cloned
 
-  const additionalContext = nonEmptyString(hookSpecificOutput.additionalContext)
-  if (additionalContext) appendSystemMessage(cloned, additionalContext)
+  /** Codex delivers additionalContext to the model; systemMessage is only a UI warning.
+   * https://learn.chatgpt.com/docs/hooks#posttooluse
+   * Preserve the envelope and formatting, including executable command examples.
+   */
 
   // Advisory dispatch output states no decision (#963); its hint notice reads like an allow reason.
   const decision = hookSpecificOutput.permissionDecision
   if (decision === "allow" || decision === undefined) {
     const reason = nonEmptyString(hookSpecificOutput.permissionDecisionReason)
-    if (reason) appendSystemMessage(cloned, reason)
+    if (reason) appendAdditionalContext(hookSpecificOutput, reason)
 
     delete hookSpecificOutput.permissionDecision
     delete hookSpecificOutput.permissionDecisionReason
@@ -79,7 +63,6 @@ function sanitizeCodexHookOutput(output: HookOutputLike): HookOutputLike {
     cloned.reason = reason
   }
 
-  delete hookSpecificOutput.additionalContext
   removeEmptyHookSpecificOutput(cloned)
 
   return cloned

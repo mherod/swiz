@@ -477,12 +477,17 @@ describe("PreToolUseStrategy advisory output", () => {
     expect(wire).toEqual({})
   })
 
-  it("still shows Codex the allow reason as a system message", async () => {
+  it("delivers the allow reason to Codex as model context", async () => {
     const { wire } = await dispatch(
       [allowWithReason("Continue in ditto-preferred copy mode.")],
       "codex"
     )
-    expect(wire).toEqual({ systemMessage: "Continue in ditto-preferred copy mode." })
+    expect(wire).toEqual({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        additionalContext: "Continue in ditto-preferred copy mode.",
+      },
+    })
   })
 
   it("collects context from a hook that states no decision", async () => {

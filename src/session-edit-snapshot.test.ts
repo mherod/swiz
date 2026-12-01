@@ -93,4 +93,22 @@ describe("captureEditSnapshot", () => {
 
     expect(Object.keys(snapshot)).toEqual([join(dir, "a.txt")])
   })
+
+  test("resolves an aliased root and missing descendants without losing containment", async () => {
+    const dir = await createRepo({ "a.txt": "alpha" })
+    const outside = await createRepo({ "secret.txt": "elsewhere" })
+    const alias = join(outside, "alias")
+    await symlink(dir, alias)
+    const snapshot = await captureEditSnapshot(alias, [
+      "missing/nested.txt",
+      join(outside, "missing.txt"),
+    ])
+
+    expect(Object.keys(snapshot).sort()).toEqual([
+      join(dir, "a.txt"),
+      join(dir, "missing/nested.txt"),
+    ])
+    expect(snapshot[join(dir, "missing/nested.txt")]).toBeNull()
+    expect(snapshot[join(dir, "a.txt")]).toEndWith(`:${sha256("alpha")}`)
+  })
 })

@@ -621,8 +621,10 @@ describe("handleDispatchRoute", () => {
     // Once that context stabilizes, the following call must stay quiet too.
     const third = await handleDispatchRoute(request(), url, ctx).then((response) => response.json())
 
-    expect(first.systemMessage).toContain("Repeated daemon hint")
-    if (second.systemMessage !== undefined) expect(second.systemMessage).toContain("Session phase:")
+    expect(first.hookSpecificOutput?.additionalContext).toContain("Repeated daemon hint")
+    if (second.hookSpecificOutput?.additionalContext !== undefined) {
+      expect(second.hookSpecificOutput.additionalContext).toContain("Session phase:")
+    }
     expect(third.systemMessage).toBeUndefined()
     expect(third.hookSpecificOutput?.additionalContext).toBeUndefined()
   })

@@ -4,9 +4,9 @@ import { resolve } from "node:path"
 import { LRUCache } from "lru-cache"
 import { getGitClient } from "./git/client.ts"
 import type { PostToolHookInput, ToolHookInput } from "./schemas.ts"
-import { isPathInsideRoot, resolveSessionEditPath } from "./session-edit-identity.ts"
+import { isPathInsideRoot } from "./session-edit-identity.ts"
 import type { FileSnapshot } from "./session-edit-observations.ts"
-import { canonicalClaimPath, fileClaimProjectKey } from "./session-file-claims.ts"
+import { canonicalClaimPathAsync, fileClaimProjectKey } from "./session-file-claims.ts"
 import { extractFileEditTargetPaths, isFileEditTool, isShellTool } from "./tool-matchers.ts"
 
 export const SESSION_EDIT_OBSERVATION_MATCHER =
@@ -178,8 +178,10 @@ async function observeUncached(
   absolute: string,
   deadline: number
 ): Promise<FileObservation | null> {
-  const path = resolveSessionEditPath(root, absolute)
-  return path ? { path, fingerprint: await fingerprintFile(path, deadline) } : null
+  const path = await canonicalClaimPathAsync(absolute)
+  return isPathInsideRoot(root, path)
+    ? { path, fingerprint: await fingerprintFile(path, deadline) }
+    : null
 }
 
 async function observeFile(
@@ -191,7 +193,7 @@ async function observeFile(
   if (!stats?.isFile()) return await observeUncached(root, absolute, deadline)
   const known = observedFiles.get(absolute)
   const knownInode = sameInode(known, stats)
-  const canonical = knownInode ? known.canonical : canonicalClaimPath(absolute)
+  const canonical = knownInode ? known.canonical : await canonicalClaimPathAsync(absolute)
   if (!isPathInsideRoot(root, canonical)) return null
   if (knownInode && sameContentStat(known, stats)) {
     snapshotStats.reused += 1
@@ -211,7 +213,7 @@ export async function captureEditSnapshot(
   cwd: string,
   extraPaths: string[] = []
 ): Promise<FileSnapshot> {
-  const root = canonicalClaimPath(cwd)
+  const root = await canonicalClaimPathAsync(cwd)
   const listing = await getGitClient().run(
     ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
     { cwd: root }

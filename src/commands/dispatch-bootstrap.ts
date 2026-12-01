@@ -15,6 +15,10 @@ import {
   enrichDispatchPayload,
   tryDaemonDispatch,
 } from "../dispatch/daemon-client.ts"
+import {
+  mergeDependencyGuidance,
+  prepareDependencyGuidance,
+} from "../dispatch/dependency-guidance-fast-path.ts"
 import { ensureDispatchId } from "../dispatch/dispatch-id.ts"
 import { gitHookBlockReason } from "../dispatch/git-hook-events.ts"
 import {
@@ -192,7 +196,8 @@ async function executeLocalFallback(
 async function runLocalFallbackWithinBudget(
   canonicalEvent: string,
   hookEventName: string,
-  payload: Record<string, any>
+  payload: Record<string, any>,
+  guidance: Record<string, any> | null
 ): Promise<Record<string, any> | null> {
   const budgetMs = daemonClientTimeoutMs(canonicalEvent)
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -209,7 +214,7 @@ async function runLocalFallbackWithinBudget(
     `swiz local dispatch for ${canonicalEvent} exceeded ${budgetMs}ms; allowing without waiting further\n`
   )
   const { didWriteDispatchResponse } = await import("../dispatch/cli-output.ts")
-  if (!didWriteDispatchResponse()) process.stdout.write("{}\n")
+  if (!didWriteDispatchResponse()) process.stdout.write(`${JSON.stringify(guidance ?? {})}\n`)
   return null
 }
 
@@ -235,7 +240,9 @@ async function failOpen(
     await appendFile(logPath, detail)
   } catch {}
 
-  const systemMessage = `Dispatch runtime failure in ${canonicalEvent}. Allowed by fallback; details captured in ${logPath}.`
+  const systemMessage =
+    `Dispatch runtime failure in ${canonicalEvent}. ` +
+    `Allowed by fallback; details captured in ${logPath}.`
   const response = supportsHookSpecificOutput(canonicalEvent)
     ? {
         systemMessage,
@@ -246,7 +253,8 @@ async function failOpen(
       }
     : { systemMessage: `${systemMessage} Dispatch failed: ${message}. See ${logPath}.` }
   process.stderr.write(
-    `Dispatch failed for dispatch ${canonicalEvent}: ${message}. Falling back to allow and capturing details in ${logPath}\n`
+    `Dispatch failed for dispatch ${canonicalEvent}: ${message}. ` +
+      `Falling back to allow and capturing details in ${logPath}\n`
   )
   process.stdout.write(`${JSON.stringify(response)}\n`)
   process.exitCode = 0
@@ -298,13 +306,18 @@ async function preparePayload(
   return payload
 }
 
-function writeDaemonTimeout(canonicalEvent: string, skipped?: boolean): void {
+function writeDaemonTimeout(
+  canonicalEvent: string,
+  guidance: Record<string, any> | null,
+  skipped?: boolean
+): void {
   process.stderr.write(
     skipped
-      ? `swiz daemon timed out on a recent dispatch; skipping it for ${canonicalEvent} and allowing without local re-run\n`
+      ? `swiz daemon timed out on a recent dispatch; skipping it for ${canonicalEvent} ` +
+          "and allowing without local re-run\n"
       : `swiz daemon did not answer ${canonicalEvent} within ${daemonClientTimeoutMs(canonicalEvent)}ms; allowing without local re-run\n`
   )
-  process.stdout.write("{}\n")
+  process.stdout.write(`${JSON.stringify(guidance ?? {})}\n`)
 }
 
 export async function runThinDispatch(
@@ -327,11 +340,13 @@ export async function runThinDispatch(
       return
     }
 
+    const guidance = await prepareDependencyGuidance(canonicalEvent, hookEventName, payload)
     const result = await tryDaemonDispatch(canonicalEvent, hookEventName, JSON.stringify(payload))
     if (result.kind === "response") {
-      process.stdout.write(
-        `${JSON.stringify(sanitizeHookOutputForCurrentAgent(result.response))}\n`
+      const response = sanitizeHookOutputForCurrentAgent(
+        mergeDependencyGuidance(result.response, guidance)
       )
+      process.stdout.write(`${JSON.stringify(response)}\n`)
       if (reportGitHookBlock(canonicalEvent, result.response)) process.exitCode = 1
       return
     }
@@ -339,11 +354,16 @@ export async function runThinDispatch(
       result.kind === "timeout" &&
       daemonDispatchPolicy(canonicalEvent).timeoutFallback === "allow"
     ) {
-      writeDaemonTimeout(canonicalEvent, result.skipped)
+      writeDaemonTimeout(canonicalEvent, guidance, result.skipped)
       return
     }
 
-    const localResponse = await runLocalFallbackWithinBudget(canonicalEvent, hookEventName, payload)
+    const localResponse = await runLocalFallbackWithinBudget(
+      canonicalEvent,
+      hookEventName,
+      payload,
+      guidance
+    )
     process.exit(reportGitHookBlock(canonicalEvent, localResponse) ? 1 : 0)
   } catch (err) {
     await flushIncomingDispatchCaptures()

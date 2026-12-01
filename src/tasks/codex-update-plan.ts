@@ -268,6 +268,9 @@ function parseCodexPlanArguments(rawArguments: unknown): CodexUpdatePlanTask[] |
 }
 
 function parseCodexFunctionCallLine(line: string): CodexFunctionCallLine | null {
+  /** Most records are tool output or images; avoid decoding their entire bodies on every hook.
+   * Unicode escapes can encode a tool name, so retain the parser fallback for those records. */
+  if (!line.includes("update_plan") && !line.includes("\\u")) return null
   const entry = tryParseJsonLine(line) as
     | {
         timestamp?: string

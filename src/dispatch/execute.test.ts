@@ -329,7 +329,7 @@ describe("dispatch execute integration", () => {
         expect(r).not.toHaveProperty("suppressOutput")
         expect(r.hookSpecificOutput.permissionDecision).toBeUndefined()
         expect(r.hookSpecificOutput.permissionDecisionReason).toBeUndefined()
-        expect(r.hookSpecificOutput.additionalContext).toBeUndefined()
+        expect(r.hookSpecificOutput.additionalContext).toBe("Heads up")
         expect(r.systemMessage).toContain("Heads up")
         expect(r.hookSpecificOutput.updatedInput).toEqual({ command: "echo safe" })
       } finally {
@@ -379,7 +379,7 @@ describe("dispatch execute integration", () => {
         }
 
         const result = await executeDispatch(req)
-        expect(result.response.systemMessage).toContain("daemon hint")
+        expect(result.response.hookSpecificOutput?.additionalContext).toContain("daemon hint")
         expect(result.response.hookSpecificOutput?.permissionDecision).toBeUndefined()
         expect(result.response.hookSpecificOutput?.permissionDecisionReason).toBeUndefined()
       } finally {

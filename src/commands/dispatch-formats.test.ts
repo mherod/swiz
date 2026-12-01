@@ -209,11 +209,11 @@ describe("dispatch output formats", () => {
     expect(claudeHso?.permissionDecisionReason).toBeUndefined()
     expect(JSON.stringify(claude.parsed ?? {})).not.toContain("ripgrep")
 
-    // Control: the warning was produced, and Codex still sees it as a system message.
+    // Control: Codex receives the warning as model context without approving the command.
     const codex = await run({ _env: { CODEX_THREAD_ID: "dispatch-formats-advice" } })
     expect(codex.exitCode).toBe(0)
     expect(codex.parsed?.hookSpecificOutput?.permissionDecision).toBeUndefined()
-    expect(String(codex.parsed?.systemMessage ?? "")).toContain("ripgrep")
+    expect(String(codex.parsed?.hookSpecificOutput?.additionalContext ?? "")).toContain("ripgrep")
   }, 60_000)
 
   test("stop block uses top-level decision + reason", async () => {
