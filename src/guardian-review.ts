@@ -95,7 +95,7 @@ const WRAPPER_TOKENS_RE =
 const PERMISSION_FAILURE_RE =
   /operation not permitted|permission denied|you don['’]t have permission to|read-only file system|cannot run while sandboxed|sandbox(?:ed)?\s+(?:denied|blocked|restriction)|network (?:is )?unreachable|could not resolve host|name or service not known/i
 const OS_PERMISSION_ERROR_RE =
-  /(?:^|\n|\\n)\s*(?:error:\s*)?(?:EPERM|EACCES)(?=\s*(?::|,|$))|\b(?:EPERM|EACCES):\s|\b(?:code|errno)\s*[:=]\s*["']?(?:EPERM|EACCES)\b/im
+  /(?:^|\n|\\n)\s*(?:error:\s*)?(?:EPERM|EACCES)(?=\s*(?::|,|$))|\b(?:EPERM|EACCES):\s|\b(?:code|errno)\s*[:=]\s*["']?(?:EPERM|EACCES)\b|(?:^|\n|\\n)\s*error:[^\r\n]*:\s*(?:EPERM|EACCES)(?=\s*(?:$|\n|\\n))/im
 const SUCCESS_RE =
   /["']exit_code["']\s*:\s*0\b|(?:^|\n|\\n)\s*exit\s*=\s*0\b|(?:^|\n)[^\n]*(?:push|upload|write|command|operation) succeeded\b/im
 const FAILURE_RE =
@@ -176,17 +176,29 @@ function wrapperLiteralInput(tokens: string[], start: number): ExecCommandInput 
   return parseToolInput(json)
 }
 
+function isWrapperToolCall(tokens: string[], index: number): boolean {
+  if (tokens[index] !== "tools" || tokens[index - 1] === ".") return false
+  let end = index + 1
+  while (tokens[end] === "." && /^[a-zA-Z_$][\w$]*$/.test(tokens[end + 1] ?? "")) end += 2
+  return end > index + 1 && tokens[end] === "("
+}
+
 /** Read literal call arguments only; never execute transcript code or infer dynamic values. */
-function wrapperExecInputs(code: string): Array<ExecCommandInput | null> {
+function wrapperExecInputs(code: string): {
+  inputs: Array<ExecCommandInput | null>
+  toolCallCount: number
+} {
   const tokens = (code.match(WRAPPER_TOKENS_RE) ?? []).filter(
     (token) => !/^\/(?:\/|\*)/.test(token)
   )
   const inputs: Array<ExecCommandInput | null> = []
+  let toolCallCount = 0
   for (let index = 0; index < tokens.length; index++) {
+    if (isWrapperToolCall(tokens, index)) toolCallCount++
     const start = wrapperCallObjectStart(tokens, index)
     if (start >= 0) inputs.push(wrapperLiteralInput(tokens, start))
   }
-  return inputs
+  return { inputs, toolCallCount }
 }
 
 function directMatchingToolCall(
@@ -214,14 +226,14 @@ function wrapperMatchingToolCall(
 ): CodexToolCall | null {
   const rawInput = payload.type === "custom_tool_call" ? payload.input : payload.arguments
   if (typeof rawInput !== "string" || !command) return null
-  const inputs = wrapperExecInputs(rawInput)
+  const { inputs, toolCallCount } = wrapperExecInputs(rawInput)
   const matching = inputs.filter((input) => (input?.cmd ?? input?.command) === command)
   if (matching.length !== 1) return null
   return {
     callId,
     escalated: matching[0]?.sandbox_permissions === "require_escalated",
     lineIndex,
-    outputAttributable: inputs.length === 1,
+    outputAttributable: toolCallCount === 1,
   }
 }
 
@@ -518,12 +530,12 @@ export function detectGuardianReviewRequest(
   const previousSandboxed = matchingCalls
     .slice(0, -1)
     .reverse()
-    .find(
-      (call) => !call.escalated && call.outputAttributable && call.lineIndex < current.lineIndex
-    )
+    .find((call) => !call.escalated && call.lineIndex < current.lineIndex)
   const priorSandboxAttempt = previousSandboxed
     ? classifyPriorSandboxAttempt(
-        collectOutputEvidence(sessionLines).get(previousSandboxed.callId),
+        previousSandboxed.outputAttributable
+          ? collectOutputEvidence(sessionLines).get(previousSandboxed.callId)
+          : undefined,
         command
       )
     : "not-attempted"

@@ -380,6 +380,26 @@ describe("guardian review transcript detection", () => {
     )
   })
 
+  test.each(["EPERM", "EACCES"])("recognizes Bun cache errors ending in %s", async (code) => {
+    const command = "bun add --dev --registry=https://registry.npmjs.org/ typescript"
+    const output = `bun add v1.4.4\nerror: cannot write files to cache directory "/restricted/cache/": ${code}\n`
+    const lines = [
+      wrapperCall("prior", command, false),
+      wrapperResult("prior", { exit_code: 1, output }),
+      wrapperCall("current", command, true),
+    ]
+    const payload = { tool_name: "Bash", tool_input: { command } }
+    expect(
+      enrichPayloadWithGuardianReview(payload, { sessionLines: lines })?.priorSandboxAttempt
+    ).toBe("permission-failed")
+    expect(
+      getHookSpecificOutput(await evaluateGuardianAwareness(payload))?.permissionDecision
+    ).toBe("allow")
+
+    lines[1] = wrapperResult("prior", { exit_code: 0, output })
+    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("succeeded")
+  })
+
   test("does not transfer a compound command permission failure to one contained command", () => {
     const containedCommand = "git status --short"
     const compoundCommand = `${containedCommand} && touch ~/.swiz-guardian-test`
@@ -404,7 +424,28 @@ describe("guardian review transcript detection", () => {
       wrapperCall("current", COMMAND, true),
     ]
 
-    expect(detectGuardianReviewRequest(lines, COMMAND)?.priorSandboxAttempt).toBe("not-attempted")
+    expect(detectGuardianReviewRequest(lines, COMMAND)?.priorSandboxAttempt).toBe("unknown")
+  })
+
+  test("does not mix a continuation's success with another command's failure", async () => {
+    const lines = [
+      wrapperCode(
+        "prior",
+        `text(await tools.write_stdin({session_id:123})); text(await tools.exec_command({cmd:${JSON.stringify(COMMAND)}}));`
+      ),
+      wrapperResult("prior", [
+        { exit_code: 0, output: "" },
+        { exit_code: 1, output: "error: cannot write files to cache directory: EPERM\n" },
+      ]),
+      wrapperCall("current", COMMAND, true),
+    ]
+    const payload = { tool_name: "Bash", tool_input: { command: COMMAND } }
+    expect(
+      enrichPayloadWithGuardianReview(payload, { sessionLines: lines })?.priorSandboxAttempt
+    ).toBe("unknown")
+    const specific = getHookSpecificOutput(await evaluateGuardianAwareness(payload))
+    expect(specific?.permissionDecision).toBeUndefined()
+    expect(specific?.additionalContext).toContain("Normal approval review must decide access")
   })
 
   test("does not treat permission wording in successful output as a sandbox failure", () => {
