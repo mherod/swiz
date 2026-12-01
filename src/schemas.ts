@@ -389,9 +389,11 @@ export type CodexCommonInput = z.infer<typeof codexCommonInputSchema>
  * Codex SessionStart hook input envelope.
  * Backed by `CodexSessionStartInputSchema` from `agent-hook-schemas/codex`.
  */
-export const codexSessionStartInputSchema = codexHookBaseSchema.extend(
-  PkgCodexSessionStartInputSchema.partial().shape
-)
+export const codexSessionStartInputSchema = codexHookBaseSchema.extend({
+  ...PkgCodexSessionStartInputSchema.partial().shape,
+  // Codex emits fork before a new chat has a transcript; upstream 0.4 omits it.
+  source: z.union([PkgCodexSessionStartInputSchema.shape.source, z.literal("fork")]),
+})
 
 export type CodexSessionStartInput = z.infer<typeof codexSessionStartInputSchema>
 

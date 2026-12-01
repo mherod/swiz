@@ -96,6 +96,40 @@ describe("preCompact dispatch payload", () => {
   })
 })
 
+describe("Codex sessionStart dispatch payload", () => {
+  const base = {
+    _agent: "codex",
+    session_id: "codex-fork-session",
+    transcript_path: null,
+    cwd: "/Users/tester/Development/swiz",
+    hook_event_name: "SessionStart",
+  }
+
+  test.each([
+    "startup",
+    "resume",
+    "clear",
+    "compact",
+    "fork",
+  ])("accepts %s before a transcript exists", (source) => {
+    const payload = { ...base, source }
+    expect(envelopes.codexSessionStartInputSchema.parse(payload).source).toBe(source)
+    expect(assertNormalizedDispatchPayload("sessionStart", payload)).toMatchObject(payload)
+  })
+
+  test.each(["unknown-source", 42, null])("rejects an invalid source %p", (source) => {
+    expect(() => assertNormalizedDispatchPayload("sessionStart", { ...base, source })).toThrow(
+      DispatchPayloadValidationError
+    )
+  })
+
+  test("retains typed field validation for fork events", () => {
+    expect(() =>
+      assertNormalizedDispatchPayload("sessionStart", { ...base, source: "fork", session_id: 42 })
+    ).toThrow(DispatchPayloadValidationError)
+  })
+})
+
 describe("DispatchPayloadValidationError", () => {
   test("names the offending field in the message", () => {
     let message = ""
