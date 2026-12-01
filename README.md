@@ -6,14 +6,14 @@ One manifest of TypeScript hook scripts gets installed across Claude Code, Curso
 
 When `swiz idea` and `swiz continue` are used together, the system can enter a **self-directed loop** — a closed-loop state where the agent's own outputs become the next inputs, expanding the project without external prompts. See [docs/ai-providers.md](docs/ai-providers.md#self-directed-loop) for the canonical terminology.
 
-**172 hooks. 17 event types. Every agent. Zero compromises.**
+**173 hooks. 17 event types. Every agent. Zero compromises.**
 
 ## Install
 
 Requirements: [Bun](https://bun.sh/) and Git. GitHub-backed features (`issue`, `ci-wait`, PR/issue hooks) also require an authenticated `gh` CLI. Install only the coding agents you actually use; swiz detects the available providers.
 
 ```bash
-bun install
+bun install --registry=https://registry.npmjs.org/
 bun link
 swiz help
 ```
@@ -100,7 +100,7 @@ The JSON must name a supported agent and contain only valid tool-name strings. M
 
 ## Bundled Hooks
 
-161 hook scripts across 17 event types. All TypeScript.
+162 hook scripts across 17 event types. All TypeScript.
 
 `pretooluse-banned-commands.ts` also blocks Chrome DevTools, Playwright, and Puppeteer MCP tool families, directly and through literal Codex `exec` tool calls. Direct browser calls remain checked when MCP skipping or subagent relaxation is enabled. It directs browser automation to `cua_repl`; unrelated tools, textual mentions, and ordinary Playwright test commands remain allowed.
 
@@ -142,7 +142,7 @@ Stop hooks run before the agent is allowed to end a session. They're the last li
 | `stop-git-status.ts` | Modular git workflow validation — detects uncommitted changes, unpushed commits, branch divergence. Blocks stop until git state is clean. Separated into independent validators (context, uncommitted-changes, remote-state, push-cooldown, background-push-detector, action-plan, evaluate) for testability and reusability. See [hook-extraction-pattern.md](docs/hook-extraction-pattern.md) for modular architecture details. |
 | `stop-personal-repo-issues.ts` | Blocks stop if there are unassigned issues on a personal repository. |
 
-### PreToolUse (87)
+### PreToolUse (88)
 
 PreToolUse hooks intercept tool calls *before* they execute. A blocking hook here prevents the action entirely — the agent has to find another way.
 
@@ -236,6 +236,7 @@ PreToolUse hooks intercept tool calls *before* they execute. A blocking hook her
 | `pretooluse-measure-lint-time.ts`              | Identifies full lint suite runs and writes start times to temporary sentinel files. Excludes single file or limited directory lint runs to focus on complete suite evaluations. |
 
 | `pretooluse-session-edits.ts` | Captures file fingerprints before edit, shell and Codex code-mode calls; correlates observations by session and tool call. |
+| `pretooluse-install-registry.ts` | Blocks npm, yarn, pnpm, and bun dependency installs unless each invocation specifies a registry or explicitly runs offline. Accepts registry flags and command-scoped registry environment variables, rejects cache preferences as an offline guarantee, and suggests `ditto` from a compatible worktree checkout. |
 
 ### PostToolUse (37)
 
@@ -1036,7 +1037,7 @@ swiz help <command>                        # show usage for a specific command
 Swiz runs on Bun and does not use Node.js package-manager commands for development.
 
 ```bash
-bun install
+bun install --registry=https://registry.npmjs.org/
 bun run typecheck
 bun run lint
 bun test --parallel=4 --timeout=5000

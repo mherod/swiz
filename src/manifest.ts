@@ -75,6 +75,7 @@ import pretooluseGitFlowIntegrationBaseGate from "../hooks/pretooluse-gitflow-in
 import pretooluseGuardianAwareness from "../hooks/pretooluse-guardian-awareness.ts"
 import pretooluseInfractionEscalation from "../hooks/pretooluse-infraction-escalation.ts"
 import pretooluseInlineScriptWriteGate from "../hooks/pretooluse-inline-script-write-gate.ts"
+import pretooluseInstallRegistry from "../hooks/pretooluse-install-registry.ts"
 import pretooluseIssueSyncBeforeCheckout from "../hooks/pretooluse-issue-sync-before-checkout.ts"
 import pretooluseIssueWorkflowGate from "../hooks/pretooluse-issue-workflow-gate.ts"
 import pretoolusJsonValidation from "../hooks/pretooluse-json-validation.ts"
@@ -409,6 +410,7 @@ export const bundledHookManifest: HookGroup[] = [
       { hook: pretooluseGitIndexLock },
       { hook: pretooluseGitFlowIntegrationBaseGate },
       { hook: pretooluseNoNpm },
+      { hook: pretooluseInstallRegistry },
       { hook: pretooluseLowDiskSpace },
       { hook: pretooluseNoGitChecks },
       { hook: pretooluseNoHomePaths },
