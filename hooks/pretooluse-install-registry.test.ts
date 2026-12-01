@@ -41,6 +41,9 @@ describe("install registry requirement", () => {
     "command pnpm install",
     "sudo -u builder npm install",
     "corepack yarn install",
+    "corepack pnpm@12.10.1 install --lockfile-only",
+    "corepack yarn@4.0.0 add lodash",
+    "env CI=1 corepack pnpm@12.10.1 add lodash",
     "/usr/local/bin/bun install",
     "env -C /project command bun install",
     "nice -n 10 pnpm install",
@@ -128,6 +131,11 @@ describe("install registry requirement", () => {
     "bun install --registry=https://registry.example && npm ci --offline",
     "sh -c 'bun install --offline'",
     "corepack pnpm install --registry=https://registry.example",
+    "corepack pnpm@12.10.1 install --registry=https://registry.example",
+    "corepack pnpm@12.10.1 install --lockfile-only --offline",
+    "YARN_ENABLE_NETWORK=0 corepack yarn@4.0.0 install",
+    "echo 'corepack pnpm@12.10.1 install'",
+    "corepack pnpm@12.10.1 --version",
     "env -S 'bun install --offline'",
     "npm install --offline>install.log",
     "npm install --registry=https://registry.example>install.log",
@@ -192,6 +200,8 @@ describe("package runner registry requirement", () => {
     "yarn dlx cowsay",
     "yarn dlx -p typescript tsc --version",
     "corepack pnpm dlx cowsay",
+    "corepack pnpm@12.10.1 dlx cowsay",
+    "corepack pnpx@12.10.1 cowsay",
     "env CI=1 /usr/local/bin/npx cowsay",
     "sh -c 'bunx cowsay'",
     "npx cowsay --registry=https://registry.example",
@@ -234,6 +244,8 @@ describe("package runner registry requirement", () => {
     "npm --registry=https://registry.example -- exec cowsay",
     "pnpm --registry=https://registry.example dlx cowsay",
     "pnpm dlx --registry https://registry.example cowsay",
+    "corepack pnpm@12.10.1 --registry=https://registry.example dlx cowsay",
+    "corepack pnpm@12.10.1 --offline dlx cowsay",
     "pnpx --registry=https://registry.example cowsay",
     "pnx --registry=https://registry.example cowsay",
     "bunx --registry=https://registry.example cowsay",
@@ -308,6 +320,7 @@ describe("install registry hook integration", () => {
     expect(reason).toContain("same lockfile")
     expect(reason).toContain("before the package")
     expect(reason).toContain("bunx --no-install")
+    expect(reason).toContain("does not require fresh approval")
   })
 
   test("ignores non-shell tools", async () => {

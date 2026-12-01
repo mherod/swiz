@@ -175,6 +175,21 @@ describe("dependency failure diagnosis", () => {
       "offline cache is incomplete",
     ],
     ["npm ci --offline", "npm error code ENOTCACHED", "Do not silently switch"],
+    [
+      "corepack pnpm@12.10.1 install --lockfile-only --offline --registry=https://registry.example",
+      "ERR_PNPM_NO_OFFLINE_META Failed to resolve @vitest/coverage-v8@5.1.0 in package mirror",
+      "Missing registry metadata is distinct from missing package tarballs",
+    ],
+    [
+      "corepack pnpm@12.10.1 install --lockfile-only --registry=https://registry.example",
+      "ERR_PNPM_RESOLVING_NPM_RESOLVER_NETWORK_ERROR Failed to fetch metadata: tls handshake eof",
+      "Registry metadata transport failed",
+    ],
+    [
+      "corepack pnpm@12.10.1 install --lockfile-only --registry=https://registry.example",
+      "Failed to fetch metadata: Connection reset by peer (os error 54)",
+      "does not by itself establish a certificate error or a sandbox denial",
+    ],
     ["pnpm build", "WARN workspace layout is out-of-sync", "frozen offline relink"],
     ["pnpm run dev", "symlink target is outside filesystem root", "individual symlinks"],
     [
@@ -263,6 +278,43 @@ describe("dependency failure diagnosis", () => {
     expect(advice).not.toContain("arbitrary instruction")
   })
 
+  test("metadata recovery preserves authorization and distinguishes a lockfile refresh from installation", async () => {
+    const output = hookOutputSchema.parse(
+      await postHook.run({
+        tool_name: "Bash",
+        hook_event_name: "PostToolUseFailure",
+        tool_input: { command: "corepack pnpm@12.10.1 install --lockfile-only --offline" },
+        error: "ERR_PNPM_NO_OFFLINE_META Failed to resolve pinned package metadata",
+      })
+    )
+    const advice = output.hookSpecificOutput?.additionalContext ?? ""
+    expect(advice).toContain("registry-specific metadata cache")
+    expect(advice).toContain("does not install dependencies or repair workspace links")
+    expect(advice).toContain("original lockfile constraints")
+    expect(advice).toContain("Reuse existing session/project authorization instead of asking again")
+    expect(advice).toContain("host network denials remain binding")
+    expect(advice).not.toContain("unchanged frozen offline install")
+  })
+
+  test("transport recovery is advisory and never repeats a failing URL or its credentials", async () => {
+    const output = hookOutputSchema.parse(
+      await postHook.run({
+        tool_name: "Bash",
+        tool_input: { command: "pnpm dlx cowsay" },
+        tool_response: {
+          stderr:
+            "Failed to fetch metadata from https://private-value@registry.example: Connection reset by peer",
+        },
+      })
+    )
+    expect(output.hookSpecificOutput?.additionalContext).toContain(
+      "Registry metadata transport failed"
+    )
+    expect(output.hookSpecificOutput?.permissionDecision).toBeUndefined()
+    expect(JSON.stringify(output)).not.toContain("private-value")
+    expect(JSON.stringify(output)).not.toContain("Registry TLS verification failed")
+  })
+
   test.each([
     ["echo 'npm install'", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"],
     ["cat install.log", "ERR_PNPM_NO_OFFLINE_TARBALL"],
@@ -270,6 +322,8 @@ describe("dependency failure diagnosis", () => {
     ["pnpm run test", "3 pass\n0 fail"],
     ["node --version", "v22.23.4"],
     ["bun install --offline", "Unrelated permission denied"],
+    ["pnpm install --offline", "postinstall: database connection reset by peer"],
+    ["pnpm run test", "fixture: Failed to fetch metadata: tls handshake eof"],
   ])("does not invent a setup failure for %s", (command, output) => {
     expect(dependencyRecoveryAdvice(command!, output)).toEqual([])
   })

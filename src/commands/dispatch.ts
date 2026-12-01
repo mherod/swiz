@@ -48,6 +48,7 @@ import {
   flushIncomingDispatchCaptures,
   scheduleIncomingDispatchCapture,
 } from "../dispatch/incoming-capture.ts"
+import { tryInstallRegistryFastPath } from "../dispatch/install-registry-fast-path.ts"
 import { getHomeDirOrNull } from "../home.ts"
 import { appendHookLog, type HookLogEntry } from "../hook-log.ts"
 import { manifest } from "../manifest.ts"
@@ -380,6 +381,15 @@ async function handleFastDispatchPaths(
   timing: DispatchTiming,
   payload: Record<string, any>
 ): Promise<boolean> {
+  const registryBlock = await tryInstallRegistryFastPath(
+    timing.canonicalEvent,
+    timing.hookEventName,
+    payload
+  )
+  if (registryBlock) {
+    writeResponse(registryBlock)
+    return true
+  }
   if (await tryStopFastPath(timing, payload)) return true
   if (isStopLikeEvent(timing.canonicalEvent) && timing.sessionId) {
     payload._fastPathTaskScanComplete = true

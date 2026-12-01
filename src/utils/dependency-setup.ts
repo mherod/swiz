@@ -179,32 +179,52 @@ export function dependencyOutputText(response: unknown, depth = 0): string {
     .slice(-80_000)
 }
 
-export function dependencyRecoveryAdvice(command: string, response: unknown): string[] {
-  const invocations = shellInvocations(command)
-  if (!invocations.some(dependencyInvocation)) return []
-  const output = Bun.stripANSI(dependencyOutputText(response)).normalize("NFKC")
+const REGISTRY_AUTHORIZATION =
+  "The install guard requires an explicit registry or offline mode; it is not a separate approval gate. Reuse existing session/project authorization instead of asking again. Ask only when a proposed registry or network action falls outside that authorization; host network denials remain binding."
+
+function registryRecoveryAdvice(output: string): string[] {
   const advice: string[] = []
-  const install = invocations.some((invocation) => packageInstall(invocation))
   if (
-    install &&
     /UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|CERT_HAS_EXPIRED|ERR_TLS_CERT_ALTNAME_INVALID|unable to (?:get local issuer|verify the first) certificate|certificate verify failed/i.test(
       output
     )
   ) {
     advice.push(
-      "Registry TLS verification failed. Keep certificate verification enabled and inspect the configured registry/CA. Use an explicitly authorized command-scoped registry, or reuse compatible dependencies with ditto/offline cache. A TLS failure alone is not evidence that sandbox escalation will help; do not retry unchanged or bypass a security-policy denial."
+      `Registry TLS verification failed. Keep certificate verification enabled and inspect the configured registry/CA. Use an authorized command-scoped registry, or reuse compatible dependencies with ditto/offline cache. A TLS failure alone is not evidence that sandbox escalation will help; do not retry unchanged or bypass a security-policy denial. ${REGISTRY_AUTHORIZATION}`
     )
-  }
-  if (
-    install &&
-    /ERR_PNPM_NO_OFFLINE_(?:META|TARBALL)|ENOTCACHED|not (?:available|found) in (?:the )?(?:local )?cache|offline.*(?:missing|not cached)/i.test(
+  } else if (
+    /ERR_PNPM_(?:RESOLVING_NPM_RESOLVER_NETWORK_ERROR|META_FETCH_FAIL)|fetch(?:ing)? metadata|registry/i.test(
+      output
+    ) &&
+    /tls handshake eof|ECONNRESET|connection reset by peer|ETIMEDOUT|connect(?:ion)? timed? ?out/i.test(
       output
     )
   ) {
     advice.push(
-      "The offline cache is incomplete. Reuse a compatible checkout or the correct existing store. If the pinned package is still absent, use a scoped fetch from the chosen explicit registry only when already authorized, otherwise obtain that authorization; then retry the unchanged frozen offline install. Do not silently switch an offline request to an online install."
+      `Registry metadata transport failed. A TLS handshake EOF or connection reset does not by itself establish a certificate error or a sandbox denial. Check the effective registry and the failing host; avoid unchanged retries or disabling certificate checks. Use an already-authorized command-scoped registry when appropriate, or a compatible offline cache. ${REGISTRY_AUTHORIZATION}`
     )
   }
+  if (
+    /ERR_PNPM_NO_OFFLINE_(?:META|TARBALL)|ENOTCACHED|not (?:available|found) in (?:the )?(?:local )?cache|offline.*(?:missing|not cached)/i.test(
+      output
+    )
+  ) {
+    const metadata = /ERR_PNPM_NO_OFFLINE_META\b/i.test(output)
+      ? " Missing registry metadata is distinct from missing package tarballs: copied node_modules and a populated content store do not prove the pinned manager has metadata cached for this registry. Check the package-manager version and registry-specific metadata cache before selecting a repair."
+      : " Reuse a compatible checkout or the correct existing store."
+    advice.push(
+      `The offline cache is incomplete.${metadata} If a fetch is needed, retain the pinned versions and use the chosen explicit registry within existing authorization, then retry the intended operation with its original lockfile constraints. Do not silently switch an offline request to an online install. --lockfile-only can still need metadata and does not install dependencies or repair workspace links; verify the lockfile diff and normal dependency setup separately. ${REGISTRY_AUTHORIZATION}`
+    )
+  }
+  return advice
+}
+
+export function dependencyRecoveryAdvice(command: string, response: unknown): string[] {
+  const invocations = shellInvocations(command)
+  if (!invocations.some(dependencyInvocation)) return []
+  const output = Bun.stripANSI(dependencyOutputText(response)).normalize("NFKC")
+  const install = invocations.some((invocation) => packageInstall(invocation))
+  const advice: string[] = install ? registryRecoveryAdvice(output) : []
   if (
     /ERR_PNPM_(?:UNEXPECTED_STORE|UNEXPECTED_VIRTUAL_STORE|MODULES_BREAKING_CHANGE)|workspace[^\n]*(?:out[- ]of[- ]sync|out of sync)|symlink[^\n]*(?:outside|external)|outside[^\n]*(?:filesystem root|project root)/i.test(
       output

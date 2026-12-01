@@ -218,6 +218,9 @@ function unwrap(
     const next = skipWrapperOptions(tokens, index + 1, wrapper, env)
     if (next === null) return null
     index = next
+    if (wrapper === "corepack" && tokens[index]) {
+      tokens[index] = tokens[index]!.replace(/^(npm|npx|pnpm|pnpx|yarn)@[^/\\]+$/, "$1")
+    }
   }
   return { args: tokens.slice(index), env }
 }

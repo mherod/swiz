@@ -22,6 +22,7 @@ import {
   scheduleIncomingDispatchCapture,
   shouldCaptureIncomingPayloads,
 } from "../dispatch/incoming-capture.ts"
+import { tryInstallRegistryFastPath } from "../dispatch/install-registry-fast-path.ts"
 import { normalizeAgentHookPayload } from "../dispatch/payload-normalize.ts"
 
 export { daemonClientTimeoutMs } from "../dispatch/daemon-client.ts"
@@ -297,6 +298,15 @@ async function preparePayload(
   return payload
 }
 
+function writeDaemonTimeout(canonicalEvent: string, skipped?: boolean): void {
+  process.stderr.write(
+    skipped
+      ? `swiz daemon timed out on a recent dispatch; skipping it for ${canonicalEvent} and allowing without local re-run\n`
+      : `swiz daemon did not answer ${canonicalEvent} within ${daemonClientTimeoutMs(canonicalEvent)}ms; allowing without local re-run\n`
+  )
+  process.stdout.write("{}\n")
+}
+
 export async function runThinDispatch(
   args: string[],
   processStartedAt: number = performance.now()
@@ -311,6 +321,12 @@ export async function runThinDispatch(
     const payload = await preparePayload(rawPayloadStr, canonicalEvent, hookEventName)
     enrichDispatchPayload(payload, parsedArgs.agentId, processStartedAt)
 
+    const registryBlock = await tryInstallRegistryFastPath(canonicalEvent, hookEventName, payload)
+    if (registryBlock) {
+      process.stdout.write(`${JSON.stringify(registryBlock)}\n`)
+      return
+    }
+
     const result = await tryDaemonDispatch(canonicalEvent, hookEventName, JSON.stringify(payload))
     if (result.kind === "response") {
       process.stdout.write(
@@ -323,12 +339,7 @@ export async function runThinDispatch(
       result.kind === "timeout" &&
       daemonDispatchPolicy(canonicalEvent).timeoutFallback === "allow"
     ) {
-      process.stderr.write(
-        result.skipped
-          ? `swiz daemon timed out on a recent dispatch; skipping it for ${canonicalEvent} and allowing without local re-run\n`
-          : `swiz daemon did not answer ${canonicalEvent} within ${daemonClientTimeoutMs(canonicalEvent)}ms; allowing without local re-run\n`
-      )
-      process.stdout.write("{}\n")
+      writeDaemonTimeout(canonicalEvent, result.skipped)
       return
     }
 

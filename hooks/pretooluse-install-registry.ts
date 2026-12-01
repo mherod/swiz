@@ -20,6 +20,7 @@ const hook: SwizShellHook = {
       [
         `Blocked ${violation.command}: dependency installs and package runners must specify a registry in the command invocation.`,
         "Use --registry=<registry-url> (or --registry <registry-url>) on each package-manager invocation; choose the registry appropriate for this project.",
+        "This guard does not require fresh approval when the registry and network action are already authorized. Reuse existing authorization while honoring project and host network restrictions.",
         "For runners, put manager flags before the package: npx --registry=<registry-url> <package>, pnpm --registry=<registry-url> dlx <package>, or bunx --registry=<registry-url> <package>. Flags after the package or command separator can belong to the executed tool.",
         "For modern Yarn, use YARN_NPM_REGISTRY_SERVER=<registry-url> yarn install.",
         "Offline installs are allowed with --offline, or YARN_ENABLE_NETWORK=0 yarn install. --prefer-offline and --frozen-lockfile alone can still access the network.",
