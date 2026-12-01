@@ -18,16 +18,18 @@
  * whitespace but our regex misses (false-negative bypass) or vice versa (false
  * positive).  The test fails with a descriptive message on any drift found.
  *
- * If `tsc` is not available in the environment, every test skips gracefully.
+ * Keep exact classic-compiler parity and verify native TypeScript 7 coverage.
+ * The native compiler accepts ASCII directive whitespace; the hook remains
+ * conservative for projects using the classic compiler's Unicode whitespace.
  *
  * Keywords are split across array joins so the hook does not trigger on this file.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { existsSync } from "node:fs"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { runFileEditHook } from "../src/utils/test-utils.ts"
 
 const KW_IGNORE = ["ts", "ignore"].join("-")
@@ -95,22 +97,49 @@ function fileName(cp: number): string {
 }
 
 let TMP_DIR = ""
-let tscBin: string | null = null
+const tscBin = join(
+  dirname(fileURLToPath(import.meta.resolve("typescript/package.json"))),
+  "bin",
+  "tsc"
+)
+const nativeTscBin = join(
+  dirname(fileURLToPath(import.meta.resolve("@typescript/native/package.json"))),
+  "bin",
+  "tsc"
+)
 // Pre-computed results filled in beforeAll
 const tscRecognised = new Map<number, boolean>()
+const nativeRecognised = new Map<number, boolean>()
 const hookBlocks = new Map<number, boolean>()
 
-beforeAll(async () => {
-  // ── Locate tsc ────────────────────────────────────────────────────────────
-  const localTsc = join(process.cwd(), "node_modules", ".bin", "tsc")
-  if (existsSync(localTsc)) {
-    tscBin = localTsc
-  } else {
-    const whichTsc = Bun.which("tsc")
-    if (whichTsc) tscBin = whichTsc
+async function compileErrorFiles(compiler: string, root: string): Promise<Set<string>> {
+  await Bun.write(join(root, "baseline.ts"), "export const baseline: string = 1;\n")
+  const proc = Bun.spawn([process.execPath, compiler, "--project", root, "--pretty", "false"], {
+    cwd: root,
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  const filesWithErrors = new Set<string>()
+  for (const line of stdout.trim().split("\n")) {
+    const match = line.match(/^(.+\.ts)\(\d+,\d+\): error TS2322:/)
+    if (!match) throw new Error(`Unexpected compiler diagnostic: ${line}\n${stderr}`)
+    filesWithErrors.add(basename(match[1]!))
   }
-  if (!tscBin) return // skip all tests gracefully
+  const diagnosticExitCode = compiler === nativeTscBin ? 1 : 2
+  if (exitCode !== diagnosticExitCode || stderr || !filesWithErrors.has("baseline.ts")) {
+    throw new Error(
+      `Compiler did not report the unsuppressed baseline: ${exitCode}\n${stdout}${stderr}`
+    )
+  }
+  return filesWithErrors
+}
 
+beforeAll(async () => {
   // ── Create temp directory with tsconfig ───────────────────────────────────
   TMP_DIR = join(tmpdir(), `no-ts-ignore-diff-${process.pid}`)
   await mkdir(TMP_DIR, { recursive: true })
@@ -122,6 +151,8 @@ beforeAll(async () => {
         strict: true,
         target: "ES2022",
         skipLibCheck: true,
+        moduleDetection: "force",
+        types: [],
       },
       include: ["*.ts"],
     })
@@ -139,26 +170,13 @@ beforeAll(async () => {
   }
 
   // ── Run tsc once on the entire temp directory ────────────────────────────
-  const tscProc = Bun.spawn([tscBin, "--project", join(TMP_DIR, "tsconfig.json")], {
-    cwd: TMP_DIR,
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const tscOutput =
-    (await new Response(tscProc.stdout).text()) + (await new Response(tscProc.stderr).text())
-  await tscProc.exited
-
-  // Files that appear in the error output had their error un-suppressed,
-  // meaning TypeScript did NOT recognise the directive for that character.
-  const filesWithErrors = new Set<string>()
-  for (const line of tscOutput.split("\n")) {
-    const match = line.match(/^(.+\.ts)\(\d+,/)
-    if (match) filesWithErrors.add(basename(match[1]!))
-  }
+  const filesWithErrors = await compileErrorFiles(tscBin, TMP_DIR)
+  const nativeFilesWithErrors = await compileErrorFiles(nativeTscBin, TMP_DIR)
 
   for (const { cp } of CANDIDATES) {
     // File absent from errors → error was suppressed → TypeScript DID recognise directive
     tscRecognised.set(cp, !filesWithErrors.has(fileName(cp)))
+    nativeRecognised.set(cp, !nativeFilesWithErrors.has(fileName(cp)))
   }
 
   // ── Run hook for all candidates in parallel ───────────────────────────────
@@ -182,18 +200,13 @@ afterAll(async () => {
 // ─── Differential tests ───────────────────────────────────────────────────────
 
 describe("pretooluse-no-ts-ignore: differential hook vs TypeScript compiler", () => {
-  test("tsc is available for differential testing", () => {
-    // This test documents whether tsc was found; other tests skip if not.
-    if (!tscBin) {
-      console.warn("tsc not found — differential tests will skip")
-    }
-    // Always passes — availability is reported, not required
+  test("both compilers checked every candidate", () => {
+    expect(tscRecognised.size).toBe(CANDIDATES.length)
+    expect(nativeRecognised.size).toBe(CANDIDATES.length)
   })
 
   for (const { cp, name } of CANDIDATES) {
     test(`${cpHex(cp)} ${name}: hook blocks ↔ TypeScript recognises directive`, () => {
-      if (!tscBin) return // tsc unavailable — skip gracefully
-
       const ts = tscRecognised.get(cp) ?? false
       const hook = hookBlocks.get(cp) ?? false
 
@@ -211,6 +224,12 @@ describe("pretooluse-no-ts-ignore: differential hook vs TypeScript compiler", ()
       }
 
       expect(hook).toBe(ts)
+    })
+
+    test(`${cpHex(cp)} ${name}: native directives remain blocked`, () => {
+      const recognised = nativeRecognised.get(cp)
+      expect(recognised).toBe(cp === 0x0020 || cp === 0x0009)
+      if (recognised) expect(hookBlocks.get(cp)).toBe(true)
     })
   }
 })
@@ -289,18 +308,23 @@ const JSDOC_CANDIDATES: JsDocCandidate[] = [
 describe("pretooluse-no-ts-ignore: JSDoc block comment differential (coverage property)", () => {
   // Results filled in beforeAll below
   const jsdocTscRecognised = new Map<string, boolean>()
+  const jsdocNativeRecognised = new Map<string, boolean>()
   const jsdocHookBlocks = new Map<string, boolean>()
   let jsdocTmpDir = ""
 
   beforeAll(async () => {
-    if (!tscBin) return
-
     jsdocTmpDir = join(tmpdir(), `no-ts-ignore-jsdoc-diff-${process.pid}`)
     await mkdir(jsdocTmpDir, { recursive: true })
     await writeFile(
       join(jsdocTmpDir, "tsconfig.json"),
       JSON.stringify({
-        compilerOptions: { noEmit: true, strict: true, target: "ES2022", skipLibCheck: true },
+        compilerOptions: {
+          noEmit: true,
+          strict: true,
+          target: "ES2022",
+          skipLibCheck: true,
+          types: [],
+        },
         include: ["*.ts"],
       })
     )
@@ -314,24 +338,13 @@ describe("pretooluse-no-ts-ignore: JSDoc block comment differential (coverage pr
     }
 
     // Run tsc once on the temp directory
-    const proc = Bun.spawn([tscBin, "--project", join(jsdocTmpDir, "tsconfig.json")], {
-      cwd: jsdocTmpDir,
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    const tscOut =
-      (await new Response(proc.stdout).text()) + (await new Response(proc.stderr).text())
-    await proc.exited
-
-    const filesWithErrors = new Set<string>()
-    for (const line of tscOut.split("\n")) {
-      const m = line.match(/^(.+\.ts)\(\d+,/)
-      if (m) filesWithErrors.add(basename(m[1]!))
-    }
+    const filesWithErrors = await compileErrorFiles(tscBin, jsdocTmpDir)
+    const nativeFilesWithErrors = await compileErrorFiles(nativeTscBin, jsdocTmpDir)
 
     for (let i = 0; i < JSDOC_CANDIDATES.length; i++) {
       const key = JSDOC_CANDIDATES[i]!.label
       jsdocTscRecognised.set(key, !filesWithErrors.has(`jsdoc_${i}.ts`))
+      jsdocNativeRecognised.set(key, !nativeFilesWithErrors.has(`jsdoc_${i}.ts`))
     }
 
     // Run hook for all candidates in parallel
@@ -351,14 +364,13 @@ describe("pretooluse-no-ts-ignore: JSDoc block comment differential (coverage pr
 
   for (const { label, expectedHookDecision } of JSDOC_CANDIDATES) {
     test(label, () => {
-      if (!tscBin) return // skip if tsc unavailable
-
       const tscRecog = jsdocTscRecognised.get(label) ?? false
+      const nativeRecog = jsdocNativeRecognised.get(label) ?? false
       const hookBlocked = jsdocHookBlocks.get(label) ?? false
 
       // COVERAGE PROPERTY: if TypeScript recognises the directive, hook must block it.
       // A false here means a bypass is possible — that is a critical bug.
-      if (tscRecog && !hookBlocked) {
+      if ((tscRecog || nativeRecog) && !hookBlocked) {
         throw new Error(
           `BYPASS DETECTED: TypeScript recognises "${label}" as a suppression directive ` +
             `but the hook allows it.  This is a security gap — the hook must block ` +

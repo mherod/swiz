@@ -27,34 +27,30 @@ async function createFixture(): Promise<string> {
   return root
 }
 
-describe("fail-fast incremental typecheck", () => {
-  test("stops after the first failing file and prioritizes changed files", async () => {
+describe("native incremental typecheck", () => {
+  test("uses TypeScript 7 and forwards compiler options", async () => {
+    const root = await createFixture()
+    const version = await runTypecheck(root, ["--version"])
+    expect(version.exitCode).toBe(0)
+    expect(version.stdout).toBe("Version 7.0.2\n")
+  })
+
+  test("reports every failing file and accepts the old all-errors flag", async () => {
     const root = await createFixture()
     await Bun.write(join(root, "src", "a.ts"), 'export const a: number = "bad-a"\n')
     await Bun.write(join(root, "src", "b.ts"), "export const b: number = 2\n")
     await Bun.write(join(root, "src", "z.ts"), 'export const z: number = "bad-z"\n')
 
-    const fast = await runTypecheck(root, {
-      failFast: true,
-      changedFiles: [join(root, "src", "z.ts")],
-    })
-    expect(fast.stoppedEarly).toBe(true)
-    expect(fast.checkedFiles).toBe(1)
-    expect(fast.diagnostics).toHaveLength(1)
-    expect(fast.diagnostics[0]?.file?.fileName).toBe(join(root, "src", "z.ts"))
-
-    const all = await runTypecheck(root, {
-      failFast: false,
-      changedFiles: [join(root, "src", "z.ts")],
-    })
-    expect(all.stoppedEarly).toBe(false)
-    expect(all.checkedFiles).toBe(3)
-    expect(all.diagnostics).toHaveLength(2)
+    const result = await runTypecheck(root, ["--", "--all", "--pretty", "false"])
+    expect(result.exitCode).not.toBe(0)
+    expect(result.stdout).toContain("src/a.ts(1,14): error TS2322")
+    expect(result.stdout).toContain("src/z.ts(1,14): error TS2322")
+    expect(result.stderr).toBe("")
   })
 
   test("writes incremental tsbuildinfo on clean pass and catches downstream breakage", async () => {
     const root = await createFixture()
-    const buildInfo = join(root, ".cache", "tsconfig.tsbuildinfo")
+    const buildInfo = join(root, ".cache", "tsconfig.native.tsbuildinfo")
     await Bun.write(
       join(root, "src", "provider.ts"),
       "export function value(): number { return 1 }\n"
@@ -64,23 +60,29 @@ describe("fail-fast incremental typecheck", () => {
       'import { value } from "./provider"\nexport const n: number = value()\n'
     )
 
-    const clean = await runTypecheck(root, {
-      changedFiles: [],
-      tsBuildInfoFile: buildInfo,
-    })
-    expect(clean.diagnostics).toEqual([])
+    const clean = await runTypecheck(root)
+    expect(clean).toEqual({ exitCode: 0, stdout: "", stderr: "" })
     expect(await Bun.file(buildInfo).exists()).toBe(true)
+    expect(await Bun.file(join(root, "src", "provider.js")).exists()).toBe(false)
 
     // Break the exported return type; the unchanged consumer must still fail under incremental cache.
     await Bun.write(
       join(root, "src", "provider.ts"),
       'export function value(): string { return "nope" }\n'
     )
-    const broken = await runTypecheck(root, {
-      changedFiles: [join(root, "src", "provider.ts")],
-      tsBuildInfoFile: buildInfo,
+    const broken = await runTypecheck(root, ["--pretty", "false"])
+    expect(broken.exitCode).not.toBe(0)
+    expect(broken.stdout).toContain("src/consumer.ts(2,14): error TS2322")
+  })
+
+  test("checks without creating an incremental cache when requested", async () => {
+    const root = await createFixture()
+    await Bun.write(join(root, "src", "value.ts"), "export const value = 1\n")
+    expect(await runTypecheck(root, ["--no-incremental", "--no-fail-fast"])).toEqual({
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
     })
-    expect(broken.diagnostics).toHaveLength(1)
-    expect(broken.diagnostics[0]?.file?.fileName).toBe(join(root, "src", "consumer.ts"))
+    expect(await Bun.file(join(root, ".cache", "tsconfig.native.tsbuildinfo")).exists()).toBe(false)
   })
 })
