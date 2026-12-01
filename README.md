@@ -6,7 +6,7 @@ One manifest of TypeScript hook scripts gets installed across Claude Code, Curso
 
 When `swiz idea` and `swiz continue` are used together, the system can enter a **self-directed loop** — a closed-loop state where the agent's own outputs become the next inputs, expanding the project without external prompts. See [docs/ai-providers.md](docs/ai-providers.md#self-directed-loop) for the canonical terminology.
 
-**173 hooks. 17 event types. Every agent. Zero compromises.**
+**175 hooks. 17 event types. Every agent. Zero compromises.**
 
 ## Install
 
@@ -100,7 +100,7 @@ The JSON must name a supported agent and contain only valid tool-name strings. M
 
 ## Bundled Hooks
 
-162 hook scripts across 17 event types. All TypeScript.
+164 hook scripts across 17 event types. All TypeScript.
 
 `pretooluse-banned-commands.ts` also blocks Chrome DevTools, Playwright, and Puppeteer MCP tool families, directly and through literal Codex `exec` tool calls. Direct browser calls remain checked when MCP skipping or subagent relaxation is enabled. It directs browser automation to `cua_repl`; unrelated tools, textual mentions, and ordinary Playwright test commands remain allowed.
 
@@ -142,7 +142,7 @@ Stop hooks run before the agent is allowed to end a session. They're the last li
 | `stop-git-status.ts` | Modular git workflow validation — detects uncommitted changes, unpushed commits, branch divergence. Blocks stop until git state is clean. Separated into independent validators (context, uncommitted-changes, remote-state, push-cooldown, background-push-detector, action-plan, evaluate) for testability and reusability. See [hook-extraction-pattern.md](docs/hook-extraction-pattern.md) for modular architecture details. |
 | `stop-personal-repo-issues.ts` | Blocks stop if there are unassigned issues on a personal repository. |
 
-### PreToolUse (88)
+### PreToolUse (89)
 
 PreToolUse hooks intercept tool calls *before* they execute. A blocking hook here prevents the action entirely — the agent has to find another way.
 
@@ -237,14 +237,20 @@ PreToolUse hooks intercept tool calls *before* they execute. A blocking hook her
 
 | `pretooluse-session-edits.ts` | Captures file fingerprints before edit, shell and Codex code-mode calls; correlates observations by session and tool call. |
 | `pretooluse-install-registry.ts` | Blocks npm, yarn, pnpm, and bun dependency installs unless each invocation specifies a registry or explicitly runs offline. Accepts registry flags and command-scoped registry environment variables, rejects cache preferences as an offline guarantee, and suggests `ditto` from a compatible worktree checkout. |
+| `pretooluse-dependency-setup.ts` | Checks literal `ditto` dependency-directory copies for readable lockfile and dependency-manifest mismatches before they overwrite a checkout; guides compatible copies through link checks and normal offline setup. Advises LFS-tracked pushes and direct LFS writes about shared Git-directory permissions. |
 
-### PostToolUse (37)
+### PostToolUse (38)
 
 PostToolUse hooks run after a tool completes. They can feed error context back to the agent or inject advisory information.
+
+Dependency setup checks inspect literal `ditto` copies between `node_modules` directories before execution. Readable lockfiles and dependency-related manifest fields must match; unavailable or dynamic inputs remain unverified. Recovery diagnostics inspect package/build/prepare command output, including lifecycle errors hidden by exit code 0. They remain active during skills and suggest bounded repairs without executing installs, rewriting configuration, weakening TLS, or replacing managed Git hooks.
+
+Git LFS diagnostics distinguish shared-cache filesystem denials, missing executables, authentication failures and missing objects. An unsupported locking-API warning alone is not treated as a failed transfer. Recovery preserves lock verification, LFS filters and normal Git hooks; a denied shared `.git/lfs` write calls for the exact required permission and an unchanged normal retry.
 
 | Hook | What it does |
 |------|-------------|
 | `posttooluse-active-skills.ts` | Refreshes the configured recently active skill context after every tool call so it remains available for the next action. |
+| `posttooluse-dependency-setup.ts` | Diagnoses registry TLS, incomplete offline caches, copied workspace layouts, native cache permissions, pnpm lockfile writes, failed Git-hook preparation and Git LFS failures; supplies scoped repair and verification steps. |
 | `posttooluse-process-memory.ts` | Reports the same excess-RAM context after tools complete, with an independent one-minute cooldown per session and project. Process-inspection failures remain silent. |
 | `posttooluse-git-context.ts` | Injects current git status context after every tool use (branch, upstream, uncommitted count, ahead/behind). After git Bash commands, also injects active swiz settings (trunk mode, push gate, collab mode) and synced branch protection rules. Keeps the agent informed of repo state and policy without repeated status/settings queries. |
 | `posttooluse-last-commit-age.ts` | Injects how long ago the current HEAD commit was made after tool use, refreshing at most once per minute so prolonged periods without committed progress stay visible. |
@@ -338,7 +344,7 @@ Notification hooks are triggered by the daemon when it detects events such as ne
 |------|-------------|
 | `notification-speak.ts` | Speaks daemon-detected assistant messages via platform-native TTS when `speak` is enabled. Triggered by the daemon's monitoring loop; fire-and-forget so it never blocks the notification path. |
 
-### PostToolUseFailure (2)
+### PostToolUseFailure (3)
 
 PostToolUseFailure fires when a Claude tool call fails, giving hooks the failure signal directly instead of inferring it from transcript scans.
 
@@ -348,6 +354,8 @@ PostToolUseFailure fires when a Claude tool call fails, giving hooks the failure
 
 The shared `posttooluse-session-edits.ts` observer also records partial mutations
 from failed tools using the matching pre-tool observation.
+
+The shared `posttooluse-dependency-setup.ts` hook also reads failure-event errors and provides the same dependency recovery guidance.
 
 ## Plugin Marketplace
 

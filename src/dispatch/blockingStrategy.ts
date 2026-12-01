@@ -180,13 +180,13 @@ const SIDE_EFFECT_FILE_HOOKS = new Set([
 
 /** True when a hook must keep running during the skill-recency skip window. */
 export function runsDuringSkills(def: HookDef): boolean {
-  if (isInlineHookDef(def)) return def.hook.sideEffect === true
+  if (isInlineHookDef(def)) return def.hook.sideEffect === true || def.hook.runDuringSkills === true
   return SIDE_EFFECT_FILE_HOOKS.has(hookIdentifier(def))
 }
 
 /**
- * Reduce postToolUse groups to only side-effect hooks for the skill-recency
- * skip window. Groups left with no side-effect hooks are dropped entirely.
+ * Keep stateful hooks and explicitly opted-in failure diagnostics during the
+ * skill-recency skip window. Other advisory hooks remain suppressed.
  * Exported for unit tests.
  */
 export function keepSideEffectPostToolGroups(groups: HookGroup[]): HookGroup[] {

@@ -12,6 +12,7 @@ import posttooluseActiveSkills from "../hooks/posttooluse-active-skills.ts"
 import posttooluseAgentMessageGraph from "../hooks/posttooluse-agent-message-graph.ts"
 import posttooluseAutoSteer from "../hooks/posttooluse-auto-steer.ts"
 import posttooluseCommitAuthorVerification from "../hooks/posttooluse-commit-author-verification.ts"
+import posttooluseDependencySetup from "../hooks/posttooluse-dependency-setup.ts"
 import posttooluseFileTruncationGuard from "../hooks/posttooluse-file-truncation-guard.ts"
 import posttoolusGitContext from "../hooks/posttooluse-git-context.ts"
 import posttooluseGitTaskAutocomplete from "../hooks/posttooluse-git-task-autocomplete.ts"
@@ -68,6 +69,7 @@ import pretooluseClaudeMdWordLimit from "../hooks/pretooluse-claude-md-word-limi
 import pretooluseClaudeWordLimit from "../hooks/pretooluse-claude-word-limit.ts"
 import pretooluseCollaborateSkillGate from "../hooks/pretooluse-collaborate-skill-gate.ts"
 import pretooluseConcurrentSessionEdits from "../hooks/pretooluse-concurrent-session-edits.ts"
+import pretooluseDependencySetup from "../hooks/pretooluse-dependency-setup.ts"
 import pretooluseDirtyWorktreeGate from "../hooks/pretooluse-dirty-worktree-gate.ts"
 import pretoolusEslintConfigStrength from "../hooks/pretooluse-eslint-config-strength.ts"
 import pretooluseGitIndexLock from "../hooks/pretooluse-git-index-lock.ts"
@@ -411,6 +413,7 @@ export const bundledHookManifest: HookGroup[] = [
       { hook: pretooluseGitFlowIntegrationBaseGate },
       { hook: pretooluseNoNpm },
       { hook: pretooluseInstallRegistry },
+      { hook: pretooluseDependencySetup },
       { hook: pretooluseLowDiskSpace },
       { hook: pretooluseNoGitChecks },
       { hook: pretooluseNoHomePaths },
@@ -523,6 +526,7 @@ export const bundledHookManifest: HookGroup[] = [
     event: "postToolUse",
     matcher: "Bash",
     hooks: [
+      { hook: posttooluseDependencySetup },
       { hook: posttoolusPrContext },
       { hook: posttoolusPrChangesContext },
       { hook: posttoolusePrCreateRefine },
@@ -552,7 +556,11 @@ export const bundledHookManifest: HookGroup[] = [
   },
   {
     event: "postToolUseFailure",
-    hooks: [{ hook: posttoolusefailureRetryAdvisor }, { hook: posttooluseSessionEdits }],
+    hooks: [
+      { hook: posttoolusefailureRetryAdvisor },
+      { hook: posttooluseSessionEdits },
+      { hook: posttooluseDependencySetup },
+    ],
   },
   {
     event: "sessionStart",

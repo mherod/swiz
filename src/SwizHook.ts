@@ -460,6 +460,8 @@ export interface SwizHookMeta {
    * window (see `keepSideEffectPostToolGroups`).
    */
   sideEffect?: boolean
+  /** Keep targeted failure diagnostics active while a skill suppresses routine advice. */
+  runDuringSkills?: boolean
 }
 
 // ─── Core interface ───────────────────────────────────────────────────────────

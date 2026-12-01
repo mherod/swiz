@@ -65,6 +65,7 @@ describe("stateful postToolUse hooks during skills", () => {
       .map((def) => def.hook.name)
     expect(kept).toContain("posttooluse-task-list-sync")
     expect(kept).toContain("posttooluse-session-edits")
+    expect(kept).toContain("posttooluse-dependency-setup")
     // Control: an advisory hook is still dropped.
     expect(kept).not.toContain("posttooluse-task-count-context")
   })
