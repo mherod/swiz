@@ -7,6 +7,25 @@ import { listDaemonPids, restartDaemon, restartDaemonOnPort } from "./process-co
 
 const temporary = useTempDir("swiz-restart-")
 const indexPath = join(import.meta.dir, "../../../index.ts")
+// Exercise real listener selection under host load; the CLI tests below separately
+// verify the production query timeout. Each listener case makes twelve queries.
+const LISTENER_QUERY_TIMEOUT_MS = 5000
+const LISTENER_CLIENT_TIMEOUT_MS = LISTENER_QUERY_TIMEOUT_MS * 12 + 5000
+
+async function realListenerPids(port: number): Promise<number[]> {
+  return listDaemonPids(port, async (command) => {
+    const proc = Bun.spawn(command, {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: LISTENER_QUERY_TIMEOUT_MS,
+    })
+    const [stdout, stderr] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ])
+    return { exitCode: await proc.exited, stdout, stderr }
+  })
+}
 
 test
   .skipIf(!["darwin", "linux"].includes(process.platform) || !Bun.which("lsof"))
@@ -53,7 +72,7 @@ test
         stdin: "pipe",
         stdout: "pipe",
         stderr: "pipe",
-        timeout: 8000,
+        timeout: LISTENER_CLIENT_TIMEOUT_MS,
       }
     )
     const errors = new Response(client.stderr).text()
@@ -61,11 +80,12 @@ test
     try {
       const chunk = await ready.read()
       expect(new TextDecoder().decode(chunk.value)).toBe("ready\n")
-      const pids = await listDaemonPids(listener.port)
+      const pids = await realListenerPids(listener.port)
       expect(pids).toEqual([process.pid])
       expect(pids).not.toContain(client.pid)
       const signals: Array<[number, string | undefined]> = []
       const operations = {
+        listPids: realListenerPids,
         kill: (pid: number, signal?: NodeJS.Signals) => {
           signals.push([pid, signal])
         },
@@ -98,7 +118,7 @@ test
       expect(await errors).toBe("")
     }
   },
-  10_000
+  LISTENER_CLIENT_TIMEOUT_MS + 5000
 )
 
 test.each([
@@ -265,7 +285,11 @@ async function fixture() {
         return state.loaded
           ? {
               exitCode: 0,
-              stdout: `state = running\n${state.pid ? `pid = ${state.pid}\n` : ""}last exit code = ${state.lastExitCode}\n`,
+              stdout: [
+                "state = running\n",
+                state.pid ? `pid = ${state.pid}\n` : "",
+                `last exit code = ${state.lastExitCode}\n`,
+              ].join(""),
               stderr: "",
             }
           : {
@@ -401,7 +425,8 @@ test("preserves port fallback when no LaunchAgent plist is installed", async () 
     [
       process.execPath,
       "--eval",
-      `import { restartDaemon } from ${JSON.stringify(modulePath)}; process.stdout.write(JSON.stringify(await restartDaemon(1234)))`,
+      `import { restartDaemon } from ${JSON.stringify(modulePath)};
+       process.stdout.write(JSON.stringify(await restartDaemon(1234)))`,
     ],
     {
       cwd,
