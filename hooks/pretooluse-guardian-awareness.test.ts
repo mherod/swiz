@@ -58,6 +58,16 @@ describe("pretooluse-guardian-awareness", () => {
     expect(specific?.additionalContext).toContain("narrowly scoped")
   })
 
+  test("defers incomplete yielded-attempt evidence to normal approval review", async () => {
+    const specific = getHookSpecificOutput(await evaluate("unknown", "sh delivery.sh commit stage"))
+    expect(specific?.permissionDecision).toBeUndefined()
+    expect(specific?.additionalContext).toContain("separate continuation call")
+    expect(specific?.additionalContext).toContain("Wait for any still-running attempt")
+    expect(specific?.additionalContext).toContain("Normal approval review must decide access")
+    expect(specific?.additionalContext).toContain("neither grants permission")
+    expect(specific?.additionalContext).toContain("nor overrides a denied approval")
+  })
+
   test("steers sandbox-blocked git add away from escalation", async () => {
     const specific = getHookSpecificOutput(
       await evaluate("permission-failed", "git add -- src/guardian-review.ts")

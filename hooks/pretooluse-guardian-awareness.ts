@@ -88,16 +88,17 @@ function gitSandboxAdvice(input: object, command: string): SwizHookOutput {
 }
 
 function avoidanceMessage(
-  evidence: Exclude<SandboxAttemptEvidence, "permission-failed" | "service-manager-failed">
+  evidence: Exclude<
+    SandboxAttemptEvidence,
+    "permission-failed" | "service-manager-failed" | "unknown"
+  >
 ): string {
   const preamble =
     evidence === "succeeded"
       ? "Guardian review avoided: this command already completed successfully inside the sandbox."
       : evidence === "failed"
         ? "Guardian review avoided: the previous attempt failed, but it did not establish a sandbox restriction."
-        : evidence === "unknown"
-          ? "Guardian review avoided: the previous result did not prove that sandbox access caused the failure."
-          : "Guardian review avoided: this command has not been attempted inside the sandbox yet."
+        : "Guardian review avoided: this command has not been attempted inside the sandbox yet."
 
   return [
     preamble,
@@ -214,6 +215,18 @@ async function escalationReviewOutput(
   context: GuardianReviewContext,
   enforceGitSandbox: boolean
 ): Promise<SwizHookOutput> {
+  if (context.priorSandboxAttempt === "unknown") {
+    return buildContextHookOutput(
+      "PreToolUse",
+      "A matching sandboxed attempt exists, but its final result is unavailable to this check. " +
+        "Yielded commands can deliver their result through a separate continuation call. " +
+        "Wait for any still-running attempt before retrying, preserve the actual failure in the justification, " +
+        "and keep the retry limited to the blocked operation. Normal approval review must decide access; " +
+        "incomplete transcript evidence neither grants permission nor overrides a denied approval.",
+      { rephrase: false }
+    )
+  }
+
   if (context.priorSandboxAttempt === "permission-failed") {
     return await confirmedRestrictionOutput(parsed, context, enforceGitSandbox)
   }
