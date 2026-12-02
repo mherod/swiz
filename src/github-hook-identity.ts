@@ -3,6 +3,7 @@ import { basename } from "node:path"
 import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "./dispatch/timeouts.ts"
 import type { SigningReceipt } from "./git-signing.ts"
 import type { IdentityOptions } from "./github-identity.ts"
+import { identityTimingSummary } from "./github-identity-timing.ts"
 import type { HookOutput, JsonLike } from "./schemas.ts"
 import { isShellTool } from "./tool-matchers.ts"
 import { shellInvocations } from "./utils/dependency-commands.ts"
@@ -209,7 +210,8 @@ export function createdCommitSha(response: ResponseValue): string | undefined {
 }
 
 export function identityRecovery(error: Error): string {
-  return `${error.message}\nRun swiz gh --identity to inspect the selected account; run swiz gh --check-signing for a longer signing check. Keep the intended Git email and use swiz gh for account-scoped GitHub commands. Do not disable signing or switch the global account to bypass this check.`
+  const timing = identityTimingSummary()
+  return `${error.message}\n${timing ? `${timing}\n` : ""}Run swiz gh --identity to inspect the selected account; run swiz gh --check-signing for a longer signing check. Keep the intended Git email and use swiz gh for account-scoped GitHub commands. Do not disable signing or switch the global account to bypass this check.`
 }
 
 export function identityHookSignal(signal?: AbortSignal): AbortSignal {

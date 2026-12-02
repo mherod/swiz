@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url"
 import { parse as parseYaml } from "yaml"
 import { z } from "zod"
 import { acquireGhSlot } from "./gh-rate-limit.ts"
+import { timeIdentityCommand } from "./github-identity-timing.ts"
 import { type SpawnWithTimeoutResult, spawnWithTimeout } from "./utils/process-utils.ts"
 import { quotePosixShellArg } from "./utils/shell-patterns.ts"
 
@@ -23,7 +24,9 @@ export type IdentityRunner = (
 ) => Promise<SpawnWithTimeoutResult>
 
 export const runIdentityCommand: IdentityRunner = (args, options) =>
-  spawnWithTimeout(args, { ...options, timeoutMs: 8_000, sigkillGraceMs: 100 })
+  timeIdentityCommand(args, (onSpawn) =>
+    spawnWithTimeout(args, { ...options, timeoutMs: 8_000, sigkillGraceMs: 100, onSpawn })
+  )
 
 export function identityCommandOutput(result: SpawnWithTimeoutResult, label: string): string {
   if (result.exitCode !== 0 || result.timedOut || result.aborted) {

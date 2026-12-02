@@ -14,6 +14,7 @@ import {
   isGithubRepository,
   verifyDirectGithubAccount,
 } from "../src/github-identity.ts"
+import { withIdentityTiming } from "../src/github-identity-timing.ts"
 import {
   preToolUseAllowWithContext,
   preToolUseDeny,
@@ -50,25 +51,27 @@ const hook: SwizShellHook = {
   timeout: GITHUB_IDENTITY_HOOK_TIMEOUT_SEC,
   async run(input, context) {
     if (!isShellTool(input.tool_name ?? "")) return {}
-    try {
-      const targets = identityHookTargets(input).filter((target) => target.kind !== "config")
-      if (!targets.length) return {}
-      const signal = identityHookSignal(context?.signal)
-      const messages: string[] = []
-      for (const target of targets) {
-        const message = await checkTarget(target, signal, input)
-        if (message) messages.push(message)
-      }
-      return messages.length
-        ? preToolUseAllowWithContext("", messages.join("\n"), { rephrase: false })
-        : {}
-    } catch (error) {
-      return preToolUseDeny(
-        identityRecovery(
-          error instanceof Error ? error : new Error("Identity verification failed.")
+    return await withIdentityTiming(async () => {
+      try {
+        const targets = identityHookTargets(input).filter((target) => target.kind !== "config")
+        if (!targets.length) return {}
+        const signal = identityHookSignal(context?.signal)
+        const messages: string[] = []
+        for (const target of targets) {
+          const message = await checkTarget(target, signal, input)
+          if (message) messages.push(message)
+        }
+        return messages.length
+          ? preToolUseAllowWithContext("", messages.join("\n"), { rephrase: false })
+          : {}
+      } catch (error) {
+        return preToolUseDeny(
+          identityRecovery(
+            error instanceof Error ? error : new Error("Identity verification failed.")
+          )
         )
-      )
-    }
+      }
+    })
   },
 }
 

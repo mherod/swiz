@@ -17,6 +17,7 @@ import {
   githubIdentities,
   isGithubRepository,
 } from "../src/github-identity.ts"
+import { withIdentityTiming } from "../src/github-identity-timing.ts"
 import {
   buildContextHookOutput,
   runSwizHookAsMain,
@@ -79,14 +80,16 @@ const hook: SwizHook<Record<string, any>> = {
   runDuringSkills: true,
   async run(input, context) {
     if (!isShellTool(input.tool_name ?? "")) return {}
-    try {
-      return await processResult(input, identityHookSignal(context?.signal))
-    } catch (error) {
-      const reason = identityRecovery(
-        error instanceof Error ? error : new Error("Identity verification failed.")
-      )
-      return { decision: "block", reason, hookSpecificOutput: hsoPostToolUseDenyBlock(reason) }
-    }
+    return await withIdentityTiming(async () => {
+      try {
+        return await processResult(input, identityHookSignal(context?.signal))
+      } catch (error) {
+        const reason = identityRecovery(
+          error instanceof Error ? error : new Error("Identity verification failed.")
+        )
+        return { decision: "block", reason, hookSpecificOutput: hsoPostToolUseDenyBlock(reason) }
+      }
+    })
   },
 }
 
