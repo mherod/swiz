@@ -87,11 +87,12 @@ function multiCommandWrapperCall(
 
 describe("guardian review transcript detection", () => {
   test.each([
-    "Accessibility",
-    "Keyboard input",
+    "Accessibility: unavailable here.",
+    "Keyboard input: unavailable here.",
+    "Accessibility: unavailable here. Keyboard input: unavailable here.",
   ])("recognizes an explicit execution-context permission failure: %s", async (capability) => {
     const command = "source /repo/hooks/shim.sh\nbun skills/slack-desktop/scripts/slack.mjs inspect"
-    const output = `Slack permissions: required in this execution context.\n${capability}: unavailable here.\nSlack AX: not checked.\n`
+    const output = `Slack permissions: required in this execution context.\n${capability}\nSlack AX: not checked.\n`
     const payload = { tool_name: "Bash", tool_input: { command } }
     const lines = [
       wrapperCall("prior", command, false),

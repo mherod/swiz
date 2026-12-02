@@ -495,7 +495,9 @@ function hasExecutionContextPermissionFailure(output: string): boolean {
   const text = Bun.stripANSI(output)
   return (
     /^[\t ]*[\w .-]+ permissions: required in this execution context\.[\t \r]*$/im.test(text) &&
-    /^[\t ]*(?:Accessibility|Keyboard input): unavailable here\.[\t \r]*$/im.test(text)
+    /^[\t ]*(?:Accessibility|Keyboard input): unavailable here\.(?:[\t ]+(?:Accessibility|Keyboard input): unavailable here\.)*[\t \r]*$/im.test(
+      text
+    )
   )
 }
 
