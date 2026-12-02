@@ -210,7 +210,8 @@ export function identityRecovery(error: Error): string {
 }
 
 export function identityHookSignal(signal?: AbortSignal): AbortSignal {
-  return AbortSignal.any([AbortSignal.timeout(3_500), ...(signal ? [signal] : [])])
+  // Leave 500ms for denial output and cleanup inside the dispatcher's 5s cap.
+  return AbortSignal.any([AbortSignal.timeout(4_500), ...(signal ? [signal] : [])])
 }
 
 export function commitDidNotComplete(response: ResponseValue): boolean {

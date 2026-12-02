@@ -229,7 +229,31 @@ const profileSchema = z.object({ login: z.string().min(1), id: z.number().int().
 const savedAccountsSchema = z.object({
   hosts: z.record(z.string(), z.array(z.object({ login: z.string() }))),
 })
-const emailKeySchema = z.object({ revoked: z.boolean(), emails: z.array(emailSchema) })
+const emailKeySchema = z
+  .object({ revoked: z.boolean(), emails: z.array(emailSchema) })
+  .passthrough()
+const savedHostSchema = z.object({
+  user: z.string().min(1).optional(),
+  users: z.record(z.string().min(1), z.unknown()).optional(),
+})
+
+/** Enumerate local logins only; every token is still verified against GitHub below. */
+async function savedGithubLogins(
+  host: string,
+  env: IdentityEnvironment
+): Promise<string[] | undefined> {
+  try {
+    const hosts = z
+      .record(z.string(), savedHostSchema)
+      .parse(parseYaml(await Bun.file(join(githubConfigDirectory(env), "hosts.yml")).text()))
+    const saved = hosts[host]
+    if (!saved) return []
+    if (!saved.user && !saved.users) return undefined
+    return [...new Set([...Object.keys(saved.users ?? {}), ...(saved.user ? [saved.user] : [])])]
+  } catch {
+    return undefined
+  }
+}
 
 function parsePages<T>(schema: z.ZodType<T>, output: string): T[] {
   return z
@@ -261,19 +285,25 @@ interface SelectionContext {
   email: string
   base: IdentityEnvironment
   clean: IdentityEnvironment
+  verifiedKeyResponses: Map<string, z.infer<typeof emailKeySchema>[]>
   execute(args: string[], env?: IdentityEnvironment): Promise<SpawnWithTimeoutResult>
 }
 
 async function accountCandidates(ctx: SelectionContext): Promise<AccountCandidate[]> {
-  const status = await ctx.execute(["auth", "status", "--hostname", ctx.host, "--json", "hosts"])
-  let saved: Array<{ login: string }> = []
-  try {
-    saved = savedAccountsSchema.parse(JSON.parse(status.stdout)).hosts[ctx.host] ?? []
-  } catch {
-    /* An explicitly supplied token can still be verified. */
+  let logins = await savedGithubLogins(ctx.host, ctx.base)
+  if (logins === undefined) {
+    const status = await ctx.execute(["auth", "status", "--hostname", ctx.host, "--json", "hosts"])
+    try {
+      logins = (savedAccountsSchema.parse(JSON.parse(status.stdout)).hosts[ctx.host] ?? []).map(
+        ({ login }) => login
+      )
+    } catch {
+      /* An explicitly supplied token can still be verified. */
+      logins = []
+    }
   }
   const candidates = await Promise.all(
-    saved.map(async ({ login }): Promise<AccountCandidate | null> => {
+    logins.map(async (login): Promise<AccountCandidate | null> => {
       const token = await ctx.execute(["auth", "token", "--hostname", ctx.host, "--user", login])
       return token.exitCode === 0 && token.stdout.trim()
         ? { login, token: token.stdout.trim() }
@@ -314,12 +344,11 @@ async function candidateEmailMatches(
     ],
     env
   )
-  return (
-    keys.exitCode === 0 &&
-    parsePages(emailKeySchema, keys.stdout).some(
-      (key) => !key.revoked && verifiedEmail(key.emails, ctx.email)
-    )
-  )
+  if (keys.exitCode !== 0) return false
+  const parsed = parsePages(emailKeySchema, keys.stdout)
+  const matches = parsed.some((key) => !key.revoked && verifiedEmail(key.emails, ctx.email))
+  if (matches) ctx.verifiedKeyResponses.set(user.login.toLowerCase(), parsed)
+  return matches
 }
 
 async function matchCandidate(
@@ -399,7 +428,14 @@ export class GithubIdentityResolver {
         signal: options.signal,
       })
     }
-    const ctx = { host, email, base, clean, execute }
+    const ctx: SelectionContext = {
+      host,
+      email,
+      base,
+      clean,
+      execute,
+      verifiedKeyResponses: new Map(),
+    }
     const candidates = await accountCandidates(ctx)
     const matches = await Promise.all(candidates.map((candidate) => matchCandidate(ctx, candidate)))
     const accounts = [
@@ -420,6 +456,7 @@ export class GithubIdentityResolver {
           : `No authenticated GitHub account on ${host} has verified committer email ${email}. Check Git user.email and gh auth login for the intended account, then retry. Global account switching is unnecessary.`
       )
     const selected = accounts[0]!
+    let selectedKeys = ctx.verifiedKeyResponses.get(selected.login.toLowerCase())
     const environment = (env: IdentityEnvironment = base): IdentityEnvironment => ({
       ...cleanGithubEnvironment(env),
       ...(env.GH_REPO ? { GH_REPO: env.GH_REPO } : {}),
@@ -432,6 +469,19 @@ export class GithubIdentityResolver {
       login: selected.login,
       environment,
       api: async <T>(endpoint: string, signal?: AbortSignal): Promise<T> => {
+        const keys = selectedKeys
+        selectedKeys = undefined
+        signal?.throwIfAborted()
+        // Reuse the response only within the same verification operation. A later
+        // call has its own signal and must fetch current uploaded keys again.
+        if (
+          keys &&
+          signal &&
+          signal === options.signal &&
+          endpoint === `users/${selected.login}/gpg_keys?per_page=100`
+        ) {
+          return structuredClone(keys) as T
+        }
         await acquireGhSlot({ identityProbe: true, signal })
         const result = await this.run(
           ["gh", "api", "--hostname", host, endpoint, "--paginate", "--slurp"],

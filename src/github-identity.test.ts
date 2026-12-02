@@ -1,4 +1,6 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { join } from "node:path"
 import { GhQueryCache } from "./commands/daemon/cache/gh-query-cache.ts"
 import {
   assertUploadedSigningKey,
@@ -17,7 +19,22 @@ import {
   isGithubRepository,
   verifyDirectGithubAccount,
 } from "./github-identity.ts"
+import { TMP_ROOT } from "./temp-paths.ts"
 import type { SpawnWithTimeoutResult } from "./utils/process-utils.ts"
+
+const temporaryDirectories: string[] = []
+afterAll(async () => {
+  await Promise.all(
+    temporaryDirectories.map((directory) => rm(directory, { recursive: true, force: true }))
+  )
+})
+
+async function savedLoginConfig(contents: string): Promise<string> {
+  const directory = await mkdtemp(join(TMP_ROOT, "swiz-identity-logins-"))
+  temporaryDirectories.push(directory)
+  await Bun.write(join(directory, "hosts.yml"), contents)
+  return directory
+}
 
 const success = (value: unknown, exitCode = 0): SpawnWithTimeoutResult => ({
   stdout: typeof value === "string" ? value : JSON.stringify(value),
@@ -79,7 +96,13 @@ function fixture(
           ])
     if (endpoint?.includes("gpg_keys"))
       return success([
-        [{ revoked: false, emails: [{ email: `${login}@example.com`, verified: true }] }],
+        [
+          {
+            revoked: false,
+            raw_key: `public-key-fixture-${login}`,
+            emails: [{ email: `${login}@example.com`, verified: true }],
+          },
+        ],
       ])
     throw new Error(`Unexpected API endpoint ${endpoint}`)
   }
@@ -87,6 +110,97 @@ function fixture(
 }
 
 describe("GitHub identity selection", () => {
+  test("enumerates saved logins locally while still verifying every candidate", async () => {
+    const config = await savedLoginConfig(
+      "github.com:\n  user: personal\n  users:\n    personal: {}\n    work: {}\n"
+    )
+    const { resolver, calls } = fixture()
+    expect(
+      (await resolver.resolve([], { cwd: "/work", env: { GH_CONFIG_DIR: config } })).login
+    ).toBe("work")
+    expect(calls.some(({ args }) => args[1] === "auth" && args[2] === "status")).toBe(false)
+    expect(calls.filter(({ args }) => args[1] === "auth" && args[2] === "token")).toHaveLength(2)
+    expect(calls.filter(({ args }) => args[4] === "user")).toHaveLength(2)
+    expect(calls.filter(({ args }) => args[4] === "user/emails?per_page=100")).toHaveLength(2)
+    for (const options of [{ unverified: true }, { mismatch: true }, { duplicate: true }]) {
+      await expect(
+        fixture(options).resolver.resolve([], { cwd: "/work", env: { GH_CONFIG_DIR: config } })
+      ).rejects.toThrow(/No authenticated|More than one/)
+    }
+  })
+
+  test("falls back to CLI discovery when the saved config cannot be understood", async () => {
+    for (const contents of ["invalid: [", "github.com:\n  unknown: shape\n"]) {
+      const config = await savedLoginConfig(contents)
+      const { resolver, calls } = fixture()
+      expect(
+        (await resolver.resolve([], { cwd: "/work", env: { GH_CONFIG_DIR: config } })).login
+      ).toBe("work")
+      expect(calls.some(({ args }) => args[1] === "auth" && args[2] === "status")).toBe(true)
+    }
+  })
+
+  test("reuses verified public keys once within the same attempt and refreshes later checks", async () => {
+    const { resolver, calls } = fixture({ emailFailure: true })
+    const controller = new AbortController()
+    const account = await resolver.resolve([], { cwd: "/work", env: {}, signal: controller.signal })
+    const endpoint = "users/work/gpg_keys?per_page=100"
+    const countKeyReads = () =>
+      calls.filter(({ args }) => args.some((arg) => arg.includes("gpg_keys"))).length
+    expect(countKeyReads()).toBe(2)
+    expect(await account.api<unknown[]>(endpoint, controller.signal)).toEqual([
+      {
+        revoked: false,
+        raw_key: "public-key-fixture-work",
+        emails: [{ email: "work@example.com", verified: true }],
+      },
+    ])
+    expect(countKeyReads()).toBe(2)
+    await account.api(endpoint, controller.signal)
+    expect(countKeyReads()).toBe(3)
+    const later = new AbortController()
+    await account.api(endpoint, later.signal)
+    expect(countKeyReads()).toBe(4)
+    later.abort(new Error("Verification cancelled"))
+    await expect(account.api(endpoint, later.signal)).rejects.toThrow("Verification cancelled")
+    expect(countKeyReads()).toBe(4)
+  })
+
+  test("discards selection keys when another verification operation reads first", async () => {
+    const { resolver, calls } = fixture({ emailFailure: true })
+    const first = new AbortController()
+    const second = new AbortController()
+    const account = await resolver.resolve([], { cwd: "/work", env: {}, signal: first.signal })
+    const endpoint = "users/work/gpg_keys?per_page=100"
+    await account.api(endpoint, second.signal)
+    await account.api(endpoint, first.signal)
+    expect(calls.filter(({ args }) => args.some((arg) => arg.includes("gpg_keys")))).toHaveLength(4)
+  })
+
+  test("does not reuse selection keys without a signal or after the original caller cancels", async () => {
+    for (const cancelled of [false, true]) {
+      const { resolver, calls } = fixture({ emailFailure: true })
+      const original = new AbortController()
+      const account = await resolver.resolve([], { cwd: "/work", env: {}, signal: original.signal })
+      const endpoint = "users/work/gpg_keys?per_page=100"
+      if (cancelled) {
+        original.abort(new Error("Original verification cancelled"))
+        await expect(account.api(endpoint, original.signal)).rejects.toThrow(
+          "Original verification cancelled"
+        )
+        expect(
+          calls.filter(({ args }) => args.some((arg) => arg.includes("gpg_keys")))
+        ).toHaveLength(2)
+      } else {
+        await account.api(endpoint)
+        await account.api(endpoint, original.signal)
+        expect(
+          calls.filter(({ args }) => args.some((arg) => arg.includes("gpg_keys")))
+        ).toHaveLength(4)
+      }
+    }
+  })
+
   test("bare gh must already use the selected account without replacing its credentials", async () => {
     const { resolver } = fixture()
     const account = await resolver.resolve([], { cwd: "/work", env: {} })
