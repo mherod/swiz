@@ -31,7 +31,7 @@ alwaysApply: false
 - Prior-session task blocks: complete prior-session `in_progress` tasks with evidence (`TaskUpdate status: completed`) before new Bash; recreate remaining work with `TaskCreate` as `in_progress`.
 - One verb per task subject; `pretooluse-task-subject-validation.ts` rejects compound subjects. DON'T list multiple files/steps in one subject.
 - **Task store is dual-keyed**: `src/commands/mcp.ts` keys by `projectKeyFromCwd(cwd)`, native tools by session id. Gating/counting surfaces must use `readTasksAcrossStores(sessionId, projectKeyFromCwd(cwd), tasksDir)` (bare `readTasks` shows an empty MCP queue). Merge cache lists with `mergeTaskStoresByRecency`; `TaskStateCache` watches project-key dir directly.
-- `TaskUpdate` rejects `in_progress` -> `pending`. DON'T open a task speculatively for a one-off read-only check.
+- **DO**: Park blocked or deferred work with `TaskUpdate status: pending`; record the blocker and next action in `description`. **Check:** the returned task is `pending`, with elapsed active time preserved. DON'T open a task speculatively for a one-off read-only check.
 - **NEVER** let guardrails, task/branch gates, or scope boundaries harden into refusing obviously-wanted work; on tracked, well-specified issues execute a minimal concrete step rather than explaining why you "cannot".
 - Run `/commit` before `git commit` (`pretooluse-commit-skill-gate` enforces it); it checks task preflight and Conventional Commits `<type>(<scope>): <summary>`.
 - Call task tools every 20 calls; staleness gate at 40.
