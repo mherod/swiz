@@ -36,6 +36,8 @@ else
   _SWIZ_SHIM_SOURCE="${BASH_SOURCE[0]}"
 fi
 _SWIZ_BUN_POLICY="${_SWIZ_SHIM_SOURCE%/*}/../src/utils/bun-command-policy.ts"
+# Codex snapshots preserve functions and exported declarations, not ordinary globals.
+export _SWIZ_SHIM_SOURCE _SWIZ_BUN_POLICY
 
 # ── Dependency check ──────────────────────────────────────────────────────────
 # swiz hooks and the shim redirect commands to bun. The shim is sourced from
@@ -1223,8 +1225,9 @@ gh() {
 }
 
 # ── Daemon health ────────────────────────────────────────────────────────────
-# If the daemon's launch agent plist is missing, try to heal it in the background.
-if [[ ! -f "$HOME/Library/LaunchAgents/com.swiz.daemon.plist" ]]; then
+# Respect the shared daemon opt-out used by isolated tests and CLI execution.
+# Otherwise, heal a missing launch agent plist in the background.
+if [[ "${SWIZ_NO_DAEMON:-}" != "1" && ! -f "$HOME/Library/LaunchAgents/com.swiz.daemon.plist" ]]; then
   if command -v swiz >/dev/null 2>&1; then
     (command swiz daemon --install >/dev/null 2>&1 &)
   fi

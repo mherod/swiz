@@ -23,7 +23,7 @@ async function runShell(
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn([shell, ...args], {
     cwd: options.cwd,
-    env: { ...process.env, ...options.env },
+    env: { ...process.env, SWIZ_NO_DAEMON: "1", ...options.env },
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -94,6 +94,98 @@ async function createMockGitProject(suffix: string) {
 
 describe("shell shim runtime", () => {
   for (const shellPath of ["/bin/bash", ...(ZSH_PATH ? [ZSH_PATH] : [])]) {
+    test(`${shellPath} honors the daemon opt-out without disabling shell guards`, async () => {
+      const home = await tmp.create("swiz-shim-daemon-opt-out-")
+      const binDir = await createShimCommandStub(
+        home,
+        "swiz",
+        '#!/bin/sh\nprintf "swiz:%s\\n" "$*" >&3\n'
+      )
+      const env = {
+        HOME: home,
+        ZDOTDIR: home,
+        BASH_ENV: "",
+        SWIZ_BYPASS: "",
+        PATH: `${binDir}:${process.env.PATH}`,
+      }
+      // FD 3 keeps the captured pipe open until the background stub exits.
+      const enabled = await runShell(
+        shellPath,
+        ["-f", "-c", 'exec 3>&1; source "$1"', "swiz", SHIM_PATH],
+        { cwd: home, env: { ...env, SWIZ_NO_DAEMON: "0" } }
+      )
+      expect(enabled.exitCode).toBe(0)
+      expect(enabled.stdout).toBe("swiz:daemon --install\n")
+      const disabled = await runShell(
+        shellPath,
+        ["-f", "-c", 'exec 3>&1; source "$1"; grep --version', "swiz", SHIM_PATH],
+        { cwd: home, env: { ...env, SWIZ_SHIM: "strict", SWIZ_NO_DAEMON: "1" } }
+      )
+      expect(disabled.exitCode).toBe(1)
+      expect(disabled.stderr).toContain("Do not use `grep`")
+      expect(disabled.stdout).toBe("")
+      expect(
+        await Bun.file(join(home, "Library/LaunchAgents/com.swiz.daemon.plist")).exists()
+      ).toBe(false)
+    })
+
+    test(`${shellPath} preserves Bun policy through an exported shell snapshot`, async () => {
+      const project = await tmp.create("swiz-shim-snapshot-")
+      await Bun.write(
+        join(project, "package.json"),
+        JSON.stringify({ packageManager: "npm@11.0.0" })
+      )
+      await Bun.write(join(project, "helper.ts"), "console.log('runtime')\n")
+      const env = {
+        HOME: project,
+        ZDOTDIR: project,
+        BASH_ENV: "",
+        SWIZ_BYPASS: "",
+        SWIZ_SHIM: "strict",
+      }
+      const captured = await runShell(
+        shellPath,
+        [
+          "-f",
+          "-c",
+          'unset _SWIZ_BUN_POLICY _SWIZ_SHIM_SOURCE; source "$1"; declare -f; export -p | command grep -E "_SWIZ_(BUN_POLICY|SHIM_SOURCE)=" || true',
+          "swiz",
+          SHIM_PATH,
+        ],
+        { cwd: project, env }
+      )
+      expect(captured.exitCode, captured.stderr).toBe(0)
+      const snapshot = join(project, "snapshot.sh")
+      await Bun.write(snapshot, captured.stdout)
+      const restored = await runShell(
+        shellPath,
+        [
+          "-f",
+          "-c",
+          'unset _SWIZ_BUN_POLICY _SWIZ_SHIM_SOURCE; source "$1"; bun ./helper.ts',
+          "swiz",
+          snapshot,
+        ],
+        { cwd: project, env }
+      )
+      expect(restored.exitCode, restored.stderr).toBe(0)
+      expect(restored.stdout).toBe("runtime\n")
+      const guarded = await runShell(
+        shellPath,
+        [
+          "-f",
+          "-c",
+          'unset _SWIZ_BUN_POLICY _SWIZ_SHIM_SOURCE; source "$1"; if _swiz_pm_guard bun install; then printf "guarded\\n"; else printf "unguarded\\n"; fi',
+          "swiz",
+          snapshot,
+        ],
+        { cwd: project, env }
+      )
+      expect(guarded.exitCode).toBe(0)
+      expect(guarded.stdout).toBe("guarded\n")
+      expect(guarded.stderr).toContain("packageManager")
+    })
+
     test(`${shellPath} permits read-only awk with the command-pattern policy`, async () => {
       const project = await tmp.create("swiz-shim-awk-")
       await Bun.write(join(project, "input data.txt"), "first 1\nsecond 2\n")
