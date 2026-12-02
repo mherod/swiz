@@ -1,11 +1,12 @@
 import { describe, expect, spyOn, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { executeDispatch } from "../src/dispatch/execute.ts"
 import * as gitHelpers from "../src/git-helpers.ts"
 import { hookOutputSchema, stopHookOutputSchema } from "../src/schemas.ts"
 import * as ownershipUtils from "../src/utils/session-file-ownership.ts"
 import { type HookResult, runHookInProcess, useTempDir } from "../src/utils/test-utils.ts"
-import {
+import stopNonDefaultBranch, {
   buildMergedPrReason,
   buildStandardFeatureBranchReason,
   buildTrunkModeOutput,
@@ -182,6 +183,28 @@ describe("peer-held file caution (issue #842)", () => {
       expect(result).not.toHaveProperty("decision", "block")
       expect(result.systemMessage).toContain("Do not switch branches")
       expect(result.systemMessage).toContain("This session may stop")
+      const settingsHome = await tmp.create()
+      await mkdir(join(settingsHome, ".swiz"), { recursive: true })
+      await Bun.write(
+        join(settingsHome, ".swiz/settings.json"),
+        JSON.stringify({ autoContinue: true, autoSteer: false, humaniseHookContext: false })
+      )
+      const dispatched = await executeDispatch({
+        canonicalEvent: "stop",
+        hookEventName: "Stop",
+        payloadStr: JSON.stringify({ cwd: dir, session_id: "observer", _agent: "codex" }),
+        settingsHomeOverride: settingsHome,
+        daemonContext: true,
+        manifestProvider: () =>
+          Promise.resolve([{ event: "stop", hooks: [{ hook: stopNonDefaultBranch }] }]),
+        replayPendingMutations: async () => {},
+        disableTranscriptSummaryFallback: true,
+      })
+      expect(dispatched.response).not.toHaveProperty("decision", "block")
+      expect(dispatched.response.continue).toBe(true)
+      expect(dispatched.response.systemMessage).toContain("Do not switch branches")
+      expect(dispatched.response.reason).toContain("This session may stop")
+      expect(dispatched.response.stopReason).toBe(dispatched.response.reason)
       expect(query).not.toHaveBeenCalled()
       expect(await gitHelpers.git(["branch", "--show-current"], dir)).toBe("feature/peer-work")
       expect(await Bun.file(join(dir, "peer.ts")).text()).toBe("peer work\n")

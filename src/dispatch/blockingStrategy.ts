@@ -294,9 +294,15 @@ function processSingleStopResult(
   }
 
   if (resp && !isBlock(resp)) {
-    const ctx = extractContext(resp)
+    // Stop hooks may omit hookSpecificOutput for agent compatibility. Preserve
+    // their advisory when systemMessage is the only context-bearing field.
+    const ctx = extractContext(resp) ?? nonEmptySystemMessage(resp)
     if (ctx) contexts.push(ctx)
   }
+}
+
+function nonEmptySystemMessage(resp: Record<string, any>): string | null {
+  return typeof resp.systemMessage === "string" ? resp.systemMessage.trim() || null : null
 }
 
 function applyAggregatedBlockReasons(finalResponse: HookOutput, blockReasons: StopFinding[]): void {
