@@ -1,13 +1,11 @@
 #!/usr/bin/env bun
 
 /**
- * When the agent reads a file that has uncommitted changes but no owner (no live edit record from
- * any session and no FileOwnership claim), claim it for the reading session. Reading dirty,
- * unattributed work is the strongest available signal that this session is picking it up; an
- * explicit claim lets ownership-aware gates attribute it instead of reporting it as unknown.
+ * Reading uncommitted work is not evidence of authorship or intent to take ownership.
+ * Report unattributed dirty reads so the agent can establish ownership explicitly.
  *
  * Positive evidence only: files another session edited or claimed, files this session disowned,
- * and clean files are never claimed.
+ * and clean files need no advisory. This hook never mutates ownership.
  */
 
 import { relative, resolve } from "node:path"
@@ -19,14 +17,10 @@ import {
   type SwizHookOutput,
 } from "../src/SwizHook.ts"
 import type { PostToolHookInput } from "../src/schemas.ts"
-import { canonicalClaimPath, fileClaimProjectKey } from "../src/session-file-claims.ts"
+import { canonicalClaimPath } from "../src/session-file-claims.ts"
 import { getFileReadTargets } from "../src/tool-matchers.ts"
 import { readDisownedPaths } from "../src/utils/session-file-disowns.ts"
 import { resolveSessionFileOwnershipResult } from "../src/utils/session-file-ownership.ts"
-
-/** Same lease the FileOwnership tool grants by default. */
-export const READ_CLAIM_LEASE_MS = 30 * 60_000
-export const READ_CLAIM_LANE = "read"
 
 /** Canonical absolute paths with uncommitted changes (modified, staged or untracked). */
 export async function dirtyPaths(cwd: string, paths: string[]): Promise<string[]> {
@@ -71,27 +65,12 @@ export async function evaluatePosttooluseReadClaims(
   try {
     const unowned = await unownedDirtyReads(input, cwd, sessionId)
     if (unowned.length === 0) return {}
-    const { getIssueStore } = await import("../src/issue-store.ts")
-    const store = getIssueStore()
-    if (store.isNoOp) return {}
-    const projectKey = fileClaimProjectKey(cwd)
-    // One mutation per path: a peer claiming one file in the meantime must not void the rest.
-    const claimed = unowned.filter(
-      (path) =>
-        store.fileClaims.mutate({
-          projectKey,
-          sessionId,
-          paths: [path],
-          action: "claim",
-          leaseMs: READ_CLAIM_LEASE_MS,
-          lane: READ_CLAIM_LANE,
-        }).ok
-    )
-    if (claimed.length === 0) return {}
-    const list = claimed.map((path) => relative(cwd, path)).join(", ")
+    const list = unowned.map((path) => relative(cwd, path)).join(", ")
     return buildContextHookOutput(
       "PostToolUse",
-      `Claimed ${claimed.length} unowned file(s) with uncommitted changes that this session just read: ${list}. Release with FileOwnership action "release" if this work belongs to someone else.`,
+      `Read ${unowned.length} unowned file(s) with uncommitted changes: ${list}. ` +
+        "Reading a file does not establish ownership. Check the diff and coordinate with active sessions before editing. " +
+        'Use FileOwnership action "claim" only when taking responsibility for the work; read-only reviewers leave it unclaimed.',
       { rephrase: false }
     )
   } catch {
@@ -103,8 +82,6 @@ const hook: SwizHook<PostToolHookInput> = {
   name: "posttooluse-read-claims",
   event: "postToolUse",
   timeout: 10,
-  // Writes FileOwnership claims that ownership-aware gates read.
-  sideEffect: true,
   run: evaluatePosttooluseReadClaims,
 }
 

@@ -2,7 +2,8 @@ import { describe, expect, spyOn, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import * as gitHelpers from "../src/git-helpers.ts"
-import { stopHookOutputSchema } from "../src/schemas.ts"
+import { hookOutputSchema, stopHookOutputSchema } from "../src/schemas.ts"
+import * as ownershipUtils from "../src/utils/session-file-ownership.ts"
 import { type HookResult, runHookInProcess, useTempDir } from "../src/utils/test-utils.ts"
 import {
   buildMergedPrReason,
@@ -159,6 +160,82 @@ describe("stop-non-default-branch", () => {
 
 describe("peer-held file caution (issue #842)", () => {
   const PEER_FILES = ["src/theirs.ts", "hooks/also-theirs.ts"]
+
+  test("a finished observer may stop while preserving a peer-only dirty branch", async () => {
+    const dir = await createGitRepo("feature/peer-work")
+    await writeFile(join(dir, "peer.ts"), "peer work\n")
+    const peers = spyOn(ownershipUtils, "resolvePeerHeldFiles").mockResolvedValue({
+      known: true,
+      files: ["peer.ts"],
+    })
+    const ownership = spyOn(ownershipUtils, "resolveSessionFileOwnershipResult").mockResolvedValue({
+      known: true,
+      ownership: { editedByUs: [], editedByOthers: ["peer.ts"], unattributed: [] },
+    })
+    const query = spyOn(gitHelpers, "ghJsonViaDaemon").mockRejectedValue(
+      new Error("unexpected API")
+    )
+    try {
+      const result = hookOutputSchema.parse(
+        await evaluateStopNonDefaultBranch({ cwd: dir, session_id: "observer" })
+      )
+      expect(result).not.toHaveProperty("decision", "block")
+      expect(result.systemMessage).toContain("Do not switch branches")
+      expect(result.systemMessage).toContain("This session may stop")
+      expect(query).not.toHaveBeenCalled()
+      expect(await gitHelpers.git(["branch", "--show-current"], dir)).toBe("feature/peer-work")
+      expect(await Bun.file(join(dir, "peer.ts")).text()).toBe("peer work\n")
+    } finally {
+      query.mockRestore()
+      ownership.mockRestore()
+      peers.mockRestore()
+    }
+  })
+
+  const unresolvedOwnership: Array<{
+    label: string
+    result: ownershipUtils.SessionFileOwnershipResult
+  }> = [
+    {
+      label: "this session also owns a dirty file",
+      result: {
+        known: true,
+        ownership: { editedByUs: ["other.ts"], editedByOthers: ["peer.ts"], unattributed: [] },
+      },
+    },
+    {
+      label: "a dirty file remains unattributed",
+      result: {
+        known: true,
+        ownership: { editedByUs: [], editedByOthers: ["peer.ts"], unattributed: ["other.ts"] },
+      },
+    },
+    { label: "ownership discovery fails", result: { known: false, reason: "query-failed" } },
+  ]
+
+  test.each(unresolvedOwnership)("still blocks when $label", async ({ result }) => {
+    const dir = await createGitRepo("feature/mixed-work")
+    await writeFile(join(dir, "peer.ts"), "peer work\n")
+    await writeFile(join(dir, "other.ts"), "other work\n")
+    const peers = spyOn(ownershipUtils, "resolvePeerHeldFiles").mockResolvedValue({
+      known: true,
+      files: ["peer.ts"],
+    })
+    const ownership = spyOn(ownershipUtils, "resolveSessionFileOwnershipResult").mockResolvedValue(
+      result
+    )
+    try {
+      const output = hookOutputSchema.parse(
+        await evaluateStopNonDefaultBranch({ cwd: dir, session_id: "observer" })
+      )
+      expect(output).toHaveProperty("decision", "block")
+      expect(output.reason).toContain("Do not switch branches")
+      expect(await gitHelpers.git(["branch", "--show-current"], dir)).toBe("feature/mixed-work")
+    } finally {
+      ownership.mockRestore()
+      peers.mockRestore()
+    }
+  })
 
   test("control: trunk-mode output without peer files has no caution", () => {
     const reason = buildTrunkModeOutput("feat/x", "main", { known: true, files: [] }).reason ?? ""

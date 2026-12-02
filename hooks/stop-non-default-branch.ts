@@ -8,6 +8,7 @@
 // nonDefaultBranchGate or the stop continuation mode: open a PR, or switch back.
 // A conflicting linked worktree is the preservation exception: once its work is
 // pushed to an open PR, forcing checkout or integration could make recovery harder.
+// A positively peer-only dirty checkout also stays on its branch when an observer stops.
 //
 // Dual-mode: SwizStopHook for inline dispatch + subprocess via runSwizHookAsMain.
 
@@ -26,12 +27,14 @@ import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import { type StopHookInput, stopHookInputSchema } from "../src/schemas.ts"
 import { readProjectSettings } from "../src/settings.ts"
 import { skillAdvice } from "../src/skill-utils.ts"
-import { getDefaultBranch, isDefaultBranch } from "../src/utils/git-utils.ts"
+import { getDefaultBranch, getGitStatusV2, isDefaultBranch } from "../src/utils/git-utils.ts"
 import { blockStopObj } from "../src/utils/hook-response.ts"
 import {
   buildOwnershipHoldReason,
+  hasOnlyPeerOwnedChanges,
   type PeerHeldFilesResult,
   resolvePeerHeldFiles,
+  resolveSessionFileOwnershipResult,
 } from "../src/utils/session-file-ownership.ts"
 import type { WorktreePreservationDecision } from "../src/worktree-preservation.ts"
 import { evaluateWorktreePreservation } from "../src/worktree-preservation.ts"
@@ -221,6 +224,27 @@ async function handlePreservedWorktree(
   return buildPreservationOutput(branch, defaultBranch, defaultRef, fork)
 }
 
+async function peerOwnershipStopOutput(
+  cwd: string,
+  sessionId: string | undefined,
+  peers: PeerHeldFilesResult
+): Promise<SwizHookOutput | null> {
+  const hold = buildOwnershipHoldReason(peers)
+  if (!hold) return null
+  if (!peers.known) return blockStopObj(hold)
+  const status = await getGitStatusV2(cwd)
+  if (!status) return blockStopObj(hold)
+  const ownership = await resolveSessionFileOwnershipResult(cwd, sessionId, status.lines)
+  if (!hasOnlyPeerOwnedChanges(status.lines, ownership)) return blockStopObj(hold)
+  return {
+    systemMessage:
+      `Peer sessions own every uncommitted file in this checkout: ${peers.files.slice(0, 20).join(", ")}. ` +
+      "Do not switch branches or change their files. This session may stop; leave the checkout in place for its owners. " +
+      "Other checks still apply to this session's own unfinished work.",
+    suppressOutput: true,
+  }
+}
+
 export async function evaluateStopNonDefaultBranch(input: StopHookInput): Promise<SwizHookOutput> {
   const parsed = stopHookInputSchema.parse(input)
   const cwd = parsed.cwd
@@ -238,8 +262,8 @@ export async function evaluateStopNonDefaultBranch(input: StopHookInput): Promis
   if (isDefaultBranch(branch, defaultBranch)) return {}
 
   const peerHeldFiles = await resolvePeerHeldFiles(cwd, parsed.session_id)
-  const hold = buildOwnershipHoldReason(peerHeldFiles)
-  if (hold) return blockStopObj(hold)
+  const ownershipOutput = await peerOwnershipStopOutput(cwd, parsed.session_id, peerHeldFiles)
+  if (ownershipOutput) return ownershipOutput
 
   const prState = await getOpenBranchPrState(branch, cwd)
   const pr = prState.pr

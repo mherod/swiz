@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getIssueStore, resetIssueStore } from "../src/issue-store.ts"
 import { fileClaimProjectKey } from "../src/session-file-claims.ts"
-import { evaluatePosttooluseReadClaims, READ_CLAIM_LANE } from "./posttooluse-read-claims.ts"
+import { evaluatePosttooluseReadClaims } from "./posttooluse-read-claims.ts"
 
 const SESSION = "session-reader"
 const PEER = "session-peer"
@@ -52,32 +52,29 @@ function read(toolName: string, toolInput: Record<string, unknown>, extra = {}) 
 }
 
 describe("posttooluse-read-claims", () => {
-  test("claims a dirty unowned file read with the Read tool", async () => {
+  test("reading a dirty unowned file advises without claiming it", async () => {
+    const before = await Bun.file(join(repo, "dirty.ts")).text()
     const output = await read("Read", { file_path: join(repo, "dirty.ts") })
-    expect(claims()).toEqual([
-      expect.objectContaining({
-        file_path: join(repo, "dirty.ts"),
-        session_id: SESSION,
-        lane: READ_CLAIM_LANE,
-      }),
-    ])
+    expect(claims()).toEqual([])
     expect(JSON.stringify(output)).toContain("dirty.ts")
+    expect(JSON.stringify(output)).toContain("Reading a file does not establish ownership")
+    expect(await Bun.file(join(repo, "dirty.ts")).text()).toBe(before)
   })
 
-  test("claims dirty files viewed through shell commands", async () => {
+  test("shell inspection leaves modified and untracked files unclaimed", async () => {
     await Bun.write(join(repo, "new.ts"), "untracked\n")
-    await read("Bash", { command: "sed -n 1,5p dirty.ts && cat new.ts clean.ts" })
-    expect(claims().map((claim) => claim.file_path)).toEqual([
-      join(repo, "dirty.ts"),
-      join(repo, "new.ts"),
-    ])
+    const output = await read("Bash", { command: "sed -n 1,5p dirty.ts && cat new.ts clean.ts" })
+    expect(claims()).toEqual([])
+    expect(JSON.stringify(output)).toContain("dirty.ts, new.ts")
   })
 
-  test("claims a file whose only change is staged", async () => {
+  test("reading a staged change leaves it unclaimed and staged", async () => {
     await Bun.write(join(repo, "clean.ts"), "export const a = 2\n")
     run(["add", "clean.ts"])
     await read("Read", { file_path: join(repo, "clean.ts") })
-    expect(claims().map((claim) => claim.file_path)).toEqual([join(repo, "clean.ts")])
+    expect(claims()).toEqual([])
+    const staged = Bun.spawnSync(["git", "diff", "--cached", "--name-only"], { cwd: repo })
+    expect(staged.stdout.toString().trim()).toBe("clean.ts")
   })
 
   test("never claims a clean file", async () => {
@@ -108,16 +105,17 @@ describe("posttooluse-read-claims", () => {
     }
   })
 
-  test("leaves a dirty file another session claimed", async () => {
+  test.each([SESSION, PEER])("preserves an explicit claim held by %s", async (owner) => {
     getIssueStore().fileClaims.mutate({
       projectKey: fileClaimProjectKey(repo),
-      sessionId: PEER,
+      sessionId: owner,
       paths: [join(repo, "dirty.ts")],
       action: "claim",
       leaseMs: 60_000,
     })
+    const before = claims()
     await read("Read", { file_path: join(repo, "dirty.ts") })
-    expect(claims()).toEqual([expect.objectContaining({ session_id: PEER })])
+    expect(claims()).toEqual(before)
   })
 
   test("does not reclaim a file this session disowned", async () => {
