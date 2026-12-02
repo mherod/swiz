@@ -15,6 +15,7 @@ import {
   detectForkTopology,
   forkPrCreateCmd,
   forkPushCmd,
+  getRepoSlug,
   ghJsonViaDaemon,
   git,
   hasGhCli,
@@ -56,7 +57,7 @@ export interface OpenBranchPrState {
 const BRANCH_PR_CACHE_TTL_MS = 30_000
 
 async function getOpenBranchPrState(branch: string, cwd: string): Promise<OpenBranchPrState> {
-  if (!hasGhCli() || !branch) return { known: false, pr: null }
+  if (!hasGhCli() || !branch || !(await getRepoSlug(cwd))) return { known: false, pr: null }
   const prs = await ghJsonViaDaemon<OpenBranchPr[]>(
     ["pr", "list", "--head", branch, "--state", "open", "--json", "mergeable,number"],
     cwd,
@@ -68,7 +69,7 @@ async function getOpenBranchPrState(branch: string, cwd: string): Promise<OpenBr
 
 /** Most recent merged PR whose head is this branch, or null when none (or gh unavailable). */
 async function getMergedBranchPr(branch: string, cwd: string): Promise<MergedBranchPr | null> {
-  if (!hasGhCli() || !branch) return null
+  if (!hasGhCli() || !branch || !(await getRepoSlug(cwd))) return null
   const prs = await ghJsonViaDaemon<MergedBranchPr[]>(
     [
       "pr",

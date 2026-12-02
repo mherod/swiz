@@ -287,7 +287,12 @@ export async function captureEditSnapshot(
           // Give HTTP handlers, cancellation and deadlines a turn between batches.
           if (completed > 0 && completed % 32 === 0) await Bun.sleep(0)
           checkDeadline(deadline, options.signal)
-          const observed = await observeFile(root, resolve(root, relative), deadline, options.signal)
+          const observed = await observeFile(
+            root,
+            resolve(root, relative),
+            deadline,
+            options.signal
+          )
           if (observed) snapshot[observed.path] = observed.fingerprint
           completed++
         } catch (error) {

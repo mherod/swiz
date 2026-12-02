@@ -1,6 +1,7 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import * as gitHelpers from "../src/git-helpers.ts"
 import { stopHookOutputSchema } from "../src/schemas.ts"
 import { type HookResult, runHookInProcess, useTempDir } from "../src/utils/test-utils.ts"
 import {
@@ -253,6 +254,26 @@ describe("merged PR branch guidance", () => {
 })
 
 describe("nonDefaultBranchGate setting", () => {
+  test("local repositories never probe GitHub accounts or the shared query daemon", async () => {
+    const dir = await createGitRepo("feature/local-only")
+    const query = spyOn(gitHelpers, "ghJsonViaDaemon").mockRejectedValue(
+      new Error("unexpected API")
+    )
+    try {
+      expect(
+        await evaluateStopNonDefaultBranch({
+          session_id: "test-session",
+          cwd: dir,
+          transcript_path: "",
+          _effectiveSettings: { nonDefaultBranchGate: false },
+        } as never)
+      ).toEqual({})
+      expect(query).not.toHaveBeenCalled()
+    } finally {
+      query.mockRestore()
+    }
+  })
+
   test("gate off skips the generic feature-branch block", async () => {
     const dir = await createGitRepo("feature/off")
     const result = await evaluateStopNonDefaultBranch({
