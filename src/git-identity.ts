@@ -1,5 +1,11 @@
 import { debugLog } from "./debug.ts"
 import { git, gitAttempt } from "./git-helpers.ts"
+import {
+  type IdentityOptions,
+  type IdentityRunner,
+  identityCommandOutput,
+  runIdentityCommand,
+} from "./github-identity.ts"
 import { type GitRepoResolver, isGitRepoForHookPayload } from "./repository-capability.ts"
 
 interface GitIdentity {
@@ -127,6 +133,67 @@ function parseHeadIdentity(raw: string): HeadCommitIdentityCheck["head"] | null 
     author: { name: normalize(authorName), email: normalize(authorEmail) },
     committer: { name: normalize(committerName), email: normalize(committerEmail) },
   }
+}
+
+async function effectiveIdentity(
+  options: IdentityOptions,
+  kind: "AUTHOR" | "COMMITTER",
+  run: IdentityRunner
+): Promise<GitIdentity> {
+  const result = await run(["git", ...(options.gitArgs ?? []), "var", `GIT_${kind}_IDENT`], {
+    cwd: options.cwd,
+    env: options.env ?? process.env,
+    signal: options.signal,
+  })
+  const match = identityCommandOutput(
+    result,
+    `Read effective Git ${kind.toLowerCase()} identity`
+  ).match(/^(.*?) <([^<>]+)> \d+ [+-]\d+$/)
+  if (!match) throw new Error(`Effective Git ${kind.toLowerCase()} identity could not be read`)
+  return { name: normalize(match[1]!), email: normalizeEmail(match[2]!) }
+}
+
+async function createdCommitMetadata(
+  options: IdentityOptions,
+  sha: string,
+  run: IdentityRunner
+): Promise<NonNullable<HeadCommitIdentityCheck["head"]>> {
+  const result = await run(
+    ["git", ...(options.gitArgs ?? []), "log", "-1", "--format=%an%x00%ae%x00%cn%x00%ce", sha],
+    {
+      cwd: options.cwd,
+      env: options.env ?? process.env,
+      signal: options.signal,
+    }
+  )
+  const head = parseHeadIdentity(identityCommandOutput(result, "Read created commit identity"))
+  if (!head) throw new Error("Created commit identity could not be read")
+  return head
+}
+
+/** Validate the immutable result with the same -C, -c and environment as the actual commit. */
+export async function checkCreatedCommitIdentity(
+  options: IdentityOptions,
+  sha: string,
+  preserveAuthor = false,
+  run: IdentityRunner = runIdentityCommand
+): Promise<HeadCommitIdentityCheck> {
+  if (!/^[a-f0-9]{7,64}$/i.test(sha)) throw new Error("An exact created commit SHA is required")
+  const [identity, author, head] = await Promise.all([
+    effectiveIdentity(options, "COMMITTER", run),
+    preserveAuthor ? Promise.resolve(null) : effectiveIdentity(options, "AUTHOR", run),
+    createdCommitMetadata(options, sha, run),
+  ])
+  const problems = [
+    ...validateGitIdentity(identity, "effective committer"),
+    ...validateGitIdentity(head.author, "commit author"),
+    ...validateGitIdentity(head.committer, "commit committer"),
+  ]
+  if (!identitiesMatch(head.committer, identity))
+    problems.push("Commit committer does not match the command's effective Git identity")
+  if (author && !identitiesMatch(head.author, author))
+    problems.push("Commit author does not match the command's effective Git identity")
+  return { ok: !problems.length, isGitRepo: true, identity, head, problems, readable: true }
 }
 
 export async function checkHeadCommitIdentity(

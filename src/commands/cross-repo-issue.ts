@@ -1,5 +1,6 @@
 import { homedir } from "node:os"
 import { acquireGhSlot, observeGhApiIncludeOutput } from "../gh-rate-limit.ts"
+import { githubEnvironment } from "../github-identity.ts"
 import { getIssueStore, isGraphQLRateLimited } from "../issue-store.ts"
 import type { Command } from "../types.ts"
 
@@ -162,6 +163,7 @@ async function tryRestFallbackCreate(
     ["gh", "api", "--include", `repos/${repo}/issues`, "-X", "POST", "--input", "-"],
     {
       cwd,
+      env: await githubEnvironment(["api", `repos/${repo}/issues`], cwd),
       stdout: "pipe",
       stderr: "pipe",
       stdin: new Response(JSON.stringify({ title, body })),
@@ -234,7 +236,12 @@ export const crossRepoIssueCommand: Command = {
     await acquireGhSlot()
     const proc = Bun.spawn(
       ["gh", "issue", "create", "--repo", repo, "--title", opts.title, "--body", body],
-      { cwd, stdout: "pipe", stderr: "pipe" }
+      {
+        cwd,
+        env: await githubEnvironment(["issue", "create", "--repo", repo], cwd),
+        stdout: "pipe",
+        stderr: "pipe",
+      }
     )
     const [output, stderr] = await Promise.all([
       new Response(proc.stdout).text(),

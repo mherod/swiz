@@ -84,11 +84,9 @@ async function run(): Promise<void> {
   const resolved = resolveCommand(commandName, help)
   if (!resolved) return
 
-  const warnings = collectUnknownOptionWarnings(
-    resolved.name,
-    resolved.rest,
-    resolved.command.options ?? []
-  )
+  const warnings = resolved.command.passthroughOptions
+    ? []
+    : collectUnknownOptionWarnings(resolved.name, resolved.rest, resolved.command.options ?? [])
   if (warnings.length > 0) {
     for (const w of warnings) stderrLog("CLI error handler — unknown option warnings", w)
     process.exitCode = 1
@@ -98,7 +96,7 @@ async function run(): Promise<void> {
   // `swiz dispatch` runs replay inside core dispatch, where the repository
   // capability is already verified. Draining here as well would probe the repo a
   // second time on the pre-hook path — the fixed cost this exists to remove (#752).
-  if (resolved.name !== "dispatch") {
+  if (resolved.name !== "dispatch" && resolved.name !== "gh") {
     await tryReplayPendingMutations()
   }
 

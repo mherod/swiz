@@ -444,7 +444,7 @@ function inspectTokens(
   const [executable, ...args] = unwrapped.args
   if (SHELLS.has(basename(executable ?? ""))) {
     const body = shellCommandBody(args)
-    return body === null ? [] : shellInvocations(body, depth + 1, unwrapped.env)
+    return body === null ? [unwrapped] : shellInvocations(body, depth + 1, unwrapped.env)
   }
   return [unwrapped]
 }

@@ -1,0 +1,93 @@
+#!/usr/bin/env bun
+import type { SigningReceipt } from "../src/git-signing.ts"
+import { signingPostflight } from "../src/git-signing.ts"
+import {
+  commitDidNotComplete,
+  createdCommitSha,
+  type GithubInvocation,
+  identityHookSignal,
+  identityHookTargets,
+  identityRecovery,
+  type ReceiptInput,
+  takeSigningReceipt,
+} from "../src/github-hook-identity.ts"
+import {
+  configureGithubCredentialHelper,
+  githubIdentities,
+  isGithubRepository,
+} from "../src/github-identity.ts"
+import {
+  buildContextHookOutput,
+  runSwizHookAsMain,
+  type SwizHook,
+  type SwizHookOutput,
+} from "../src/SwizHook.ts"
+import { isShellTool } from "../src/tool-matchers.ts"
+import { hsoPostToolUseDenyBlock } from "../src/utils/hook-specific-output.ts"
+
+async function processResult(
+  input: ReceiptInput & { tool_response?: Parameters<typeof createdCommitSha>[0] },
+  signal: AbortSignal
+): Promise<SwizHookOutput> {
+  const expected = takeSigningReceipt(input)
+  const target = identityHookTargets(input).find((item) => item.kind !== "github")
+  if (!target) return {}
+  const sha = target.kind === "commit" ? createdCommitSha(input.tool_response) : undefined
+  if (!sha && commitDidNotComplete(input.tool_response)) return {}
+  if (target.kind === "commit" && !sha)
+    return buildContextHookOutput(
+      "PostToolUse",
+      "No exact created commit SHA was present in the tool result. If the command committed successfully, run swiz gh --verify-signature <SHA> before pushing; this postflight has not verified a commit.",
+      { rephrase: false }
+    )
+  return await checkResult(target, sha, expected, signal)
+}
+
+async function checkResult(
+  target: GithubInvocation,
+  sha: string | undefined,
+  expected: SigningReceipt | undefined,
+  signal: AbortSignal
+): Promise<SwizHookOutput> {
+  if (target.kind === "config") githubIdentities.clear()
+  const options = { ...target.options, signal }
+  if (target.repositoryOnly && !(await isGithubRepository(options))) return {}
+  const account = await githubIdentities.resolve(target.args, options)
+  if (!sha) {
+    await configureGithubCredentialHelper(account, options)
+    return buildContextHookOutput(
+      "PostToolUse",
+      `Git identity updated: ${account.email} → ${account.host}/${account.login}. Repository credentials and subsequent Swiz GitHub calls now use this account.`,
+      { rephrase: false }
+    )
+  }
+  const receipt = await signingPostflight(account, options, sha, expected)
+  return buildContextHookOutput(
+    "PostToolUse",
+    `Commit ${receipt.sha} is cryptographically signed by ${receipt.fingerprint}, uploaded to ${receipt.host}/${receipt.login}, with verified committer email ${receipt.email}.`,
+    { rephrase: false }
+  )
+}
+
+const hook: SwizHook<Record<string, any>> = {
+  name: "posttooluse-github-identity",
+  event: "postToolUse",
+  matcher: "Bash",
+  timeout: 5,
+  sideEffect: true,
+  runDuringSkills: true,
+  async run(input, context) {
+    if (!isShellTool(input.tool_name ?? "")) return {}
+    try {
+      return await processResult(input, identityHookSignal(context?.signal))
+    } catch (error) {
+      const reason = identityRecovery(
+        error instanceof Error ? error : new Error("Identity verification failed.")
+      )
+      return { decision: "block", reason, hookSpecificOutput: hsoPostToolUseDenyBlock(reason) }
+    }
+  },
+}
+
+export default hook
+if (import.meta.main) await runSwizHookAsMain(hook)

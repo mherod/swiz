@@ -902,7 +902,7 @@ async function resolveSyncSetup(
   const { getIssueStore, GhCliGitHubClient } = await import("./issue-store.ts")
   const store = opts.store ?? getIssueStore()
   const result = createInitialSyncResult()
-  const defaultClient = new GhCliGitHubClient(result.restCache, signal)
+  const defaultClient = new GhCliGitHubClient(result.restCache, signal, cwd)
   const client = opts.client ?? defaultClient
 
   if (signal?.aborted) return null

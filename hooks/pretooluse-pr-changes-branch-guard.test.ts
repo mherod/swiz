@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { githubIdentityShellFixture } from "../src/utils/github-auth-fixture.ts"
 import {
   createTestRepo,
   neutralAgentEnvOverrides,
@@ -23,6 +24,7 @@ async function createFakeGhBin(opts: {
   await writeFile(
     ghPath,
     `#!/bin/sh
+${githubIdentityShellFixture()}
 if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
   echo "owner/repo"
   exit 0

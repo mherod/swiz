@@ -1,0 +1,229 @@
+/** Narrow shell recognition and shared pre/post signing receipts. */
+import { basename } from "node:path"
+import type { SigningReceipt } from "./git-signing.ts"
+import type { IdentityOptions } from "./github-identity.ts"
+import type { JsonLike } from "./schemas.ts"
+import { shellInvocations } from "./utils/dependency-commands.ts"
+
+export interface GithubInvocation {
+  kind: "commit" | "github" | "config"
+  args: string[]
+  options: IdentityOptions
+  repositoryOnly?: boolean
+  preserveAuthor?: boolean
+  directGh?: boolean
+}
+
+const NETWORK_GIT = new Set(["push", "pull", "fetch", "ls-remote"])
+const IDENTITY_CONFIG =
+  /^(?:user\.(?:name|email|signingkey)|committer\.(?:name|email)|commit\.gpgsign|gpg\.(?:format|program|openpgp\.program))$/i
+
+function gitArguments(args: string[]): { globals: string[]; subcommand?: string; rest: string[] } {
+  const globals: string[] = []
+  let index = 1
+  while (args[index]?.startsWith("-")) {
+    const arg = args[index++]!
+    globals.push(arg)
+    if (["-C", "-c", "--git-dir", "--work-tree", "--config-env"].includes(arg)) {
+      const value = args[index++]
+      if (value === undefined || /[$`]/.test(value))
+        throw new Error(
+          "Use a literal Git directory/config override so Swiz can verify the command's actual identity."
+        )
+      globals.push(value)
+    }
+  }
+  return { globals, subcommand: args[index++], rest: args.slice(index) }
+}
+
+function preservesAuthor(rest: string[]): boolean {
+  return (
+    !rest.includes("--reset-author") &&
+    rest.some(
+      (arg) =>
+        ["--amend", "--author", "--reuse-message", "--reedit-message", "-C", "-c"].includes(arg) ||
+        /^--(?:author|reuse-message|reedit-message)=/.test(arg)
+    )
+  )
+}
+
+function commitInvocation(rest: string[], options: IdentityOptions): GithubInvocation | null {
+  if (rest.some((arg) => ["--dry-run", "--help", "-h"].includes(arg))) return null
+  if (rest.includes("--no-gpg-sign"))
+    throw new Error("Commit signing cannot be disabled; remove --no-gpg-sign.")
+  const signing = rest.find(
+    (arg) => arg.startsWith("--gpg-sign=") || (arg.startsWith("-S") && arg.length > 2)
+  )
+  if (signing)
+    options.gitArgs!.push(
+      "-c",
+      `user.signingkey=${signing.startsWith("-S") ? signing.slice(2) : signing.slice(11)}`
+    )
+  return {
+    kind: "commit",
+    args: [],
+    options,
+    repositoryOnly: true,
+    preserveAuthor: preservesAuthor(rest),
+  }
+}
+
+function gitInvocation(args: string[], options: IdentityOptions): GithubInvocation | null {
+  const { globals, subcommand, rest } = gitArguments(args)
+  const scoped = { ...options, gitArgs: globals }
+  if (subcommand === "config")
+    return rest.some((arg) => IDENTITY_CONFIG.test(arg)) &&
+      !rest.some((arg) => /^--(?:get|list|show)/.test(arg))
+      ? { kind: "config", args: [], options: scoped, repositoryOnly: true }
+      : null
+  if (subcommand === "commit") return commitInvocation(rest, scoped)
+  return NETWORK_GIT.has(subcommand ?? "")
+    ? { kind: "github", args: [], options: scoped, repositoryOnly: true }
+    : null
+}
+
+function helperInvocation(args: string[], options: IdentityOptions): GithubInvocation | null {
+  const helper = args.findIndex((arg) => basename(arg) === "github-delivery.sh")
+  if (helper < 0) return null
+  if (args[helper + 1] === "gh") return { kind: "github", args: args.slice(helper + 2), options }
+  if (args[helper + 1] === "commit" && args[helper + 2] === "commit")
+    return { kind: "commit", args: [], options, repositoryOnly: true }
+  return null
+}
+
+function swizInvocation(args: string[], options: IdentityOptions): GithubInvocation | null {
+  if (
+    args[0] === "gh" &&
+    ["--identity", "--check-signing", "--verify-signature"].includes(args[1] ?? "")
+  )
+    return null
+  if (
+    ["gh", "issue", "ci-wait", "push-wait", "push-ci", "cross-repo-issue"].includes(args[0] ?? "")
+  )
+    return { kind: "github", args: args[0] === "gh" ? args.slice(1) : [], options }
+  return null
+}
+
+function shellInvocation(
+  invocation: ReturnType<typeof shellInvocations>[number],
+  options: IdentityOptions
+): GithubInvocation | null {
+  const [executable = "", ...args] = invocation.args
+  const name = basename(executable)
+  if (name === "git") return gitInvocation(invocation.args, options)
+  if (name === "swiz") return swizInvocation(args, options)
+  if (
+    name === "gh" &&
+    args[0] !== "auth" &&
+    !args.some((arg) => ["--help", "--version"].includes(arg))
+  )
+    return { kind: "github", args, options, directGh: true }
+  return helperInvocation(invocation.args, options)
+}
+
+function assertLiteralIdentityEnvironment(invocation: GithubInvocation): void {
+  for (const [key, value] of Object.entries(invocation.options.env ?? {})) {
+    if (/^(?:GIT_|GH_|GITHUB_|GNUPGHOME$)/.test(key) && value && /[$`]/.test(value))
+      throw new Error(`Use a literal ${key} value so the command's identity can be verified.`)
+  }
+}
+
+export function githubInvocations(
+  command: string,
+  cwd: string,
+  baseEnv = process.env
+): GithubInvocation[] {
+  const invocations = shellInvocations(command)
+  const result: GithubInvocation[] = []
+  for (const invocation of invocations) {
+    const env = { ...baseEnv, ...Object.fromEntries(invocation.env) }
+    const target = shellInvocation(invocation, { cwd, env })
+    if (target) result.push(target)
+  }
+  if (result.length && invocations.some((invocation) => invocation.args[0] === "cd"))
+    throw new Error(
+      "Use the tool working directory or git -C for identity-checked commands; a preceding cd cannot be verified safely."
+    )
+  for (const invocation of result) assertLiteralIdentityEnvironment(invocation)
+  if (result.filter((invocation) => invocation.kind === "commit").length > 1)
+    throw new Error(
+      "Run each commit in a separate tool call so its signing identity can be verified exactly."
+    )
+  return result
+}
+
+const receipts = new Map<string, { at: number; receipt: SigningReceipt }>()
+
+export interface ReceiptInput {
+  session_id?: string
+  tool_use_id?: string
+  cwd?: string
+  tool_input?: { command?: string }
+}
+
+function receiptKey(input: ReceiptInput): string {
+  return JSON.stringify([input.session_id, input.tool_use_id, input.cwd, input.tool_input?.command])
+}
+
+export function rememberSigningReceipt(input: ReceiptInput, receipt: SigningReceipt): void {
+  if (!input.tool_use_id || !input.session_id) return
+  receipts.set(receiptKey(input), { at: Date.now(), receipt })
+  if (receipts.size > 256) receipts.delete(receipts.keys().next().value!)
+}
+
+export function takeSigningReceipt(input: ReceiptInput): SigningReceipt | undefined {
+  const key = receiptKey(input)
+  const saved = receipts.get(key)
+  receipts.delete(key)
+  return saved && Date.now() - saved.at < 30 * 60_000 ? saved.receipt : undefined
+}
+
+type ResponseValue = JsonLike | undefined
+
+function structuredCommitSha(response: Exclude<ResponseValue, undefined>): string | undefined {
+  if (!response || typeof response !== "object" || Array.isArray(response)) return undefined
+  return typeof response.sha === "string" && /^[a-f0-9]{40,64}$/.test(response.sha)
+    ? response.sha
+    : undefined
+}
+
+export function createdCommitSha(response: ResponseValue): string | undefined {
+  if (response && typeof response === "object") {
+    const structured = structuredCommitSha(response)
+    if (structured) return structured
+    for (const value of Object.values(response)) {
+      const sha = createdCommitSha(value)
+      if (sha) return sha
+    }
+    return undefined
+  }
+  const output = typeof response === "string" ? response : ""
+  const normalized = output.replaceAll("\\n", "\n").replaceAll('\\"', '"')
+  return (
+    normalized.match(/^\[[^\]\n]*\s([a-f0-9]{7,64})\]\s/m)?.[1] ??
+    normalized.match(/"sha"\s*:\s*"([a-f0-9]{40,64})"/)?.[1]
+  )
+}
+
+export function identityRecovery(error: Error): string {
+  return `${error.message}\nRun swiz gh --identity to inspect the selected account; run swiz gh --check-signing for a longer signing check. Keep the intended Git email and use swiz gh for account-scoped GitHub commands. Do not disable signing or switch the global account to bypass this check.`
+}
+
+export function identityHookSignal(signal?: AbortSignal): AbortSignal {
+  return AbortSignal.any([AbortSignal.timeout(3_500), ...(signal ? [signal] : [])])
+}
+
+export function commitDidNotComplete(response: ResponseValue): boolean {
+  if (typeof response === "string")
+    return /\bnothing to commit\b|\bno changes added\b|\bexit code [1-9]\d*\b/i.test(response)
+  if (!response || typeof response !== "object" || Array.isArray(response)) return false
+  const code = response.exit_code ?? response.exitCode ?? response.code
+  if (typeof code === "number") return code !== 0
+  return Object.values(response).some(
+    (value) => typeof value === "string" && commitDidNotComplete(value)
+  )
+}
+
+export function identityHookTargets(input: ReceiptInput): GithubInvocation[] {
+  return githubInvocations(input.tool_input?.command ?? "", input.cwd ?? process.cwd())
+}

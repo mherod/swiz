@@ -1,6 +1,7 @@
 import { stderrLog } from "../debug.ts"
 import { acquireGhSlot } from "../gh-rate-limit.ts"
 import { git } from "../git-helpers.ts"
+import { githubEnvironment } from "../github-identity.ts"
 import { getEffectiveSwizSettings, readProjectSettings, readSwizSettings } from "../settings.ts"
 import type { Command } from "../types.ts"
 import { buildConcurrentWaitGuidance } from "../utils/concurrent-work-guidance.ts"
@@ -114,7 +115,12 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 async function runGhJson(args: string[], cwd: string): Promise<unknown | null> {
   try {
     await acquireGhSlot()
-    const proc = Bun.spawn(["gh", ...args], { cwd, stdout: "pipe", stderr: "pipe" })
+    const proc = Bun.spawn(["gh", ...args], {
+      cwd,
+      env: await githubEnvironment(args, cwd),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
     const [stdout] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
@@ -209,6 +215,7 @@ async function readCiRun(runId: number, cwd: string): Promise<GhRunViewResult | 
 async function streamCiRun(runId: number, cwd: string, timeoutMs: number): Promise<number> {
   const proc = Bun.spawn(["gh", "run", "watch", String(runId), "--exit-status"], {
     cwd,
+    env: await githubEnvironment(["run", "watch", String(runId), "--exit-status"], cwd),
     stdout: "inherit",
     stderr: "inherit",
   })

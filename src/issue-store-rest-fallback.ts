@@ -4,6 +4,7 @@ import {
   observeGhApiIncludeOutput,
   parseGhApiIncludeOutput,
 } from "./gh-rate-limit.ts"
+import { githubEnvironment, githubIdentityCacheKey } from "./github-identity.ts"
 import type { IssueStore, MutationPayload } from "./issue-store.ts"
 
 // ─── GraphQL rate-limit classifier ─────────────────────────────────────────
@@ -524,6 +525,7 @@ export async function fetchViaRest(
   }
   const proc = Bun.spawn(["gh", ...args], {
     cwd,
+    env: await githubEnvironment(args, cwd, process.env, signal),
     stdout: "pipe",
     stderr: "pipe",
     signal,
@@ -622,7 +624,7 @@ async function resolveRestContext(
   }
 
   const { getRepoSlug } = await import("./git-helpers.ts")
-  const repo = (await getRepoSlug(cwd)) ?? "unknown"
+  const repo = `${(await getRepoSlug(cwd)) ?? "unknown"}\x00${await githubIdentityCacheKey(args, cwd)}`
 
   const { getIssueStore } = await import("./issue-store.ts")
   const s = store ?? getIssueStore()
@@ -770,6 +772,7 @@ async function executeMutationCommand(
   if (signal?.aborted) return false
   const proc = Bun.spawn(["gh", "api", "--include", ...args], {
     cwd,
+    env: await githubEnvironment(["api", ...args], cwd, process.env, signal),
     stdout: "pipe",
     stderr: "pipe",
     ...(stdin && { stdin }),

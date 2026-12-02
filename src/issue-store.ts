@@ -16,6 +16,7 @@ import { dirname, join } from "node:path"
 
 import { debugLog } from "./debug.ts"
 import { acquireGhSlot, observeGhApiIncludeOutput } from "./gh-rate-limit.ts"
+import { githubEnvironment } from "./github-identity.ts"
 import { getHomeDirWithFallback } from "./home.ts"
 import {
   type DashboardStoreList,
@@ -1601,6 +1602,7 @@ async function spawnGhJsonProcess(
   const effectiveArgs = buildEffectiveGhArgs(args)
   const proc = Bun.spawn(["gh", ...effectiveArgs], {
     cwd,
+    env: await githubEnvironment(effectiveArgs, cwd, process.env, signal),
     stdout: "pipe",
     stderr: "pipe",
     signal,

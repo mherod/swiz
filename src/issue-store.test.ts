@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite"
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test"
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test"
 import { mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { githubIdentities } from "./github-identity.ts"
 import {
   DaemonBackedIssueStore,
   DEFAULT_TTL_MS,
@@ -39,7 +40,17 @@ async function lockBunSpawn(): Promise<() => void> {
     release = resolve
   })
   await previous
-  return release
+  const identity = spyOn(githubIdentities, "resolve").mockResolvedValue({
+    host: "github.com",
+    login: "fixture",
+    email: "fixture@example.test",
+    environment: (base = {}) => base,
+    api: async <T>() => [] as T,
+  })
+  return () => {
+    identity.mockRestore()
+    release()
+  }
 }
 
 function createMockSpawnResult(stdout = "", stderr = "", exitCode = 0) {
@@ -1441,7 +1452,11 @@ describe("tryRestFallback ETag / 304 Caching", () => {
       // We should have cached it in our store now
       const { getRepoSlug } = await import("./git-helpers.ts")
       const repo = (await getRepoSlug("/tmp")) ?? "unknown"
-      const cached = store.getHttpCache(repo, "repos/{owner}/{repo}/issues?state=open&per_page=100")
+      const identityKey = JSON.stringify(["github.com", "fixture", "fixture@example.test"])
+      const cached = store.getHttpCache(
+        `${repo}\0${identityKey}`,
+        "repos/{owner}/{repo}/issues?state=open&per_page=100"
+      )
       expect(cached).not.toBeNull()
       expect(cached!.etag).toBe('"etag-12345"')
 

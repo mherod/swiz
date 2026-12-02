@@ -11,6 +11,7 @@ import { resolveSpawnCwd } from "./cwd.ts"
 import { currentEnv } from "./gh-rate-limit"
 import { acquireGhSlot, observeGhApiIncludeOutput } from "./gh-rate-limit.ts"
 import { type GitRunOptions, getGitClient } from "./git/client.ts"
+import { githubEnvironment, githubIdentityCacheKey } from "./github-identity.ts"
 import { getHomeDirOrNull } from "./home.ts"
 import { swizGhCacheDir } from "./temp-paths.ts"
 
@@ -231,7 +232,7 @@ export async function gh(args: string[], cwd: string): Promise<string> {
       cwd: effectiveCwd,
       stdout: "pipe",
       stderr: "pipe",
-      env: currentEnv(),
+      env: await githubEnvironment(effectiveArgs, effectiveCwd, currentEnv()),
     })
     let killed = false
     const killTimer = setTimeout(() => {
@@ -287,8 +288,11 @@ function ensureGhFallbackCacheDir(): void {
   }
 }
 
-function ghFallbackCachePath(args: string[], cwd: string): string {
-  const key = Bun.hash(`${cwd}\x00${args.join("\x00")}`).toString(16)
+async function ghFallbackCachePath(args: string[], cwd: string): Promise<string> {
+  const identity = await githubIdentityCacheKey(args, cwd)
+  const key = Bun.hash(
+    `${getCanonicalPathHash(cwd)}\x00${identity}\x00${args.join("\x00")}`
+  ).toString(16)
   return join(swizGhCacheDir(), `${key}.json`)
 }
 
@@ -298,7 +302,9 @@ async function readGhFallbackCache<T>(
   includeStale = false
 ): Promise<{ value: T; stale: boolean } | null> {
   try {
-    const parsed = (await Bun.file(ghFallbackCachePath(args, cwd)).json()) as GhFallbackCacheEntry
+    const parsed = (await Bun.file(
+      await ghFallbackCachePath(args, cwd)
+    ).json()) as GhFallbackCacheEntry
     if (typeof parsed !== "object" || parsed === null) return null
     const expiresAt = Number((parsed as { expiresAt?: unknown }).expiresAt)
     if (!Number.isFinite(expiresAt)) return null
@@ -322,7 +328,7 @@ async function writeGhFallbackCache(
       expiresAt: Date.now() + Math.max(0, ttlMs),
       value,
     }
-    await Bun.write(ghFallbackCachePath(args, cwd), JSON.stringify(payload))
+    await Bun.write(await ghFallbackCachePath(args, cwd), JSON.stringify(payload))
   } catch {
     // Best-effort file cache.
   }
@@ -350,6 +356,9 @@ function shouldBypassDaemon(): boolean {
   const mockedGhBinary = ghPath.startsWith(tmpdir()) || ghPath.includes("swiz-test")
   return (
     process.env.SWIZ_NO_DAEMON === "1" ||
+    ["GIT_COMMITTER_EMAIL", "GIT_CONFIG_COUNT", "GH_HOST", "GH_REPO"].some(
+      (name) => process.env[name] !== undefined
+    ) ||
     process.env.BUN_TEST === "1" ||
     process.env.GH_MOCK_ISSUES !== undefined ||
     process.env.GH_MOCK_PRS !== undefined ||
@@ -479,7 +488,12 @@ export async function detectForkTopology(cwd: string): Promise<ForkTopology | nu
     await acquireGhSlot()
     const proc = spawnOriginal(
       ["gh", "api", "--include", `repos/${originSlug}`, "--jq", "{fork,parent:.parent.full_name}"],
-      { cwd, stdout: "pipe", stderr: "pipe", env: currentEnv() }
+      {
+        cwd,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: await githubEnvironment(["api", `repos/${originSlug}`], cwd, currentEnv()),
+      }
     )
     const [output] = await Promise.all([
       new Response(proc.stdout).text(),

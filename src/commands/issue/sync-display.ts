@@ -1,4 +1,5 @@
 import { getRepoSlug } from "../../git-helpers.ts"
+import { githubIdentities } from "../../github-identity.ts"
 import { getIssueStore } from "../../issue-store.ts"
 import { syncUpstreamState, type UpstreamSyncResult } from "../../issue-store-sync.ts"
 import { assertSyncAccepted, ensureFreshData } from "./operations.ts"
@@ -196,16 +197,9 @@ export async function handleSync(args: string[]): Promise<void> {
 }
 
 async function resolveCurrentUser(): Promise<string> {
-  const proc = Bun.spawn(["gh", "api", "user", "-q", ".login"], {
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const login = (await new Response(proc.stdout).text()).trim()
-  await proc.exited
-  if (proc.exitCode !== 0 || !login) {
-    throw new Error("Failed to resolve current GitHub user via `gh api user`")
-  }
-  return login
+  return (
+    await githubIdentities.resolve([], { cwd: process.cwd(), signal: AbortSignal.timeout(4_000) })
+  ).login
 }
 
 export async function handleList(args: string[]): Promise<void> {

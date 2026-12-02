@@ -1,5 +1,6 @@
 import { resolveSpawnCwd } from "./cwd.ts"
 import { debugLog } from "./debug.ts"
+import { githubEnvironment } from "./github-identity.ts"
 import type { IssueStore, MutationPayload, PendingMutation } from "./issue-store.ts"
 import { isGraphQLRateLimited, tryMutationRestFallback } from "./issue-store-rest-fallback.ts"
 import type { RepositoryCapability } from "./repository-capability.ts"
@@ -268,6 +269,7 @@ async function runGhCommand(
 
   const proc = Bun.spawn(args, {
     cwd,
+    env: await githubEnvironment(args.slice(1), cwd, process.env, signal),
     stdout: "pipe",
     stderr: "pipe",
     signal,

@@ -6,6 +6,7 @@
  */
 
 import { acquireGhSlot, observeGhApiIncludeOutput } from "./gh-rate-limit.ts"
+import { githubEnvironment } from "./github-identity.ts"
 import { fetchIssueDiscussion } from "./issue-discussion-fetch.ts"
 import type {
   GitHubBranchProtectionRecord,
@@ -40,7 +41,8 @@ const CLOSED_LIST_FETCH_LIMIT = "30"
 export class GhCliGitHubClient implements GitHubClient {
   constructor(
     private readonly restStats?: RestFallbackStats,
-    private readonly signal?: AbortSignal
+    private readonly signal?: AbortSignal,
+    private readonly cwd = process.cwd()
   ) {}
 
   /**
@@ -178,7 +180,13 @@ export class GhCliGitHubClient implements GitHubClient {
         "--include",
         `repos/{owner}/{repo}/branches/${encodeURIComponent(branch)}/protection`,
       ],
-      { cwd, stdout: "pipe", stderr: "pipe", signal: this.signal }
+      {
+        cwd,
+        env: await githubEnvironment(["api"], cwd, process.env, this.signal),
+        stdout: "pipe",
+        stderr: "pipe",
+        signal: this.signal,
+      }
     )
     const [stdout, stderr] = await Promise.all([
       new Response(proc.stdout).text(),
@@ -220,7 +228,8 @@ export class GhCliGitHubClient implements GitHubClient {
     await acquireGhSlot()
     if (this.signal?.aborted) return null
     const proc = Bun.spawn(["gh", "api", "--include", `repos/${repo}/issues/events?per_page=100`], {
-      cwd: process.cwd(),
+      cwd: this.cwd,
+      env: await githubEnvironment(["api"], this.cwd, process.env, this.signal),
       stdout: "pipe",
       stderr: "pipe",
       signal: this.signal,

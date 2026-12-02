@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import {
   acquireGhSlot,
   getGhRateLimitStats,
@@ -6,6 +6,7 @@ import {
   parseGhApiIncludeOutput,
   resetGhRateLimitStateForTests,
 } from "./gh-rate-limit.ts"
+import { githubIdentities } from "./github-identity.ts"
 
 function includeResponse(headers: Record<string, string>, body = '{"ok":true}'): string {
   const headerLines = Object.entries(headers).map(([name, value]) => `${name}: ${value}`)
@@ -14,14 +15,24 @@ function includeResponse(headers: Record<string, string>, body = '{"ok":true}'):
 
 describe("gh-rate-limit", () => {
   let restoreSpawn = (): void => {}
+  let restoreIdentity = (): void => {}
 
   afterEach(() => {
     restoreSpawn()
+    restoreIdentity()
   })
 
   beforeEach(() => {
     resetGhRateLimitStateForTests()
     restoreSpawn = () => {}
+    const identity = spyOn(githubIdentities, "resolve").mockResolvedValue({
+      host: "github.com",
+      login: "fixture",
+      email: "fixture@example.test",
+      environment: (base = {}) => base,
+      api: async <T>() => [] as T,
+    })
+    restoreIdentity = () => identity.mockRestore()
   })
 
   function createMockSpawn(
@@ -150,5 +161,21 @@ describe("gh-rate-limit", () => {
     await acquireGhSlot()
     await acquireGhSlot()
     expect(calls).toBe(1)
+  })
+
+  test("identity probes consume slots without recursive bootstrap and fail promptly when throttled", async () => {
+    let spawned = false
+    restoreSpawn = createMockSpawn("", "", 0, () => {
+      spawned = true
+    })
+    await acquireGhSlot({ identityProbe: true })
+    expect(spawned).toBe(false)
+    expect((await getGhRateLimitStats()).remaining).toBe(4999)
+    observeGhApiIncludeOutput(includeResponse({ "Retry-After": "60" }))
+    await expect(acquireGhSlot({ identityProbe: true })).rejects.toThrow("rate limited")
+    await expect(
+      acquireGhSlot({ identityProbe: true, signal: AbortSignal.abort() })
+    ).rejects.toThrow()
+    expect(spawned).toBe(false)
   })
 })

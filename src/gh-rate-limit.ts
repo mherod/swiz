@@ -7,6 +7,8 @@
  * per-token budget data before falling back.
  */
 
+import { githubEnvironment } from "./github-identity.ts"
+
 const DEFAULT_LIMIT = 5000
 const DEFAULT_RESET_WINDOW_MS = 60 * 60 * 1000
 const GH_RATE_LIMIT_ENDPOINT = "rate_limit"
@@ -105,7 +107,7 @@ async function bootstrapBudget(): Promise<void> {
       {
         stdout: "pipe",
         stderr: "pipe",
-        env: currentEnv(),
+        env: await githubEnvironment(["api", GH_RATE_LIMIT_ENDPOINT], process.cwd(), currentEnv()),
       }
     )
     const [stdout] = await Promise.all([
@@ -215,7 +217,13 @@ function consumeBudgetSlot(): void {
  * asked us to respect `Retry-After`. Otherwise it consumes one in-memory slot
  * and lets GitHub remain the final authority for the request.
  */
-export async function acquireGhSlot(): Promise<void> {
+export async function acquireGhSlot(
+  options: { identityProbe?: boolean; signal?: AbortSignal } = {}
+): Promise<void> {
+  if (options.identityProbe) {
+    acquireIdentityProbeSlot(options.signal)
+    return
+  }
   await ensureBudget()
 
   const now = Date.now()
@@ -230,6 +238,18 @@ export async function acquireGhSlot(): Promise<void> {
     await ensureBudget()
   }
 
+  consumeBudgetSlot()
+}
+
+/** Identity discovery cannot bootstrap through itself or wait beyond a hook's deadline. */
+function acquireIdentityProbeSlot(signal?: AbortSignal): void {
+  signal?.throwIfAborted()
+  const now = Date.now()
+  if (!budget || budget.resetAt <= now) setFallbackBudget(now)
+  if (retryAfterUntil > now || (budget && budget.remaining <= 0))
+    throw new Error(
+      "GitHub identity verification is rate limited; retry after the account budget resets."
+    )
   consumeBudgetSlot()
 }
 

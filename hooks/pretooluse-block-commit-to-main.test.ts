@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test"
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { githubIdentityShellFixture } from "../src/utils/github-auth-fixture.ts"
 import { createTestRepo } from "../src/utils/test-utils.ts"
 
 // Use the currently running Bun binary rather than resolving via PATH, which
@@ -17,6 +18,7 @@ async function createFakeGhBin(currentUser: string): Promise<string> {
   await writeFile(
     ghPath,
     `#!/bin/sh
+${githubIdentityShellFixture(currentUser)}
 if [ "$1" = "api" ] && echo " $* " | grep -q ' user '; then
   echo "${currentUser}"
   exit 0

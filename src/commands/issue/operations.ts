@@ -1,6 +1,7 @@
 import { debugLog } from "../../debug.ts"
 import { acquireGhSlot, observeGhApiIncludeOutput } from "../../gh-rate-limit.ts"
 import { getRepoSlug, issueState } from "../../git-helpers.ts"
+import { githubEnvironment } from "../../github-identity.ts"
 import { getIssueStore, isGraphQLRateLimited } from "../../issue-store.ts"
 import { syncUpstreamState, type UpstreamSyncResult } from "../../issue-store-sync.ts"
 
@@ -21,7 +22,12 @@ export interface IssueOperationDependencies {
 }
 
 async function runGhCommand(args: string[], cwd: string): Promise<GhCommandResult> {
-  const proc = Bun.spawn(["gh", ...args], { cwd, stdout: "pipe", stderr: "pipe" })
+  const proc = Bun.spawn(["gh", ...args], {
+    cwd,
+    env: await githubEnvironment(args, cwd),
+    stdout: "pipe",
+    stderr: "pipe",
+  })
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),

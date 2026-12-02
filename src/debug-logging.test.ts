@@ -90,6 +90,8 @@ const STDOUT_ALLOWLIST = new Set([
   // check runner extraction — still user-facing CLI output for swiz doctor
   "src/commands/doctor/check-runner.ts",
   "src/commands/help.ts",
+  // gh — prints verified account/signature JSON for the repository-scoped CLI wrapper
+  "src/commands/gh.ts",
   "src/commands/hooks.ts",
   // idea — generates and prints creative issue proposal from Gemini
   "src/commands/idea.ts",

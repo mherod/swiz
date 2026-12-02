@@ -16,6 +16,7 @@ import posttooluseDependencySetup from "../hooks/posttooluse-dependency-setup.ts
 import posttooluseFileTruncationGuard from "../hooks/posttooluse-file-truncation-guard.ts"
 import posttoolusGitContext from "../hooks/posttooluse-git-context.ts"
 import posttooluseGitTaskAutocomplete from "../hooks/posttooluse-git-task-autocomplete.ts"
+import posttooluseGithubIdentity from "../hooks/posttooluse-github-identity.ts"
 import posttooluseJbcontextReindex from "../hooks/posttooluse-jbcontext-reindex.ts"
 import posttooluseJsonValidation from "../hooks/posttooluse-json-validation.ts"
 import posttooluseLastCommitAge from "../hooks/posttooluse-last-commit-age.ts"
@@ -74,6 +75,7 @@ import pretooluseDirtyWorktreeGate from "../hooks/pretooluse-dirty-worktree-gate
 import pretoolusEslintConfigStrength from "../hooks/pretooluse-eslint-config-strength.ts"
 import pretooluseGitIndexLock from "../hooks/pretooluse-git-index-lock.ts"
 import pretooluseGitFlowIntegrationBaseGate from "../hooks/pretooluse-gitflow-integration-base-gate.ts"
+import pretooluseGithubIdentity from "../hooks/pretooluse-github-identity.ts"
 import pretooluseGuardianAwareness from "../hooks/pretooluse-guardian-awareness.ts"
 import pretooluseInfractionEscalation from "../hooks/pretooluse-infraction-escalation.ts"
 import pretooluseInlineScriptWriteGate from "../hooks/pretooluse-inline-script-write-gate.ts"
@@ -410,6 +412,7 @@ export const bundledHookManifest: HookGroup[] = [
       { hook: pretooluseNoMergeConflictComments },
       { hook: pretooluseNoCp },
       { hook: pretooluseGitIndexLock },
+      { hook: pretooluseGithubIdentity },
       { hook: pretooluseGitFlowIntegrationBaseGate },
       { hook: pretooluseNoNpm },
       { hook: pretooluseInstallRegistry },
@@ -534,6 +537,7 @@ export const bundledHookManifest: HookGroup[] = [
       { hook: posttoolusePostPushCooldown },
       { hook: posttoolusVerifyPush },
       { hook: posttooluseCommitAuthorVerification },
+      { hook: posttooluseGithubIdentity },
       { hook: posttooluseStateTransition },
       { hook: posttoolusUpstreamSyncOnPush },
       { hook: posttoolusePushAutosteerIssue },

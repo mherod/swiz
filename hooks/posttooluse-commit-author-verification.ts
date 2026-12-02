@@ -8,7 +8,12 @@
  * so the commit is amended before push.
  */
 
-import { checkHeadCommitIdentity } from "../src/git-identity.ts"
+import { checkCreatedCommitIdentity, checkHeadCommitIdentity } from "../src/git-identity.ts"
+import {
+  createdCommitSha,
+  githubInvocations,
+  identityHookSignal,
+} from "../src/github-hook-identity.ts"
 import { runSwizHookAsMain, type SwizHook, type SwizHookOutput } from "../src/SwizHook.ts"
 import {
   hookOutputSchema,
@@ -63,6 +68,27 @@ function buildBlock(problems: string[]): SwizHookOutput {
   })
 }
 
+async function verifyCreatedCommit(
+  command: string,
+  cwd: string,
+  sha: string
+): Promise<SwizHookOutput | null> {
+  try {
+    const invocation = githubInvocations(command, cwd).find((item) => item.kind === "commit")
+    if (!invocation) return null
+    const result = await checkCreatedCommitIdentity(
+      { ...invocation.options, signal: identityHookSignal() },
+      sha,
+      invocation.preserveAuthor
+    )
+    return result.ok ? {} : buildBlock(result.problems)
+  } catch (error) {
+    return buildBlock([
+      error instanceof Error ? error.message : "Created commit identity could not be verified",
+    ])
+  }
+}
+
 export async function evaluatePosttooluseCommitAuthorVerification(
   input: unknown
 ): Promise<SwizHookOutput> {
@@ -72,6 +98,15 @@ export async function evaluatePosttooluseCommitAuthorVerification(
   if (commandFailed(parsed.data as PostToolHookInput)) return {}
 
   const cwd = parsed.data.cwd ?? process.cwd()
+  const sha = createdCommitSha((parsed.data as PostToolHookInput).tool_response)
+  if (sha) {
+    const created = await verifyCreatedCommit(
+      getCommitCommand(parsed.data as PostToolHookInput)!,
+      cwd,
+      sha
+    )
+    if (created) return created
+  }
   const result = await checkHeadCommitIdentity(cwd, parsed.data)
   if (!result.isGitRepo || result.ok) return {}
   return buildBlock(result.problems)

@@ -122,11 +122,11 @@ describe("dispatch routing validation", () => {
 describe("mutation replay wiring", () => {
   const SRC = join(import.meta.dirname ?? ".", "..")
 
-  it("cli.ts skips eager replay for dispatch commands", async () => {
+  it("cli.ts skips eager replay for dispatch and account-scoped gh commands", async () => {
     const src = await Bun.file(join(SRC, "src", "cli.ts")).text()
     expect(src).toContain("tryReplayPendingMutations")
     expect(src).toMatch(
-      /if\s*\(resolved\.name\s*!==\s*["']dispatch["']\)\s*\{\s*await\s+tryReplayPendingMutations\(/
+      /if\s*\(resolved\.name\s*!==\s*["']dispatch["']\s*&&\s*resolved\.name\s*!==\s*["']gh["']\)\s*\{\s*await\s+tryReplayPendingMutations\(/
     )
   })
 

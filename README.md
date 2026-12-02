@@ -6,7 +6,7 @@ One manifest of TypeScript hook scripts gets installed across Claude Code, Curso
 
 When `swiz idea` and `swiz continue` are used together, the system can enter a **self-directed loop** — a closed-loop state where the agent's own outputs become the next inputs, expanding the project without external prompts. See [docs/ai-providers.md](docs/ai-providers.md#self-directed-loop) for the canonical terminology.
 
-**175 hooks. 17 event types. Every agent. Zero compromises.**
+**177 hooks. 17 event types. Every agent. Zero compromises.**
 
 ## Install
 
@@ -100,7 +100,7 @@ The JSON must name a supported agent and contain only valid tool-name strings. M
 
 ## Bundled Hooks
 
-164 hook scripts across 17 event types. All TypeScript.
+Hook scripts span 17 event types. All TypeScript.
 
 `pretooluse-banned-commands.ts` also blocks Chrome DevTools, Playwright, and Puppeteer MCP tool families, directly and through literal Codex `exec` tool calls. Direct browser calls remain checked when MCP skipping or subagent relaxation is enabled. It directs browser automation to `cua_repl`; unrelated tools, textual mentions, and ordinary Playwright test commands remain allowed.
 
@@ -142,7 +142,7 @@ Stop hooks run before the agent is allowed to end a session. They're the last li
 | `stop-git-status.ts` | Modular git workflow validation — detects uncommitted changes, unpushed commits, branch divergence. Blocks stop until git state is clean. Separated into independent validators (context, uncommitted-changes, remote-state, push-cooldown, background-push-detector, action-plan, evaluate) for testability and reusability. See [hook-extraction-pattern.md](docs/hook-extraction-pattern.md) for modular architecture details. |
 | `stop-personal-repo-issues.ts` | Blocks stop if there are unassigned issues on a personal repository. |
 
-### PreToolUse (89)
+### PreToolUse (90)
 
 PreToolUse hooks intercept tool calls *before* they execute. A blocking hook here prevents the action entirely — the agent has to find another way.
 
@@ -237,9 +237,10 @@ PreToolUse hooks intercept tool calls *before* they execute. A blocking hook her
 
 | `pretooluse-session-edits.ts` | Captures file fingerprints before edit, shell and Codex code-mode calls; correlates observations by session and tool call. |
 | `pretooluse-install-registry.ts` | Blocks npm, yarn, pnpm, and bun dependency installs unless each invocation specifies a registry or explicitly runs offline. Accepts registry flags and command-scoped registry environment variables, rejects cache preferences as an offline guarantee, and suggests `ditto` from a compatible worktree checkout. |
+| `pretooluse-github-identity.ts` | Selects a verified GitHub account from the effective Git committer email and configures a repository-scoped HTTPS credential helper. Before commits, enables OpenPGP signing, chooses an existing key only when unambiguous, and proves signing against that account's uploaded public keys. Authentication/key failures block with recovery guidance inside the existing five-second hook budget. |
 | `pretooluse-dependency-setup.ts` | Checks literal `ditto` dependency-directory copies for readable lockfile and dependency-manifest mismatches before they overwrite a checkout; guides compatible copies through link checks and normal offline setup. Advises LFS-tracked pushes and direct LFS writes about shared Git-directory permissions. |
 
-### PostToolUse (38)
+### PostToolUse (39)
 
 PostToolUse hooks run after a tool completes. They can feed error context back to the agent or inject advisory information.
 
@@ -254,7 +255,8 @@ Git LFS diagnostics distinguish shared-cache filesystem denials, missing executa
 | `posttooluse-process-memory.ts` | Reports the same excess-RAM context after tools complete, with an independent one-minute cooldown per session and project. Process-inspection failures remain silent. |
 | `posttooluse-git-context.ts` | Injects current git status context after every tool use (branch, upstream, uncommitted count, ahead/behind). After git Bash commands, also injects active swiz settings (trunk mode, push gate, collab mode) and synced branch protection rules. Keeps the agent informed of repo state and policy without repeated status/settings queries. |
 | `posttooluse-last-commit-age.ts` | Injects how long ago the current HEAD commit was made after tool use, refreshing at most once per minute so prolonged periods without committed progress stay visible. |
-| `posttooluse-commit-author-verification.ts` | After `git commit`, verifies the landed HEAD author and committer match git config and are not placeholder identities. Blocks immediately so incorrect author metadata is amended before push. |
+| `posttooluse-commit-author-verification.ts` | After `git commit`, verifies the exact created SHA against the command's effective author and committer identity, including Git directory/config and environment overrides. Preserves explicitly reused authors and rejects placeholder identities. |
+| `posttooluse-github-identity.ts` | Rebinds repository credentials after Git identity changes and verifies the exact created commit's OpenPGP signature against the selected account's uploaded keys. Remains active during skills; reports failures and unverified output directly to the agent. |
 | `posttooluse-unanswered-peer-message.ts` | Reminds the session when a peer agent's message has gone unanswered for three or more tool calls, naming the peer and the address to reply to. Scans the transcript for delivered `from-name` peer messages and later `SendMessage` calls addressed to that name, socket, or `[ref]` form. Context only; non-blocking, two-minute cooldown. |
 | `posttooluse-mcp-channel-trace.ts` | Injects a compact auto-steer transport trace after every tool use: terminal transport, MCP channel availability, heartbeat/status age, watcher state, and delivery count. Debug context only; non-blocking. |
 | `posttooluse-git-task-autocomplete.ts` | After a successful `git commit` or `git push`, automatically marks any matching "Commit" or "Push" tasks as completed. After a push, reminds the agent to create a CI-wait task. |
@@ -391,7 +393,7 @@ development, host limitations, migration, verification, and removal.
 
 ### `swiz install`
 
-Deploy all 158 hooks to agent settings from the canonical manifest. **Merge-based** — swiz hooks are added alongside your existing hooks, never replacing them.
+Deploy all bundled hooks to agent settings from the canonical manifest. **Merge-based** — swiz hooks are added alongside your existing hooks, never replacing them.
 
 ```bash
 swiz install              # all agents with configurable hooks
@@ -766,6 +768,23 @@ swiz doctor clean --project myrepo          # limit Claude cleanup to a specific
 | `--task-older-than <time>` | Also remove task files older than this time (days/hours), regardless of status. Disabled by default.                                               |
 | `--dry-run`                | Show what would be removed without deleting                                                                                                        |
 | `--project <name>`         | Limit Claude cleanup to a specific project directory name (skips Antigravity)                                                                      |
+
+### `swiz gh`
+
+Run GitHub CLI with the account verified for the checkout's effective Git committer email. Swiz's own GitHub subprocesses use the same resolver, including daemon issue synchronization and CI watching. Account selection respects Git config scopes and command-level committer overrides; it never changes `user.email` to fit an available account.
+
+```bash
+swiz gh --identity                 # host, login and effective committer email
+swiz gh pr list --state open       # ordinary gh arguments, scoped credentials
+swiz gh --check-signing            # configure/check an existing OpenPGP signing key
+swiz gh --verify-signature <SHA>    # verify an exact created commit
+```
+
+Saved accounts are matched by verified email, GitHub noreply identity, or verified uploaded-key email when the email endpoint is unavailable. Ambiguous or unverified identities fail closed. Tokens stay in child-process environments and memory; `gh auth switch` and global credential configuration are never changed. Use `swiz gh` for direct account-scoped commands. Plain `gh` is allowed only when its actual account matches; otherwise the hook directs the agent to retry with `swiz gh`, since a hook cannot change its parent shell's environment.
+
+The pretool hook installs a host-specific HTTPS Git credential helper that reselects the account on each invocation, including linked worktrees. Git config writes are backed up beside the owning config as `config.swiz-identity.bak` (or `config.worktree.swiz-identity.bak`). Managed Git hooks are preserved. Signing configuration uses worktree scope when already enabled, otherwise repository scope. An existing signing key is preserved; an unset key is configured only when exactly one current uploaded local signing key matches the email. No private key is generated or uploaded.
+
+Before committing, a local random signing probe is verified in an isolated keyring containing the selected account's uploaded public keys. Afterward, the exact SHA from the tool output is checked cryptographically with the landed committer email; when available, its fingerprint must match the preflight receipt. Missing SHA output remains explicitly unverified and requires `--verify-signature`. SSH/S/MIME formats are preserved and require their own verification workflow. Slow authentication or locked-key checks stop within the existing hook budget; the standalone checks allow more time for recovery.
 
 ### `swiz issue`
 

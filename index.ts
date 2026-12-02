@@ -203,11 +203,12 @@ async function loadAllCommands(): Promise<import("./src/types.ts").Command[]> {
 
 async function runGeneralCli(): Promise<void> {
   const cli = await import("./src/cli.ts")
-  const [commands, { complianceCommand }] = await Promise.all([
+  const [commands, { complianceCommand }, { ghCommand }] = await Promise.all([
     loadAllCommands(),
     import("./src/commands/compliance.ts"),
+    import("./src/commands/gh.ts"),
   ])
-  for (const command of [...commands, complianceCommand]) cli.registerCommand(command)
+  for (const command of [...commands, complianceCommand, ghCommand]) cli.registerCommand(command)
   await cli.run()
 }
 

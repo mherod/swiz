@@ -5,6 +5,7 @@ import {
   observeGhRateLimitHeaders,
   resetGhRateLimitStateForTests,
 } from "./gh-rate-limit.ts"
+import { githubIdentities } from "./github-identity.ts"
 import { fetchIssueDiscussion } from "./issue-discussion-fetch.ts"
 import { IssueStore } from "./issue-store.ts"
 import { useTempDir } from "./utils/test-utils.ts"
@@ -12,7 +13,17 @@ import { useTempDir } from "./utils/test-utils.ts"
 const temp = useTempDir("discussion-fetch-")
 const originalSpawn = Bun.spawn
 const stores: IssueStore[] = []
+let accountLogin = "fixture"
+let identity: ReturnType<typeof spyOn>
 beforeEach(() => {
+  accountLogin = "fixture"
+  identity = spyOn(githubIdentities, "resolve").mockImplementation(async () => ({
+    host: "github.com",
+    login: accountLogin,
+    email: `${accountLogin}@example.com`,
+    environment: () => ({}),
+    api: async <T>() => [] as T,
+  }))
   resetGhRateLimitStateForTests()
   observeGhRateLimitHeaders({
     "x-ratelimit-limit": "5000",
@@ -21,6 +32,7 @@ beforeEach(() => {
   })
 })
 afterEach(() => {
+  identity.mockRestore()
   Bun.spawn = originalSpawn
   resetGhRateLimitStateForTests()
   for (const store of stores.splice(0)) store.close()
@@ -120,4 +132,16 @@ test("cancelled reads never launch a request", async () => {
   const calls = transport([])
   expect(await fetchIssueDiscussion({ ...f, signal: AbortSignal.abort() })).toBeNull()
   expect(calls).toEqual([])
+})
+
+test("discussion ETags do not cross account boundaries", async () => {
+  const f = await fixture()
+  const calls = transport([
+    { status: 200, body: [{ id: 1 }], headers: { etag: '"personal"' } },
+    { status: 200, body: [{ id: 2 }] },
+  ])
+  await fetchIssueDiscussion(f)
+  accountLogin = "work"
+  expect(await fetchIssueDiscussion(f)).toEqual([{ id: 2 }])
+  expect(calls[1]?.some((arg) => arg.startsWith("If-None-Match:"))).toBe(false)
 })

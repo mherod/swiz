@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { githubIdentityCacheKey } from "./github-identity.ts"
 import type { GitHubCommentRecord, IssueStore } from "./issue-store.ts"
 import { fetchViaRest } from "./issue-store-rest-fallback.ts"
 
@@ -42,14 +43,15 @@ interface DiscussionOptions {
 async function fetchPage(options: DiscussionOptions, page: number) {
   const { cwd, issueNumber, repo, store, signal } = options
   const endpoint = `repos/${repo}/issues/${issueNumber}/comments?per_page=100&page=${page}`
-  const cached = store.getHttpCache(repo, endpoint)
+  const namespace = `${repo}\0${await githubIdentityCacheKey([], cwd)}`
+  const cached = store.getHttpCache(namespace, endpoint)
   const response = await fetchViaRest(endpoint, cwd, cached?.etag, signal)
   if (!response) return null
   if (response.status === 304) return parseComments(cached?.data ?? "")
   if (response.status !== 200) return null
   const batch = parseComments(response.body)
   if (batch && response.headers.etag) {
-    store.setHttpCache(repo, endpoint, response.headers.etag, response.body)
+    store.setHttpCache(namespace, endpoint, response.headers.etag, response.body)
   }
   return batch
 }

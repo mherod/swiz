@@ -45,7 +45,11 @@ const path = ${JSON.stringify(callsPath)}
 await Bun.write(path, await Bun.file(path).text() + JSON.stringify(args) + "\\n")
 const conclusion = ${JSON.stringify(conclusion)}
 if (args[0] === "api") {
-  console.log("{}")
+  const endpoint = args[3]
+  if (endpoint === "user") console.log(JSON.stringify({ login: "fixture", id: 1 }))
+  else if (endpoint?.startsWith("user/emails"))
+    console.log(JSON.stringify([[{ email: "fixture@example.test", verified: true }]]))
+  else console.log("{}")
 } else if (args[0] === "run" && args[1] === "list") {
   console.log(JSON.stringify([{ databaseId: 42, workflowName: "CI", event: "push",
     headSha: ${JSON.stringify(FIXTURE_SHA)}, status: "completed", conclusion,
@@ -75,6 +79,10 @@ if (args[0] === "api") {
       SWIZ_DIRECT: "1",
       SWIZ_TIMEOUT: "4",
       AI_TEST_NO_BACKEND: "1",
+      GIT_COMMITTER_NAME: "CI Fixture",
+      GIT_COMMITTER_EMAIL: "fixture@example.test",
+      GH_HOST: "github.com",
+      GH_TOKEN: ["fixture", "credential"].join("-"),
     },
   })
   const [stdout, stderr] = await Promise.all([
