@@ -140,6 +140,98 @@ describe("guardian review transcript detection", () => {
     expect(detectGuardianReviewRequest(lines, COMMAND)?.priorSandboxAttempt).toBe("failed")
   })
 
+  test.each([
+    { accessibilityTrusted: false, postEventAccess: false },
+    { accessibilityTrusted: false, postEventAccess: true },
+    { accessibilityTrusted: true, postEventAccess: false },
+  ])("recognizes structured execution-context permission evidence: %j", async (capabilities) => {
+    const command = "bun skills/slack-desktop/scripts/slack.mjs inspect --format=json"
+    const output = JSON.stringify(
+      {
+        operation: "permissions",
+        status: "permission-required",
+        permissionScope: "current-execution-context",
+        ...capabilities,
+        accessibilityProbe: { status: "not-checked", reason: "accessibility-trust-missing" },
+      },
+      null,
+      2
+    )
+    const payload = { tool_name: "Bash", tool_input: { command } }
+    const lines = [
+      wrapperCall("prior", command, false),
+      wrapperOutput("prior", JSON.stringify({ exit_code: 3, output })),
+      wrapperCall("current", command, true),
+    ]
+    expect(
+      enrichPayloadWithGuardianReview(payload, { sessionLines: lines })?.priorSandboxAttempt
+    ).toBe("permission-failed")
+    const specific = getHookSpecificOutput(await evaluateGuardianAwareness(payload))
+    expect(specific?.permissionDecision).toBe("allow")
+    expect(specific?.additionalContext).toContain("narrowly scoped")
+
+    lines[1] = wrapperResult("prior", { exit_code: 3, output: JSON.parse(output) })
+    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe(
+      "permission-failed"
+    )
+
+    lines[1] = wrapperResult("prior", { exit_code: 0, output })
+    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("succeeded")
+
+    lines[1] = wrapperOutput("prior", output)
+    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("unknown")
+
+    lines[0] = multiCommandWrapperCall("prior", [{ command }, { command: "unrelated" }])
+    lines[1] = wrapperResult("prior", { exit_code: 3, output })
+    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("unknown")
+  })
+
+  test.each([
+    { operation: "inspect" },
+    { status: "ready" },
+    { permissionScope: "other-context" },
+    { accessibilityTrusted: true, postEventAccess: true },
+    { accessibilityTrusted: "false" },
+    { postEventAccess: null },
+  ])("rejects incomplete or contradictory structured permission evidence: %j", (overrides) => {
+    const output = JSON.stringify({
+      operation: "permissions",
+      status: "permission-required",
+      permissionScope: "current-execution-context",
+      accessibilityTrusted: false,
+      postEventAccess: false,
+      ...overrides,
+    })
+    const lines = [
+      wrapperCall("prior", COMMAND, false),
+      wrapperResult("prior", { exit_code: 3, output }),
+      wrapperCall("current", COMMAND, true),
+    ]
+    expect(detectGuardianReviewRequest(lines, COMMAND)?.priorSandboxAttempt).toBe("failed")
+  })
+
+  test("does not mistake quoted permission examples for a capability probe", () => {
+    const example = {
+      operation: "permissions",
+      status: "permission-required",
+      permissionScope: "current-execution-context",
+      accessibilityTrusted: false,
+      postEventAccess: false,
+    }
+    for (const output of [
+      `Documentation: ${JSON.stringify(example)}`,
+      JSON.stringify({ example }),
+      JSON.stringify({ examples: [example] }),
+    ]) {
+      const lines = [
+        wrapperCall("prior", COMMAND, false),
+        wrapperResult("prior", { exit_code: 3, output }),
+        wrapperCall("current", COMMAND, true),
+      ]
+      expect(detectGuardianReviewRequest(lines, COMMAND)?.priorSandboxAttempt).toBe("failed")
+    }
+  })
+
   test.each(["don't", "don’t"])("recognizes macOS file permission wording: %s", (wording) => {
     const command =
       "plutil -remove WatchPaths /Users/example/Library/LaunchAgents/com.swiz.daemon.plist"

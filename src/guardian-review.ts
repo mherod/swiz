@@ -34,6 +34,7 @@ interface CodexToolCall {
 interface SandboxOutputEvidence {
   text: string
   exitCodes: number[]
+  executionContextPermissionFailure: boolean
 }
 
 const jsonLikeSchema: z.ZodType<JsonLike> = z.lazy(() =>
@@ -71,6 +72,16 @@ const execCommandInputSchema = z.looseObject({
   command: z.string().optional(),
   sandbox_permissions: z.string().optional(),
 })
+
+const executionContextPermissionFailureSchema = z
+  .object({
+    operation: z.literal("permissions"),
+    status: z.literal("permission-required"),
+    permissionScope: z.literal("current-execution-context"),
+    accessibilityTrusted: z.boolean(),
+    postEventAccess: z.boolean(),
+  })
+  .refine((value) => !value.accessibilityTrusted || !value.postEventAccess)
 
 const guardianReviewContextSchema = z.object({
   requested: z.literal(true),
@@ -344,7 +355,11 @@ function buildOutputEvidence(value: JsonLike): SandboxOutputEvidence {
   const textParts: string[] = []
   const exitCodes: number[] = []
   appendOutputEvidence(value, textParts, exitCodes)
-  return { text: textParts.join("\n"), exitCodes }
+  return {
+    text: textParts.join("\n"),
+    exitCodes,
+    executionContextPermissionFailure: hasStructuredExecutionContextPermissionFailure(value),
+  }
 }
 
 function extractOutputRecord(line: string): [string, SandboxOutputEvidence, number | null] | null {
@@ -364,7 +379,11 @@ function extractOutputRecord(line: string): [string, SandboxOutputEvidence, numb
   } catch {
     return [
       payload.call_id,
-      { text: String(payload.output ?? ""), exitCodes: [] },
+      {
+        text: String(payload.output ?? ""),
+        exitCodes: [],
+        executionContextPermissionFailure: false,
+      },
       parseTimestampMs(item.timestamp),
     ]
   }
@@ -500,13 +519,40 @@ function isFailedUserAgentBootstrap(command: string, output: SandboxOutputEviden
 }
 
 /** Capability probes can report context-specific access failures without an OS errno. */
-function hasExecutionContextPermissionFailure(output: string): boolean {
-  const text = Bun.stripANSI(output)
-  return (
-    /^[\t ]*[\w .-]+ permissions: required in this execution context\.[\t \r]*$/im.test(text) &&
-    /^[\t ]*(?:Accessibility|Keyboard input): unavailable here\.(?:[\t ]+(?:Accessibility|Keyboard input): unavailable here\.)*[\t \r]*$/im.test(
-      text
+function hasStructuredExecutionContextPermissionFailure(
+  value: JsonLike,
+  encodedDepth = 0
+): boolean {
+  if (typeof value === "string") {
+    if (encodedDepth >= MAX_ENCODED_OUTPUT_DEPTH) return false
+    const parsed = jsonLikeSchema.safeParse(tryParseJsonLine(value))
+    return (
+      parsed.success &&
+      parsed.data !== value &&
+      hasStructuredExecutionContextPermissionFailure(parsed.data, encodedDepth + 1)
     )
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasStructuredExecutionContextPermissionFailure(item, encodedDepth))
+  }
+  if (!value || typeof value !== "object") return false
+  if (executionContextPermissionFailureSchema.safeParse(value).success) return true
+  /** Follow tool-output envelopes, never arbitrary documentation or example fields. */
+  return [value.output, value.text].some(
+    (item) =>
+      item !== undefined && hasStructuredExecutionContextPermissionFailure(item, encodedDepth)
+  )
+}
+
+/** Text and structured probes require complete capability evidence. */
+function hasExecutionContextPermissionFailure(output: SandboxOutputEvidence): boolean {
+  const text = Bun.stripANSI(output.text)
+  return (
+    output.executionContextPermissionFailure ||
+    (/^[\t ]*[\w .-]+ permissions: required in this execution context\.[\t \r]*$/im.test(text) &&
+      /^[\t ]*(?:Accessibility|Keyboard input): unavailable here\.(?:[\t ]+(?:Accessibility|Keyboard input): unavailable here\.)*[\t \r]*$/im.test(
+        text
+      ))
   )
 }
 
@@ -517,7 +563,7 @@ function classifyOutputEvidence(output: SandboxOutputEvidence): SandboxAttemptEv
   const hasPermissionFailure =
     PERMISSION_FAILURE_RE.test(output.text) ||
     hasOsPermissionError ||
-    hasExecutionContextPermissionFailure(output.text)
+    hasExecutionContextPermissionFailure(output)
   const hasFailure = hasFailedExit || FAILURE_RE.test(output.text) || hasOsPermissionError
 
   if (hasSuccessfulExit || SUCCESS_RE.test(output.text)) return "succeeded"
