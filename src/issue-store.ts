@@ -542,7 +542,7 @@ export class IssueStore {
       "SELECT comment_id, issue_number FROM issue_comments WHERE repo = ?"
     )
     this._stmtRecordSessionEdit = this.db.prepare(
-      "INSERT INTO session_edits (project_key, session_id, file_path, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(project_key, session_id, file_path) DO UPDATE SET updated_at = excluded.updated_at"
+      "INSERT INTO session_edits (project_key, session_id, file_path, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(project_key, session_id, file_path) DO UPDATE SET updated_at = MAX(session_edits.updated_at, excluded.updated_at)"
     )
     this._stmtListSessionEdits = this.db.prepare(
       "SELECT file_path, updated_at FROM session_edits WHERE project_key = ? AND session_id = ? ORDER BY updated_at ASC"
@@ -1237,7 +1237,7 @@ export class IssueStore {
 
   // ─── Session edit tracking ─────────────────────────────────────────────
 
-  /** Record a file edit performed by a session. */
+  /** Record an edit without letting delayed persistence replace a newer observation. */
   recordSessionEdit(
     projectKey: string,
     sessionId: string,

@@ -1,6 +1,16 @@
-import type { Database } from "bun:sqlite"
+import { type Database, SQLiteError } from "bun:sqlite"
+import { setTimeout as delay } from "node:timers/promises"
 
 export type FileSnapshot = Record<string, string | null>
+
+export interface ObservationRetryOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+function isBusy(error: Error): boolean {
+  return error instanceof SQLiteError && (error.errno & 255) === 5
+}
 
 /**
  * An observation still unfinished after this long belongs to a tool call whose
@@ -44,6 +54,32 @@ export class SessionEditObservationStore {
     }).immediate()
   }
 
+  /** Retry complete synchronous operations without blocking the daemon on another writer. */
+  async retryBusy<T>(operation: () => T, options: ObservationRetryOptions = {}): Promise<T> {
+    const deadline = performance.now() + (options.timeoutMs ?? 1_000)
+    for (;;) {
+      options.signal?.throwIfAborted()
+      const previous = this.db.query<{ timeout: number }, []>("PRAGMA busy_timeout").get()!
+      try {
+        this.db.exec("PRAGMA busy_timeout = 0")
+        return operation()
+      } catch (error) {
+        if (!(error instanceof Error) || !isBusy(error)) throw error
+        if (performance.now() >= deadline) throw error
+      } finally {
+        // The connection is shared. Restore it before yielding to any other caller.
+        this.db.exec(`PRAGMA busy_timeout = ${previous.timeout}`)
+      }
+      await delay(Math.min(20, Math.max(0, deadline - performance.now())), undefined, {
+        signal: options.signal,
+      }).catch((error) => {
+        options.signal?.throwIfAborted()
+        throw error
+      })
+      if (performance.now() >= deadline) throw new Error("Edit observation database remained busy")
+    }
+  }
+
   begin(project: string, session: string, tool: string, now = Date.now()): boolean {
     return this.db
       .transaction(() => {
@@ -67,10 +103,25 @@ export class SessionEditObservationStore {
   }
 
   save(project: string, session: string, tool: string, snapshot: FileSnapshot): void {
+    this.saveSerialized(project, session, tool, JSON.stringify(snapshot))
+  }
+
+  async saveWithRetry(
+    project: string,
+    session: string,
+    tool: string,
+    snapshot: FileSnapshot,
+    options: ObservationRetryOptions = {}
+  ): Promise<void> {
+    const serialized = JSON.stringify(snapshot)
+    await this.retryBusy(() => this.saveSerialized(project, session, tool, serialized), options)
+  }
+
+  private saveSerialized(project: string, session: string, tool: string, snapshot: string): void {
     this.db
       .query(`UPDATE session_edit_observations SET snapshot = ?
       WHERE project_key = ? AND session_id = ? AND tool_id = ? AND finished_at IS NULL`)
-      .run(JSON.stringify(snapshot), project, session, tool)
+      .run(snapshot, project, session, tool)
   }
 
   get(project: string, session: string, tool: string): EditObservation | null {

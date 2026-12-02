@@ -40,7 +40,10 @@ function unavailableOwnership(input: PostToolHookInput): SwizHookOutput {
   return isFileEditTool(input.tool_name ?? "") ? uncertainOwnership() : {}
 }
 
-async function recordExplicitEdits(input: PostToolHookInput): Promise<SwizHookOutput> {
+async function recordExplicitEdits(
+  input: PostToolHookInput,
+  context?: SwizHookRunContext
+): Promise<SwizHookOutput> {
   if (failedEditResponse(input)) return {}
   const parsed = toolHookInputSchema.parse(
     typeof input.tool_input === "string"
@@ -59,8 +62,18 @@ async function recordExplicitEdits(input: PostToolHookInput): Promise<SwizHookOu
   const store = getIssueStore()
   if (store.isNoOp) return uncertainOwnership()
   const projectKey = fileClaimProjectKey(cwd)
+  const observedAt = Date.now()
   for (const file of files)
-    store.recordSessionEdit(projectKey, sessionId, canonicalClaimPath(resolve(cwd, file)))
+    await store.editObservations.retryBusy(
+      () =>
+        store.recordSessionEdit(
+          projectKey,
+          sessionId,
+          canonicalClaimPath(resolve(cwd, file)),
+          observedAt
+        ),
+      { signal: context?.signal }
+    )
   return {}
 }
 
@@ -71,27 +84,43 @@ async function finishObservation(
   context?: SwizHookRunContext
 ): Promise<SwizHookOutput | null> {
   const { cwd, project, session, tool } = identity
+  const observations = store.editObservations
+  const options = { signal: context?.signal }
   const continuation = editContinuationInput(input)
-  const observation =
-    (continuation && store.editObservations.pending(project, session, continuation)) ||
-    store.editObservations.get(project, session, tool)
+  const observation = await observations.retryBusy(
+    () =>
+      (continuation && observations.pending(project, session, continuation)) ||
+      observations.get(project, session, tool)
+  )
   if (!observation) return null
   if (observation.finished_at !== null) return {}
-  const pending = editContinuationOutput(input.tool_response)
-  if (pending) {
-    store.editObservations.pause(project, session, observation.tool_id, pending)
-    return {}
-  }
-  const previousPaths = Object.keys(JSON.parse(observation.snapshot ?? "{}"))
-  const targets = explicitEditTargets(input)
-  const after = await captureEditSnapshot(cwd, [...previousPaths, ...targets], {
-    targetsOnly: targets.length > 0,
-    signal: context?.signal,
-  }).catch((error) => {
-    store.editObservations.abandon(project, session, observation.tool_id)
+  let changed: string[] | null
+  try {
+    options.signal?.throwIfAborted()
+    const pending = editContinuationOutput(input.tool_response)
+    if (pending) {
+      await observations.retryBusy(
+        () => observations.pause(project, session, observation.tool_id, pending),
+        options
+      )
+      return {}
+    }
+    const previousPaths = Object.keys(JSON.parse(observation.snapshot ?? "{}"))
+    const targets = explicitEditTargets(input)
+    const after = await captureEditSnapshot(cwd, [...previousPaths, ...targets], {
+      targetsOnly: targets.length > 0,
+      signal: options.signal,
+    })
+    // Retrying persistence must not make this snapshot newer than a peer's later edit.
+    const finishedAt = Date.now()
+    changed = await observations.retryBusy(
+      () => observations.finish(project, session, observation.tool_id, after, finishedAt),
+      options
+    )
+  } catch (error) {
+    await observations.retryBusy(() => observations.abandon(project, session, observation.tool_id))
     throw error
-  })
-  const changed = store.editObservations.finish(project, session, observation.tool_id, after)
+  }
   if (changed !== null) return {}
   return observation.snapshot ? uncertainOwnership() : unavailableOwnership(input)
 }
@@ -119,7 +148,13 @@ export async function evaluatePosttooluseSessionEdits(
   if (!isObservedEditCall(input)) return {}
   const observed = await recordObservedEdits(input, context)
   if (observed) return observed
-  if (isFileEditTool(input.tool_name ?? "")) return await recordExplicitEdits(input)
+  if (isFileEditTool(input.tool_name ?? "")) {
+    try {
+      return await recordExplicitEdits(input, context)
+    } catch {
+      return uncertainOwnership()
+    }
+  }
   return {}
 }
 

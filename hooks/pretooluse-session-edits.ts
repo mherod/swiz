@@ -28,20 +28,43 @@ async function beginObservation(
   const { cwd, project, session, tool } = identity
   const continuation = editContinuationInput(input)
   const signal = context?.signal
-  if (continuation && store.editObservations.pending(project, session, continuation)) return
+  const observations = store.editObservations
+  if (
+    continuation &&
+    (await observations.retryBusy(() => observations.pending(project, session, continuation), {
+      signal,
+    }))
+  )
+    return
   if (signal?.aborted) return
-  if (!store.editObservations.begin(project, session, tool)) return
-  const cancel = () => store.editObservations.cancel(project, session, tool)
-  signal?.addEventListener("abort", cancel, { once: true })
+  const startedAt = Date.now()
+  if (
+    !(await observations.retryBusy(() => observations.begin(project, session, tool, startedAt), {
+      signal,
+    }))
+  )
+    return
+  let cleanup: Promise<void> | undefined
+  const cancel = () =>
+    (cleanup ??= observations.retryBusy(() => observations.cancel(project, session, tool)))
+  // Keep this listener after capture: a later sibling denial must cancel the baseline too.
+  signal?.addEventListener(
+    "abort",
+    () => {
+      void cancel().catch(() => {})
+    },
+    { once: true }
+  )
   try {
+    signal?.throwIfAborted()
     const targets = explicitEditTargets(input)
     const snapshot = await captureEditSnapshot(cwd, targets, {
       targetsOnly: targets.length > 0,
       signal,
     })
-    store.editObservations.save(project, session, tool, snapshot)
+    await observations.saveWithRetry(project, session, tool, snapshot, { signal })
   } catch (error) {
-    cancel()
+    await cancel()
     throw error
   }
 }
