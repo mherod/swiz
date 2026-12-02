@@ -7,6 +7,7 @@ import type { PostToolHookInput, ToolHookInput } from "./schemas.ts"
 import { isPathInsideRoot } from "./session-edit-identity.ts"
 import type { FileSnapshot } from "./session-edit-observations.ts"
 import { canonicalClaimPathAsync, fileClaimProjectKey } from "./session-file-claims.ts"
+import { measureSynchronousWork } from "./synchronous-work-timing.ts"
 import { extractFileEditTargetPaths, isFileEditTool, isShellTool } from "./tool-matchers.ts"
 import {
   isReadOnlyInspectionCommand,
@@ -110,7 +111,8 @@ async function hashFileContent(
 ): Promise<string> {
   const hash = new Bun.CryptoHasher("sha256")
   if (size <= WHOLE_READ_MAX_BYTES) {
-    hash.update(await file.arrayBuffer())
+    const bytes = await file.arrayBuffer()
+    measureSynchronousWork("snapshot hash chunk", () => hash.update(bytes), bytes.byteLength)
     checkDeadline(deadline, signal)
     return hash.digest("hex")
   }
@@ -122,7 +124,7 @@ async function hashFileContent(
       checkDeadline(deadline, signal)
       const { done, value } = await reader.read()
       if (done) break
-      hash.update(value)
+      measureSynchronousWork("snapshot hash chunk", () => hash.update(value), value.byteLength)
       chunks++
     }
   } finally {

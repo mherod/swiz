@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { measureSynchronousWork } from "../../synchronous-work-timing.ts"
 import {
   captureCpuProfile,
   EventLoopLagRecorder,
@@ -116,14 +117,25 @@ describe("runtime telemetry sampling", () => {
       expect(idle?.eventLoop.stallsOver200Ms).toBe(0)
 
       // Block the thread synchronously, then yield so the delayed timer fires.
-      const until = performance.now() + 450
-      while (performance.now() < until) {
-        // busy wait
-      }
+      measureSynchronousWork(
+        "transcript usage scan",
+        () => {
+          const until = performance.now() + 450
+          while (performance.now() < until) {
+            // busy wait
+          }
+        },
+        123
+      )
       await Bun.sleep(150)
       const blocked = getRuntimeTelemetry()
       expect(blocked?.eventLoop.maxMs).toBeGreaterThanOrEqual(300)
       expect(blocked?.eventLoop.lifetimeStallsOver200Ms).toBeGreaterThanOrEqual(1)
+      const span = blocked?.synchronousWork.slow.at(-1)
+      expect(span?.operation).toBe("transcript usage scan")
+      expect(span?.durationMs).toBeGreaterThanOrEqual(450)
+      expect(span?.units).toBe(123)
+      expect(Date.parse(span!.startedAt)).toBeLessThanOrEqual(Date.now())
     } finally {
       stop()
     }

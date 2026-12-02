@@ -16,6 +16,7 @@ import {
   extractSkillNamesFromUserText,
   stripUserQueryWrapper,
 } from "./skill-usage.ts"
+import { measureSynchronousWork } from "./synchronous-work-timing.ts"
 import {
   extractFileEditTargetPaths,
   getFileReadTargets,
@@ -787,21 +788,27 @@ export function collectSessionToolUsage(
 export function collectCurrentSessionUsageEvents(
   sessionLines: string[]
 ): CurrentSessionUsageEvent[] {
-  const events: CurrentSessionUsageEvent[] = []
-  let turnIndex = 0
-  for (const rawLine of sessionLines) {
-    const line = rawLine ?? ""
-    if (!line.trim() || !mayContainTranscriptUsage(line)) continue
-    const entry = tryParseJsonLine(line) as
-      | { type?: string; payload?: { type?: string } }
-      | undefined
-    // Treat each user/human message as a new turn so the turn-based recency
-    // window means "last N user turns" rather than "last N raw JSONL lines"
-    // (attachments, ai-title, and queue-operation entries shouldn't burn turns).
-    if (isUserTurnEntry(entry)) turnIndex++
-    events.push(...collectUsageEventsForEntry(entry, turnIndex))
-  }
-  return events
+  return measureSynchronousWork(
+    "transcript usage scan",
+    () => {
+      const events: CurrentSessionUsageEvent[] = []
+      let turnIndex = 0
+      for (const rawLine of sessionLines) {
+        const line = rawLine ?? ""
+        if (!line.trim() || !mayContainTranscriptUsage(line)) continue
+        const entry = tryParseJsonLine(line) as
+          | { type?: string; payload?: { type?: string } }
+          | undefined
+        // Treat each user/human message as a new turn so the turn-based recency
+        // window means "last N user turns" rather than "last N raw JSONL lines"
+        // (attachments, ai-title, and queue-operation entries shouldn't burn turns).
+        if (isUserTurnEntry(entry)) turnIndex++
+        events.push(...collectUsageEventsForEntry(entry, turnIndex))
+      }
+      return events
+    },
+    sessionLines.length
+  )
 }
 
 function isUserTurnEntry(

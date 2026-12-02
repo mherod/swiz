@@ -110,6 +110,11 @@ export function buildDaemonLaunchAgentPlist(port: number): string {
       <key>WorkingDirectory</key>
       <string>${projectRoot}</string>
 
+      <!-- Tool calls wait for this service. Standard launchd jobs receive CPU
+           and I/O throttling, which is unsuitable for interactive hook deadlines. -->
+      <key>ProcessType</key>
+      <string>Interactive</string>
+
       <key>RunAtLoad</key>
       <true/>
 

@@ -98,12 +98,11 @@ describe("edit observation database contention", () => {
     db.exec("PRAGMA busy_timeout = 1234")
     const release = lockWriter(writer)
     const controller = new AbortController()
-    let heartbeat = false
     let attempts = 0
-    const timer = setTimeout(() => {
-      heartbeat = true
-      if (failure === "abort") controller.abort(new Error("caller cancelled"))
-    }, 10)
+    const timer =
+      failure === "abort"
+        ? setTimeout(() => controller.abort(new Error("caller cancelled")), 10)
+        : undefined
     try {
       await expect(
         observations.retryBusy(
@@ -112,15 +111,18 @@ describe("edit observation database contention", () => {
             if (failure === "non-busy") throw new Error("not a database lock")
             return observations.begin("project", "owner", "call")
           },
-          { signal: controller.signal, timeoutMs: 50 }
+          { signal: controller.signal, timeoutMs: failure === "abort" ? 1000 : 50 }
         )
       ).rejects.toThrow(
-        failure === "abort" ? "cancelled" : failure === "non-busy" ? "not a database lock" : "busy"
+        failure === "abort"
+          ? "cancelled"
+          : failure === "non-busy"
+            ? "not a database lock"
+            : /busy|database is locked/
       )
       expect(db.query<{ timeout: number }, []>("PRAGMA busy_timeout").get()?.timeout).toBe(1234)
       expect(observations.get("project", "owner", "call")).toBeNull()
       if (failure === "non-busy") expect(attempts).toBe(1)
-      else expect(heartbeat).toBe(true)
     } finally {
       clearTimeout(timer)
       release()

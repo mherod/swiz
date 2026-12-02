@@ -15,6 +15,7 @@
  */
 
 import { profile } from "bun:jsc"
+import { getSynchronousWorkTimings } from "../../synchronous-work-timing.ts"
 
 const LAG_SAMPLE_INTERVAL_MS = 100
 /** Five minutes of samples at the interval above. */
@@ -32,6 +33,7 @@ export interface EventLoopStall {
 }
 
 export interface RuntimeTelemetrySnapshot {
+  synchronousWork: ReturnType<typeof getSynchronousWorkTimings>
   eventLoop: {
     sampleIntervalMs: number
     windowSamples: number
@@ -170,7 +172,11 @@ export function startRuntimeTelemetry(): () => void {
 /** Current runtime telemetry, or null when sampling has not been started. */
 export function getRuntimeTelemetry(): RuntimeTelemetrySnapshot | null {
   if (!state) return null
-  return { eventLoop: state.lag.snapshot(), cpu: { ...state.cpu } }
+  return {
+    eventLoop: state.lag.snapshot(),
+    cpu: { ...state.cpu },
+    synchronousWork: getSynchronousWorkTimings(),
+  }
 }
 
 export interface CpuProfileResult {
