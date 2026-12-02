@@ -1110,9 +1110,13 @@ describe("task transition validator (#302)", () => {
     expect(validateTransition("in_progress", "in_progress")).toBeNull()
   })
 
+  it("allows in_progress → pending (park unfinished work)", () => {
+    expect(validateTransition("in_progress", "pending")).toBeNull()
+  })
+
   it("names the allowed targets instead of the completion hint for a non-completion move", () => {
-    const error = validateTransition("in_progress", "pending")
-    expect(error).toContain("Allowed from in_progress: completed, cancelled.")
+    const error = validateTransition("completed", "pending")
+    expect(error).toContain("Allowed from completed: in_progress.")
     expect(error).not.toContain("before they can be completed")
   })
 })

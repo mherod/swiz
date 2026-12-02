@@ -334,8 +334,8 @@ function buildTooManyInProgressMessage(r: Req<"too-many-in-progress">): string {
         [
           `Use ${taskUpdateName} to complete each task whose work is finished, with the evidence in the update.`,
           "Cancel a task only when it is stale, duplicated or no longer real work.",
-          "Leave unfinished real work in_progress: it cannot move back to pending, and cancelling it would misrecord it. " +
-            "If every listed task is unfinished real work, report that to the user instead of cancelling any of it.",
+          `Use ${taskUpdateName} to move blocked or deferred unfinished work back to pending, recording its blocker and next action. ` +
+            "Keep the task that is currently being worked on in_progress.",
         ],
         retryAfterTaskList(r.toolName),
       ],
@@ -559,7 +559,8 @@ function buildPendingCompletionShortcutMessage(r: Req<"pending-completion-shortc
       [
         TASKLIST_STABILITY_STEP,
         "Move this task to active status, do the work, then close it with concrete evidence such as commit:, file:, test:, or pr:.",
-        "If every in_progress slot is taken, first complete a finished in_progress task with evidence, " +
+        "If every in_progress slot is taken, first complete a finished task with evidence, " +
+          "move blocked or deferred work back to pending with its blocker and next action, " +
           "or cancel one that is stale, duplicated or no longer real work. Do not cancel real work to free a slot.",
         TASKLIST_CONFIRM_STEP,
       ],

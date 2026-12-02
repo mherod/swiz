@@ -269,6 +269,7 @@ describe("task-event-state", () => {
       expect(isValidTransition("pending", "in_progress")).toBe(true)
       expect(isValidTransition("pending", "cancelled")).toBe(true)
       expect(isValidTransition("in_progress", "completed")).toBe(true)
+      expect(isValidTransition("in_progress", "pending")).toBe(true)
       expect(isValidTransition("in_progress", "cancelled")).toBe(true)
       expect(isValidTransition("completed", "in_progress")).toBe(true)
       expect(isValidTransition("cancelled", "pending")).toBe(true)
@@ -277,7 +278,6 @@ describe("task-event-state", () => {
 
     it("rejects invalid transitions", () => {
       expect(isValidTransition("pending", "completed")).toBe(false)
-      expect(isValidTransition("in_progress", "pending")).toBe(false)
       expect(isValidTransition("completed", "pending")).toBe(false)
       expect(isValidTransition("completed", "cancelled")).toBe(false)
       expect(isValidTransition("cancelled", "completed")).toBe(false)
@@ -411,11 +411,7 @@ describe("task-event-state", () => {
     })
 
     it("finds a reopen path from completed → pending", () => {
-      expect(computeTransitionPath("completed", "pending")).toEqual([
-        "in_progress",
-        "cancelled",
-        "pending",
-      ])
+      expect(computeTransitionPath("completed", "pending")).toEqual(["in_progress", "pending"])
     })
 
     it("returns null for unknown source status", () => {

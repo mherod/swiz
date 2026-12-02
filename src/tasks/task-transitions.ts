@@ -6,11 +6,12 @@
 
 /**
  * Valid outgoing transitions for each task status.
+ * in_progress can return to pending when blocked work must be parked.
  * completed can be reopened when follow-up work is discovered.
  */
 export const VALID_TRANSITIONS: Record<string, Set<string>> = {
   pending: new Set(["in_progress", "cancelled"]),
-  in_progress: new Set(["completed", "cancelled"]),
+  in_progress: new Set(["pending", "completed", "cancelled"]),
   completed: new Set(["in_progress"]),
   cancelled: new Set(["pending", "in_progress"]),
 }

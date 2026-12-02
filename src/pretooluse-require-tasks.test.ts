@@ -162,9 +162,9 @@ describe("pretooluse-require-tasks hook", () => {
     const { decision, reason } = await runBashAtInProgressCount(5)
     expect(decision).toBe("deny")
     expect(reason).toContain("Too many tasks active at once (5/4 max)")
-    // The remedy names only legal exits from in_progress: in_progress → pending is not one (#930).
-    expect(reason).not.toContain("tasks back to pending")
-    expect(reason).toContain("it cannot move back to pending")
+    expect(reason).toContain("move blocked or deferred unfinished work back to pending")
+    expect(reason).toContain("recording its blocker and next action")
+    expect(reason).not.toContain("it cannot move back to pending")
     expect(reason).toContain(
       "Cancel a task only when it is stale, duplicated or no longer real work"
     )
