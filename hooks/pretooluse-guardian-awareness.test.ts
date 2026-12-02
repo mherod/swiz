@@ -62,6 +62,7 @@ describe("pretooluse-guardian-awareness", () => {
     const specific = getHookSpecificOutput(await evaluate("unknown", "sh delivery.sh commit stage"))
     expect(specific?.permissionDecision).toBeUndefined()
     expect(specific?.additionalContext).toContain("separate continuation call")
+    expect(specific?.additionalContext).toContain("Compaction and bounded history scans")
     expect(specific?.additionalContext).toContain("Wait for any still-running attempt")
     expect(specific?.additionalContext).toContain("Normal approval review must decide access")
     expect(specific?.additionalContext).toContain("neither grants permission")

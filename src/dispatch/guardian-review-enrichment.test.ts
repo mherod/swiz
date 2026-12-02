@@ -18,6 +18,74 @@ describe("guardian review dispatch enrichment", () => {
     await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })))
   })
 
+  test("retains an exact sandbox failure across Codex compaction", async () => {
+    const projectDir = await mkdtemp(join(tmpdir(), "swiz-guardian-compaction-"))
+    tempDirs.push(projectDir)
+    const transcriptPath = join(projectDir, "session.jsonl")
+    const call = (callId: string, escalated = false) =>
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "custom_tool_call",
+          name: "exec",
+          call_id: callId,
+          input: `text(await tools.exec_command(${JSON.stringify({
+            cmd: COMMAND,
+            ...(escalated ? { sandbox_permissions: "require_escalated" } : {}),
+          })}));`,
+        },
+      })
+    const transcript = [
+      call("sandboxed"),
+      JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "custom_tool_call_output",
+          call_id: "sandboxed",
+          output: { exit_code: 128, output: "fatal: index.lock: Operation not permitted" },
+        },
+      }),
+      JSON.stringify({ type: "compacted" }),
+      call("retry", true),
+    ].join("\n")
+    await Bun.write(transcriptPath, transcript)
+
+    const { response } = await executeDispatch({
+      canonicalEvent: "preToolUse",
+      hookEventName: "PreToolUse",
+      payloadStr: JSON.stringify({
+        cwd: projectDir,
+        session_id: "guardian-compaction-test",
+        transcript_path: transcriptPath,
+        tool_name: "Bash",
+        tool_input: { command: COMMAND },
+      }),
+      daemonContext: true,
+      settingsHomeOverride: projectDir,
+      manifestProvider: async () => [
+        {
+          event: "preToolUse",
+          matcher: "Bash",
+          hooks: [{ hook: pretooluseGuardianAwareness }],
+        },
+      ],
+      transcriptSummaryProvider: async () => parseTranscriptSummary(transcript),
+      repositoryCapabilityProvider: async () => ({
+        canonicalRoot: projectDir,
+        repoKey: "guardian-compaction-test",
+        isRepo: true,
+        repoSlug: null,
+        hasGhCli: true,
+        resolvedAt: Date.now(),
+      }),
+      replayPendingMutations: async () => {},
+    })
+    expect(getHookSpecificOutput(response)?.permissionDecision).not.toBe("deny")
+    expect(response.systemMessage).toContain(
+      "A sandboxed attempt failed because of a concrete permission"
+    )
+  })
+
   test.each([
     [undefined, undefined, true],
     [false, undefined, false],

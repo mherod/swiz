@@ -218,7 +218,8 @@ async function escalationReviewOutput(
   if (context.priorSandboxAttempt === "unknown") {
     return buildContextHookOutput(
       "PreToolUse",
-      "A matching sandboxed attempt exists, but its final result is unavailable to this check. " +
+      "The available transcript does not establish the complete prior attempt history or final result. " +
+        "Compaction and bounded history scans can omit older receipts. " +
         "Yielded commands can deliver their result through a separate continuation call. " +
         "Wait for any still-running attempt before retrying, preserve the actual failure in the justification, " +
         "and keep the retry limited to the blocked operation. Normal approval review must decide access; " +

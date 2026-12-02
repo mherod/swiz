@@ -9,7 +9,8 @@
 import { randomUUID } from "node:crypto"
 import { merge, orderBy, unset } from "lodash-es"
 import { detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
-import { enrichPayloadWithGuardianReview, type GuardianReviewContext } from "../guardian-review.ts"
+import type { GuardianReviewContext } from "../guardian-review.ts"
+import { enrichPayloadWithGuardianHistory } from "../guardian-review-history.ts"
 import type { HookLogEntry } from "../hook-log.ts"
 import { appendHookLogs } from "../hook-log.ts"
 import { tryReplayPendingMutations } from "../issue-store-replay.ts"
@@ -252,12 +253,13 @@ interface EnrichedPayloadResult {
   transcriptSessionLinesKey?: string
 }
 
-function applyUsageAndGuardianEnrichment(
+async function applyUsageAndGuardianEnrichment(
   payload: Record<string, any>,
   usage: CurrentSessionToolUsage | null,
-  summary: TranscriptSummary | null
-): void {
-  const guardianReview = enrichPayloadWithGuardianReview(payload, summary)
+  summary: TranscriptSummary | null,
+  signal: AbortSignal
+): Promise<void> {
+  const guardianReview = await enrichPayloadWithGuardianHistory(payload, summary, signal)
   if (guardianReview) {
     log(`   guardian review requested: prior sandbox attempt ${guardianReview.priorSandboxAttempt}`)
   }
@@ -334,7 +336,7 @@ async function enrichPayloadForHooks(opts: EnrichPayloadOptions): Promise<Enrich
 
   const [usage, summary] = await Promise.all([usagePromise, summaryPromise])
   signal.throwIfAborted()
-  applyUsageAndGuardianEnrichment(payload, usage, summary)
+  await applyUsageAndGuardianEnrichment(payload, usage, summary, signal)
   applyLastUserMessageAt(payload, lastUserMessageAtProvider, sessionId)
   const transcriptSessionLinesKey = applyTranscriptSummaryEnrichment(
     payload,
