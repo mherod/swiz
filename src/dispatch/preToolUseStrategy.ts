@@ -14,6 +14,7 @@ import {
  * the other hooks into a response that carries no permission decision.
  */
 type PreToolResult = "deny" | "hint" | "pass"
+type PreToolHookResult = { execution: HookExecution; parsed: Record<string, any> | null }
 
 const MODE_HINT_RE = new RegExp(
   "^(?:continue|stay|remain|keep going|proceed|carry on|move on|press on)\\s+" +
@@ -192,6 +193,7 @@ interface PreToolAccumulator {
   contexts: string[]
   downgradeMode: FileEditDenyDowngrade
   finalResponse: Record<string, any>
+  firstDeny?: PreToolHookResult
 }
 
 function downgradesDeny(mode: FileEditDenyDowngrade, hookFile: string): boolean {
@@ -222,18 +224,34 @@ export function softenDowngradedDenyReason(reason: string): string {
   return `ADVISORY (this call was allowed to proceed): ${withoutBlocked.trimStart()}`
 }
 
+function preparePreToolResult(
+  result: PreToolHookResult,
+  firstDeny: PreToolHookResult | undefined
+): "record-only" | "evaluate" {
+  const { execution, parsed: resp } = result
+  if (execution.status === "skipped" || execution.status === "aborted") return "record-only"
+  if (resp) normalizePreToolDenyReason(resp, execution.file)
+  // A cancelled earlier hook can deny too. Keep its execution record, while
+  // preserving the guard whose denial actually triggered cancellation.
+  if (resp && isDeny(resp) && firstDeny && result !== firstDeny) {
+    execution.status = "deny"
+    return "record-only"
+  }
+  return "evaluate"
+}
+
 export function collectPreToolResults(
-  results: Array<{ execution: HookExecution; parsed: Record<string, any> | null }>,
+  results: PreToolHookResult[],
   executions: HookExecution[],
   acc: PreToolAccumulator
 ): void {
   const { hints, contexts, downgradeMode, finalResponse } = acc
-  for (const { execution, parsed: resp } of results) {
-    if (execution.status === "skipped" || execution.status === "aborted") {
+  for (const result of results) {
+    const { execution, parsed: resp } = result
+    if (preparePreToolResult(result, acc.firstDeny) === "record-only") {
       executions.push(execution)
       continue
     }
-    if (resp) normalizePreToolDenyReason(resp, execution.file)
     if (resp && isDeny(resp) && downgradesDeny(downgradeMode, execution.file)) {
       execution.status = "allow-with-reason"
       const reason = extractDenyReason(resp)
@@ -305,13 +323,17 @@ export class PreToolUseStrategy implements HookExecutionStrategy {
       payload = JSON.parse(ctx.enrichedPayloadStr)
     } catch {}
     const downgradeMode = await resolveFileEditDenyDowngrade(payload, ctx.cwd)
+    let firstDeny: PreToolHookResult | undefined
 
     return runStrategyPipeline(ctx, {
       onResult: (result, abort) => {
         // Only abort early when no downgrade mode could rescue any deny; in
         // edit-protected mode a skill-gate deny may still win, but hooks are
         // cheap relative to a wrongly-cancelled downgrade pass.
-        if (!downgradeMode && result.parsed && isDeny(result.parsed)) abort()
+        if (!downgradeMode && result.parsed && isDeny(result.parsed)) {
+          firstDeny ??= result
+          abort()
+        }
       },
       processResults: async (results, executions) => {
         collectPreToolResults(results, executions, {
@@ -319,6 +341,7 @@ export class PreToolUseStrategy implements HookExecutionStrategy {
           contexts,
           downgradeMode,
           finalResponse,
+          firstDeny,
         })
         if (!isDeny(finalResponse)) {
           const response = buildPreToolResponse(hints, contexts)

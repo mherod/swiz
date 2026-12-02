@@ -52,7 +52,9 @@ async function runHook(
 
   const env = {
     ...process.env,
-    ...(pathOverride ? { PATH: `${pathOverride}:${process.env.PATH ?? ""}` } : {}),
+    ...(pathOverride
+      ? { PATH: `${pathOverride}:${process.env.PATH ?? ""}`, GH_CONFIG_DIR: pathOverride }
+      : {}),
   }
   const proc = Bun.spawn([BUN_EXE, "hooks/pretooluse-block-commit-to-main.ts"], {
     cwd: WORKSPACE_ROOT,
