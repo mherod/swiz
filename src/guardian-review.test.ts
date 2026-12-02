@@ -11,6 +11,14 @@ import { getHookSpecificOutput } from "./utils/hook-specific-output.ts"
 
 const COMMAND = "SWIZ_DIRECT=1 bun run index.ts push-wait origin main"
 const GIT_ADD_COMMAND = "git add -- hooks/shim.sh src/commands/shim.test.ts"
+const WRAPPED_BOOTSTRAP_COMMAND = 'bun ./src/cli.ts --timeout 15 --verbose say "hello"'
+const WRAPPED_BOOTSTRAP_OUTPUT = [
+  "launchctl bootstrap gui/501 failed (exit 5): Bootstrap failed: 5: Input/output error",
+  "Exit 5 alone does not identify the cause; launchd may have denied the caller.",
+  "Use a logged-in macOS GUI session as your normal user (not sudo).",
+  "If a sandbox blocks launchctl, use your host's approval flow; this CLI cannot grant that permission.",
+  "Retry with --verbose --keep-logs to retain agent.plist and any job logs for inspection.",
+].join("\n")
 
 function wrapperCall(callId: string, command: string, escalated: boolean): string {
   const sandbox = escalated ? ',sandbox_permissions:"require_escalated"' : ""
@@ -169,6 +177,90 @@ describe("guardian review transcript detection", () => {
     const specific = getHookSpecificOutput(await evaluateGuardianAwareness(payload))
     expect(specific?.permissionDecision).toBe("allow")
     expect(specific?.additionalContext).toContain("grants no privilege")
+  })
+
+  test("lets approval review decide the exact failed CLI-wrapped GUI bootstrap", async () => {
+    const payload = { tool_name: "Bash", tool_input: { command: WRAPPED_BOOTSTRAP_COMMAND } }
+    const context = enrichPayloadWithGuardianReview(payload, {
+      sessionLines: [
+        wrapperCall("prior", WRAPPED_BOOTSTRAP_COMMAND, false),
+        wrapperResult("prior", { exit_code: 5, output: WRAPPED_BOOTSTRAP_OUTPUT }),
+        wrapperCall("current", WRAPPED_BOOTSTRAP_COMMAND, true),
+      ],
+    })
+    expect(context?.priorSandboxAttempt).toBe("service-manager-failed")
+    const specific = getHookSpecificOutput(await evaluateGuardianAwareness(payload))
+    expect(specific?.permissionDecision).toBe("allow")
+    expect(specific?.additionalContext).toContain("operation reported")
+    expect(specific?.additionalContext).toContain("does not establish")
+    expect(specific?.additionalContext).toContain("normal approval review")
+    expect(specific?.additionalContext).toContain("does not override a denied approval")
+  })
+
+  test.each([
+    { exit_code: 0, output: WRAPPED_BOOTSTRAP_OUTPUT, expected: "succeeded" },
+    { exit_code: 1, output: WRAPPED_BOOTSTRAP_OUTPUT, expected: "failed" },
+    { exit_code: 5, output: "Bootstrap failed: 5: Input/output error", expected: "failed" },
+    {
+      exit_code: 5,
+      output: WRAPPED_BOOTSTRAP_OUTPUT.replace("gui/501", "system"),
+      expected: "failed",
+    },
+    {
+      exit_code: 5,
+      output: WRAPPED_BOOTSTRAP_OUTPUT.replace("(exit 5)", "(exit 7)"),
+      expected: "failed",
+    },
+    { exit_code: 5, output: `Documentation: ${WRAPPED_BOOTSTRAP_OUTPUT}`, expected: "failed" },
+  ])("keeps unsupported wrapped bootstrap evidence classified as $expected", ({
+    expected,
+    ...output
+  }) => {
+    const lines = [
+      wrapperCall("prior", WRAPPED_BOOTSTRAP_COMMAND, false),
+      wrapperResult("prior", output),
+      wrapperCall("current", WRAPPED_BOOTSTRAP_COMMAND, true),
+    ]
+    expect(detectGuardianReviewRequest(lines, WRAPPED_BOOTSTRAP_COMMAND)?.priorSandboxAttempt).toBe(
+      expected
+    )
+  })
+
+  test("does not transfer separate diagnostic permission evidence to a failed wrapper", () => {
+    const lines = [
+      wrapperCall("prior", WRAPPED_BOOTSTRAP_COMMAND, false),
+      wrapperResult("prior", { exit_code: 5, output: "Some other error" }),
+      wrapperCall("diagnostic", "/usr/bin/log show --last 5m", true),
+      wrapperResult("diagnostic", {
+        exit_code: 0,
+        output: "Caller not allowed: Operation not permitted",
+      }),
+      wrapperCall("current", WRAPPED_BOOTSTRAP_COMMAND, true),
+    ]
+    expect(detectGuardianReviewRequest(lines, WRAPPED_BOOTSTRAP_COMMAND)?.priorSandboxAttempt).toBe(
+      "failed"
+    )
+  })
+
+  test("does not attribute a wrapped bootstrap failure across batched or compound commands", () => {
+    const batched = [
+      multiCommandWrapperCall("prior", [
+        { command: WRAPPED_BOOTSTRAP_COMMAND },
+        { command: "unrelated" },
+      ]),
+      wrapperResult("prior", { exit_code: 5, output: WRAPPED_BOOTSTRAP_OUTPUT }),
+      wrapperCall("current", WRAPPED_BOOTSTRAP_COMMAND, true),
+    ]
+    expect(
+      detectGuardianReviewRequest(batched, WRAPPED_BOOTSTRAP_COMMAND)?.priorSandboxAttempt
+    ).toBe("unknown")
+    const compound = `${WRAPPED_BOOTSTRAP_COMMAND}; touch /restricted`
+    const lines = [
+      wrapperCall("prior", compound, false),
+      wrapperResult("prior", { exit_code: 5, output: WRAPPED_BOOTSTRAP_OUTPUT }),
+      wrapperCall("current", compound, true),
+    ]
+    expect(detectGuardianReviewRequest(lines, compound)?.priorSandboxAttempt).toBe("failed")
   })
 
   test.each([

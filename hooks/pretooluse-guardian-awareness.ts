@@ -234,9 +234,9 @@ async function escalationReviewOutput(
   if (context.priorSandboxAttempt === "service-manager-failed") {
     return preToolUseAllowWithContext(
       "Approval review follows a failed user LaunchAgent bootstrap.",
-      "The same launchctl bootstrap failed inside the sandbox with error 5 (Input/output error). " +
+      "The same operation reported a launchctl bootstrap failure inside the sandbox with error 5 (Input/output error). " +
         "That generic service-manager error does not establish whether the plist or sandbox access caused the failure. " +
-        "Verify the plist and existing service state, then let normal approval review decide the narrowly scoped bootstrap retry. " +
+        "Verify the plist and existing service state, then let normal approval review decide the narrowly scoped retry. " +
         "Preserve the error in the justification; this guidance grants no privilege and does not override a denied approval.",
       { rephrase: false }
     )

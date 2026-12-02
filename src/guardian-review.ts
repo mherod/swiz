@@ -483,9 +483,18 @@ function isUserAgentBootstrapCommand(command: string): boolean {
 
 /** launchctl obscures bootstrap sandbox failures as EIO; let approval review decide. */
 function isFailedUserAgentBootstrap(command: string, output: SandboxOutputEvidence): boolean {
+  if (!output.exitCodes.includes(5) || output.exitCodes.includes(0)) return false
+  const text = Bun.stripANSI(output.text)
+  if (
+    /^launchctl bootstrap gui\/\d+ failed \(exit 5\): Bootstrap failed: 5: Input\/output error\r?$/m.test(
+      text
+    )
+  ) {
+    const invocations = shellInvocations(command)
+    return invocations.length === 1 && basename(invocations[0]!.args[0] ?? "") !== "launchctl"
+  }
   return (
-    output.exitCodes.includes(5) &&
-    /(?:^|\n)Bootstrap failed: 5: Input\/output error(?:\n|$)/.test(output.text) &&
+    /(?:^|\n)Bootstrap failed: 5: Input\/output error(?:\n|$)/.test(text) &&
     isUserAgentBootstrapCommand(command)
   )
 }
