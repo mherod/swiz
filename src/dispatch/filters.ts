@@ -22,6 +22,7 @@ import {
 } from "../settings.ts"
 import { getWorkflowIntent } from "../state-machine.ts"
 import { swizHookCooldownPath } from "../temp-paths.ts"
+import { GITHUB_HOOK_IDENTIFIERS } from "./github-hooks.ts"
 import { extractPayloadCwd } from "./worker-types.ts"
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -156,6 +157,12 @@ export function filterDisabledHooks(groups: HookGroup[], disabledHooks: Set<stri
   return filterHooksFromGroups(groups, (hook) => !disabledHooks.has(hookIdentifier(hook)))
 }
 
+/** Only the trusted dispatch request can enable GitHub hooks, never payload fields. */
+export function filterGithubHooks(groups: HookGroup[], daemonContext = false): HookGroup[] {
+  if (daemonContext) return groups
+  return filterHooksFromGroups(groups, (hook) => !GITHUB_HOOK_IDENTIFIERS.has(hookIdentifier(hook)))
+}
+
 export function filterStackHooks(groups: HookGroup[], detectedStacks: string[]): HookGroup[] {
   if (detectedStacks.length === 0) return groups
 
@@ -266,14 +273,16 @@ async function loadFilterSettings(
 export async function applyHookSettingFilters(
   groups: HookGroup[],
   payload: Record<string, any>,
-  preloadedProjectSettings?: ProjectSwizSettings | null
+  preloadedProjectSettings?: ProjectSwizSettings | null,
+  options: { daemonContext?: boolean } = {}
 ): Promise<HookGroup[]> {
   const { cwd, sessionId, effective, disabledSet, detectedStacks } = await loadFilterSettings(
     payload,
     preloadedProjectSettings
   )
 
-  const filtered = applyFilterPipeline(groups, effective, disabledSet, detectedStacks)
+  const eligible = filterGithubHooks(groups, options.daemonContext)
+  const filtered = applyFilterPipeline(eligible, effective, disabledSet, detectedStacks)
   const stateFiltered = await filterStateHooks(filtered, cwd)
 
   // Session-scoped bypass (issue #840): only a dispatch that actually carries

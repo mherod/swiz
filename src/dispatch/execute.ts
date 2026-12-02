@@ -390,6 +390,7 @@ export interface DispatchRequest {
   /** Pre-parsed+normalized payload from CLI local fallback — skips reparse when provided. */
   preParsedPayload?: Record<string, any>
   /**
+   * GitHub-related hooks run only when this trusted caller flag is true.
    * When true, fire-and-forget async file hooks use the worker pool and are awaited;
    * fire-and-forget inline hooks are also awaited. Does not change
    * `asyncMode: "block-until-complete"` hooks (they always run in the sync pipeline).
@@ -488,6 +489,7 @@ interface DispatchContext {
   trigger: string | undefined
   agentId: string | null
   settingsHomeOverride: string | undefined
+  daemonContext: boolean
   /** Verified once per dispatch, then reused by the non-git check and replay. */
   repositoryCapability: RepositoryCapability
 }
@@ -542,6 +544,7 @@ async function buildDispatchContext(
     trigger,
     agentId,
     settingsHomeOverride: req.settingsHomeOverride,
+    daemonContext: req.daemonContext === true,
     repositoryCapability,
   }
 }
@@ -576,13 +579,14 @@ async function resolveFilteredGroups(
   const filteredGroups = await applyHookSettingFilters(
     matchingGroups,
     ctx.payload,
-    preloadedProjectSettings
+    preloadedProjectSettings,
+    { daemonContext: ctx.daemonContext }
   )
 
   log(`   matched ${matchingGroups.length} group(s) from ${eventGroups.length} total`)
   const skippedHooks = countHooks(matchingGroups) - countHooks(filteredGroups)
   if (skippedHooks > 0) {
-    log(`   skipped ${skippedHooks} PR-merge hook(s) (pr-merge-mode disabled)`)
+    log(`   skipped ${skippedHooks} hook(s) (execution context or settings)`)
   }
   return { filteredGroups, projectSettings: preloadedProjectSettings }
 }
@@ -786,7 +790,7 @@ async function prepareDispatchGroups(
   replay: NonNullable<DispatchRequest["replayPendingMutations"]> = tryReplayPendingMutations
 ) {
   const tReplay = performance.now()
-  await replay(ctx.cwd, capability)
+  if (ctx.daemonContext) await replay(ctx.cwd, capability)
   const replayMs = performance.now() - tReplay
   addDispatchStageDuration(stageDurations, "replay", replayMs)
   log(`   ⏱ replay: ${Math.round(replayMs)}ms`)

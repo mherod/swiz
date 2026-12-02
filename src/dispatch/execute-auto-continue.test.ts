@@ -294,8 +294,9 @@ describe("idle delivery stop selection", () => {
           ],
           replayPendingMutations: async () => {},
         })
-        expect(ran).toEqual(delivery ? ["git", "ship"] : ["git"])
-        expect(result.response.decision).toBe(delivery ? "block" : undefined)
+        const runGithubChecks = delivery && daemonContext
+        expect(ran).toEqual(runGithubChecks ? ["git", "ship"] : ["git"])
+        expect(result.response.decision).toBe(runGithubChecks ? "block" : undefined)
         expect(result.response.reason).not.toContain("another issue")
       })
     }

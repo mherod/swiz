@@ -47,7 +47,7 @@ The CLI process is intentionally thin and short-lived:
 5. **Fast paths** — before any network hop: stop/subagentStop events check the task list in-process (`tryStopFastPath`), and non-git directories skip hooks entirely (`tryNonGitFastPath`).
 6. **Capture** — sanitized capture envelopes are scheduled without blocking daemon forwarding; the daemon owns the single per-event content-free JSONL summary append. Nested credentials are redacted, `_env` values become key names, and normalization is stored as a delta rather than a second payload copy. Exact wire bytes are disabled by default and require `SWIZ_CAPTURE_INCOMING_RAW=1`. Disable all capture with `SWIZ_CAPTURE_INCOMING=0`; tune age, total bytes, and JSONL segment bytes with `SWIZ_INCOMING_RETENTION_MS`, `SWIZ_INCOMING_MAX_BYTES`, and `SWIZ_INCOMING_JSONL_MAX_BYTES`.
 7. **Try daemon** — POST to `http://127.0.0.1:<port>/dispatch?event=…&hookEventName=…`. Port is `SWIZ_DAEMON_PORT` or `7943` (`src/commands/daemon/daemon-admin.ts`).
-8. **Fallback** — on daemon failure or timeout, run `executeDispatch()` in-process. A failure starts a 30s backoff (`BACKOFF_MS`) during which the daemon is not retried, avoiding burning the timeout budget on every event.
+8. **Fallback** — when the transport policy selects local execution, run `executeDispatch()` in-process with GitHub-related hooks omitted. A failure starts a 30s backoff (`BACKOFF_MS`) during which the daemon is not retried, avoiding burning the timeout budget on every event.
 9. **Respond** — write a single JSON object to stdout and `process.exit(0)`.
 
 ---
@@ -70,7 +70,7 @@ Both CLI fallback and daemon call the same function with a `DispatchRequest`:
 Sequence:
 
 1. **Build context** — parse/normalize/backfill payload, detect agent, resolve tool name and trigger.
-2. **Resolve hook groups** — load manifest (daemon: cached; CLI: fresh), match groups by event + tool/trigger, then apply setting filters (disabled hooks, PR-merge mode, stacks, project state, required settings — see [`dispatch-engine.md`](./dispatch-engine.md#hook-filtering)).
+2. **Resolve hook groups** — load manifest (daemon: cached; CLI: fresh), match groups by event + tool/trigger, then apply execution-context and setting filters (disabled hooks, PR-merge mode, stacks, project state, required settings — see [`dispatch-engine.md`](./dispatch-engine.md#hook-filtering)). GitHub-related hooks in `src/dispatch/github-hooks.ts` run only with the trusted `DispatchRequest.daemonContext: true` flag. Local fallback and local replay omit them, including synchronous and asynchronous hooks; payload fields and caller environment cannot opt in. Pending GitHub mutation replay also runs only in daemon context. Generic local Git, quality, and command-safety hooks remain eligible.
 3. **Short-circuits** — non-git cwd, MCP tools when `ignoreMcpTools` is on, and **subagent sessions**: when the payload carries `agent_type`/`agent_id` (`src/dispatch/subagent-detect.ts`) and `relaxSubagentHooks` is not disabled (default on), dispatch is skipped entirely — except `preCommit`/`commitMsg`/`prePush`, which form the safety floor and always run.
 4. **Inject settings** — merged global + project + session settings land on the payload as `_effectiveSettings`; project state as `_projectState`.
 5. **Enrich for hooks** — transcript summary, current-session tool/skill usage, last-user-message timestamp (drives the humanisation grace window), Codex `update_plan` sync.
@@ -160,7 +160,7 @@ Created once at startup (`createDaemonState` / `createDaemonCaches` in `daemon.t
 - **Run**: `swiz daemon [--port 7943]`. **Status**: `swiz daemon status` (fetches `/metrics`). **Restart** after editing `src/` modules consumed by hooks: `lsof -ti tcp:7943 | xargs -r kill && swiz daemon --port 7943`.
 - **LaunchAgent**: `swiz daemon --install` writes `~/Library/LaunchAgents/com.swiz.daemon.plist` (`src/commands/install/daemon-helpers.ts`): `bun run --watch index.ts daemon --port 7943`, `RunAtLoad` + `KeepAlive`, `WatchPaths` on `daemon.ts`/`index.ts`/`hooks/`, logs to `/tmp/swiz-daemon.log`. `--uninstall` removes it.
 - **Shutdown** cleanly closes watchers, the transcript monitor, CI watches, upstream sync, the worker runtime, and the task state cache.
-- **If the daemon is down, nothing breaks** — every consumer (CLI dispatch, hook cache fetches, status line) falls back to direct in-process computation; the only cost is latency.
+- **If the daemon is down** — CLI dispatch can fall back to local checks, but GitHub-related hooks and pending GitHub mutation replay wait for daemon execution. Other consumers, such as the status line, retain their own fallback policies.
 
 ---
 
