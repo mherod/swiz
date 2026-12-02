@@ -86,6 +86,51 @@ function multiCommandWrapperCall(
 }
 
 describe("guardian review transcript detection", () => {
+  test.each([
+    "Accessibility",
+    "Keyboard input",
+  ])("recognizes an explicit execution-context permission failure: %s", async (capability) => {
+    const command = "source /repo/hooks/shim.sh\nbun skills/slack-desktop/scripts/slack.mjs inspect"
+    const output = `Slack permissions: required in this execution context.\n${capability}: unavailable here.\nSlack AX: not checked.\n`
+    const payload = { tool_name: "Bash", tool_input: { command } }
+    const lines = [
+      wrapperCall("prior", command, false),
+      wrapperResult("prior", { exit_code: 3, output }),
+      wrapperCall("current", command, true),
+    ]
+    expect(
+      enrichPayloadWithGuardianReview(payload, { sessionLines: lines })?.priorSandboxAttempt
+    ).toBe("permission-failed")
+    const specific = getHookSpecificOutput(await evaluateGuardianAwareness(payload))
+    expect(specific?.permissionDecision).toBe("allow")
+    expect(specific?.additionalContext).toContain("narrowly scoped")
+
+    lines[1] = wrapperResult("prior", { exit_code: 0, output })
+    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("succeeded")
+
+    lines[1] = wrapperOutput("prior", output)
+    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("unknown")
+
+    lines[0] = multiCommandWrapperCall("prior", [{ command }, { command: "unrelated" }])
+    lines[1] = wrapperResult("prior", { exit_code: 3, output })
+    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("unknown")
+  })
+
+  test.each([
+    "Accessibility: unavailable here.",
+    "Slack permissions: required in this execution context.\nSlack AX: not checked.",
+    "Slack permissions: ready.\nAccessibility: unavailable here.",
+    "Slack permissions: required in this execution context.\nServer: unavailable here.",
+    "Documentation: Slack permissions: required in this execution context.\nExample: Accessibility: unavailable here.",
+  ])("does not infer a permission failure from incomplete capability evidence: %s", (output) => {
+    const lines = [
+      wrapperCall("prior", COMMAND, false),
+      wrapperResult("prior", { exit_code: 3, output }),
+      wrapperCall("current", COMMAND, true),
+    ]
+    expect(detectGuardianReviewRequest(lines, COMMAND)?.priorSandboxAttempt).toBe("failed")
+  })
+
   test.each(["don't", "don’t"])("recognizes macOS file permission wording: %s", (wording) => {
     const command =
       "plutil -remove WatchPaths /Users/example/Library/LaunchAgents/com.swiz.daemon.plist"

@@ -490,11 +490,23 @@ function isFailedUserAgentBootstrap(command: string, output: SandboxOutputEviden
   )
 }
 
+/** Capability probes can report context-specific access failures without an OS errno. */
+function hasExecutionContextPermissionFailure(output: string): boolean {
+  const text = Bun.stripANSI(output)
+  return (
+    /^[\t ]*[\w .-]+ permissions: required in this execution context\.[\t \r]*$/im.test(text) &&
+    /^[\t ]*(?:Accessibility|Keyboard input): unavailable here\.[\t \r]*$/im.test(text)
+  )
+}
+
 function classifyOutputEvidence(output: SandboxOutputEvidence): SandboxAttemptEvidence {
   const hasSuccessfulExit = output.exitCodes.includes(0)
   const hasFailedExit = output.exitCodes.some((code) => code > 0)
   const hasOsPermissionError = OS_PERMISSION_ERROR_RE.test(output.text)
-  const hasPermissionFailure = PERMISSION_FAILURE_RE.test(output.text) || hasOsPermissionError
+  const hasPermissionFailure =
+    PERMISSION_FAILURE_RE.test(output.text) ||
+    hasOsPermissionError ||
+    hasExecutionContextPermissionFailure(output.text)
   const hasFailure = hasFailedExit || FAILURE_RE.test(output.text) || hasOsPermissionError
 
   if (hasSuccessfulExit || SUCCESS_RE.test(output.text)) return "succeeded"
