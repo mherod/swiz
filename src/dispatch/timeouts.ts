@@ -14,6 +14,9 @@
  */
 export const DISPATCH_BUDGET_SEC = 8
 
+/** Identity hooks perform serial authenticated network reads plus local signing. */
+export const GITHUB_IDENTITY_HOOK_TIMEOUT_SEC = 7
+
 export const DISPATCH_TIMEOUTS: Readonly<Record<string, number>> = {
   stop: DISPATCH_BUDGET_SEC,
   preToolUse: DISPATCH_BUDGET_SEC,
@@ -33,8 +36,9 @@ export const DISPATCH_TIMEOUTS: Readonly<Record<string, number>> = {
 
 /**
  * Optional rewrite of hook messages. It runs after the hooks and inside the
- * same dispatch, so it must fit the client deadline: 5s hook cap + 3s here =
- * the 8s the client waits. On expiry the original text is returned unchanged,
+ * same dispatch, so it must fit the client deadline: ordinary hooks use 5s +
+ * 3s here; identity-checked payloads use 7s + 3s. Both fit the installed 11s
+ * envelope. On expiry the original text is returned unchanged,
  * so a denial is never lost to a slow rewrite.
  */
 export const HOOK_CONTEXT_HUMANISE_TIMEOUT_MS = 3_000

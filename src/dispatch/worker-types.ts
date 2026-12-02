@@ -24,10 +24,11 @@ export const SIGKILL_GRACE_MS = 3_000
 /** Effective per-hook timeout: the hook's own value (or the default), never above the cap. */
 export function resolveHookTimeoutSec(
   timeoutSec?: number,
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, string | undefined> = process.env,
+  defaultCapSec: number = HOOK_TIMEOUT_CAP_SEC
 ): number {
   const override = Number.parseFloat(env.SWIZ_HOOK_TIMEOUT_CAP_SEC ?? "")
-  const capSec = Number.isFinite(override) && override > 0 ? override : HOOK_TIMEOUT_CAP_SEC
+  const capSec = Number.isFinite(override) && override > 0 ? override : defaultCapSec
   return Math.min(timeoutSec ?? DEFAULT_TIMEOUT, capSec)
 }
 

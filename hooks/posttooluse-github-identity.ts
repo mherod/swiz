@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "../src/dispatch/timeouts.ts"
 import type { SigningReceipt } from "../src/git-signing.ts"
 import { signingPostflight } from "../src/git-signing.ts"
 import {
@@ -73,7 +74,7 @@ const hook: SwizHook<Record<string, any>> = {
   name: "posttooluse-github-identity",
   event: "postToolUse",
   matcher: "Bash",
-  timeout: 5,
+  timeout: GITHUB_IDENTITY_HOOK_TIMEOUT_SEC,
   sideEffect: true,
   runDuringSkills: true,
   async run(input, context) {

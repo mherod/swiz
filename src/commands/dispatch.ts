@@ -464,7 +464,7 @@ async function dispatchPreparedRequest(prepared: PreparedDispatch): Promise<void
   if (daemonResponse.kind === "timeout") {
     process.stderr.write(
       `swiz daemon did not answer ${timing.canonicalEvent} within ` +
-        `${daemonClientTimeoutMs(timing.canonicalEvent)}ms; allowing without local re-run\n`
+        `${daemonClientTimeoutMs(timing.canonicalEvent, payloadStr)}ms; allowing without local re-run\n`
     )
     writeResponse(guidance ?? {})
     return

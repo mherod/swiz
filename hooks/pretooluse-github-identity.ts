@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "../src/dispatch/timeouts.ts"
 import { signingPreflight } from "../src/git-signing.ts"
 import {
   type GithubInvocation,
@@ -46,7 +47,7 @@ const hook: SwizShellHook = {
   name: "pretooluse-github-identity",
   event: "preToolUse",
   matcher: "Bash",
-  timeout: 5,
+  timeout: GITHUB_IDENTITY_HOOK_TIMEOUT_SEC,
   async run(input, context) {
     if (!isShellTool(input.tool_name ?? "")) return {}
     try {

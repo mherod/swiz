@@ -1,8 +1,13 @@
 /** Lightweight transport shared by both CLI entry points; no manifest or engine imports. */
+import { identityHookApplies, identityTimeoutResponse } from "../github-hook-identity.ts"
 import { swizDaemonCircuitPath } from "../temp-paths.ts"
 import { detectTerminal } from "../utils/terminal-detection.ts"
 import { GIT_HOOK_EVENTS } from "./git-hook-events.ts"
-import { dispatchTimeoutSeconds } from "./timeouts.ts"
+import {
+  dispatchTimeoutSeconds,
+  GITHUB_IDENTITY_HOOK_TIMEOUT_SEC,
+  HOOK_CONTEXT_HUMANISE_TIMEOUT_MS,
+} from "./timeouts.ts"
 
 const BACKOFF_MS = 30_000
 let lastDaemonFailureAt = 0
@@ -33,7 +38,10 @@ export function resetDaemonBackoff(): void {
  * because the daemon was slow. Agent tool hooks are allowed instead, which
  * avoids a second execution inside the agent's own hook deadline.
  */
-export function daemonDispatchPolicy(canonicalEvent: string): {
+export function daemonDispatchPolicy(
+  canonicalEvent: string,
+  payloadStr?: string
+): {
   timeoutMs: number
   timeoutFallback: "local" | "allow"
 } {
@@ -43,13 +51,15 @@ export function daemonDispatchPolicy(canonicalEvent: string): {
     canonicalEvent === "subagentStop" ||
     GIT_HOOK_EVENTS.has(canonicalEvent)
   return {
-    timeoutMs: Math.max(1000, budgetMs - 3000),
+    timeoutMs: identityHookApplies(canonicalEvent, payloadStr)
+      ? GITHUB_IDENTITY_HOOK_TIMEOUT_SEC * 1000 + HOOK_CONTEXT_HUMANISE_TIMEOUT_MS
+      : Math.max(1000, budgetMs - 3000),
     timeoutFallback: keepsChecks ? "local" : "allow",
   }
 }
 
-export function daemonClientTimeoutMs(canonicalEvent: string): number {
-  return daemonDispatchPolicy(canonicalEvent).timeoutMs
+export function daemonClientTimeoutMs(canonicalEvent: string, payloadStr?: string): number {
+  return daemonDispatchPolicy(canonicalEvent, payloadStr).timeoutMs
 }
 
 export type DaemonDispatchResult =
@@ -222,7 +232,7 @@ async function requestDaemonDispatch(
   const controller = new AbortController()
   const timer = setTimeout(
     () => controller.abort(),
-    options.timeoutMs ?? daemonClientTimeoutMs(canonicalEvent)
+    options.timeoutMs ?? daemonClientTimeoutMs(canonicalEvent, payloadStr)
   )
   try {
     const response = await (options.fetch ?? fetch)(
@@ -252,6 +262,16 @@ async function requestDaemonDispatch(
   }
 }
 
+function preserveIdentityTimeoutDenial(
+  result: DaemonDispatchResult,
+  canonicalEvent: string,
+  payloadStr: string
+): DaemonDispatchResult {
+  if (result.kind !== "timeout") return result
+  const denial = identityTimeoutResponse(canonicalEvent, payloadStr)
+  return denial ? { kind: "response", response: denial } : result
+}
+
 export async function tryDaemonDispatch(
   canonicalEvent: string,
   hookEventName: string,
@@ -261,10 +281,16 @@ export async function tryDaemonDispatch(
   if (daemonUnavailable()) return { kind: "unavailable" }
   const circuitPath = resolveCircuitPath(options)
   const entry = circuitPath ? await enterCircuit(circuitPath) : null
-  if (entry?.mode === "open") return { kind: "timeout", skipped: true }
+  if (entry?.mode === "open") {
+    return preserveIdentityTimeoutDenial(
+      { kind: "timeout", skipped: true },
+      canonicalEvent,
+      payloadStr
+    )
+  }
   const result = await requestDaemonDispatch(canonicalEvent, hookEventName, payloadStr, options)
   if (circuitPath && entry) await settleCircuit(circuitPath, entry, result.kind)
-  return result
+  return preserveIdentityTimeoutDenial(result, canonicalEvent, payloadStr)
 }
 
 const ENV_PATTERNS = [

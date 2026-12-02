@@ -28,6 +28,7 @@ import {
 } from "../dispatch/incoming-capture.ts"
 import { tryInstallRegistryFastPath } from "../dispatch/install-registry-fast-path.ts"
 import { normalizeAgentHookPayload } from "../dispatch/payload-normalize.ts"
+import { identityHookApplies, identityTimeoutResponse } from "../github-hook-identity.ts"
 
 export { daemonClientTimeoutMs } from "../dispatch/daemon-client.ts"
 
@@ -143,7 +144,8 @@ function reportGitHookBlock(canonicalEvent: string, response: unknown): boolean 
 async function executeLocalFallback(
   canonicalEvent: string,
   hookEventName: string,
-  payload: Record<string, any>
+  payload: Record<string, any>,
+  signal: AbortSignal
 ): Promise<Record<string, any>> {
   const [
     { CONFIGURABLE_AGENTS },
@@ -169,6 +171,7 @@ async function executeLocalFallback(
       hookEventName,
       payloadStr,
       preParsedPayload: payload,
+      signal,
     })
     response = result.response
     if (result.timing.hookCount > 0 || Object.keys(result.response).length > 0) {
@@ -197,24 +200,36 @@ async function runLocalFallbackWithinBudget(
   canonicalEvent: string,
   hookEventName: string,
   payload: Record<string, any>,
-  guidance: Record<string, any> | null
+  guidance: Record<string, any> | null,
+  daemonElapsedMs: number
 ): Promise<Record<string, any> | null> {
-  const budgetMs = daemonClientTimeoutMs(canonicalEvent)
+  const payloadStr = JSON.stringify(payload)
+  const budgetMs = daemonClientTimeoutMs(canonicalEvent, payloadStr)
+  const remainingMs = identityHookApplies(canonicalEvent, payloadStr)
+    ? Math.max(0, budgetMs - daemonElapsedMs)
+    : budgetMs
+  const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const expired = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), budgetMs)
+    timer = setTimeout(() => {
+      controller.abort()
+      resolve(null)
+    }, remainingMs)
   })
-  const local = executeLocalFallback(canonicalEvent, hookEventName, payload)
+  const local = executeLocalFallback(canonicalEvent, hookEventName, payload, controller.signal)
   const outcome = await Promise.race([local, expired])
   clearTimeout(timer)
   if (outcome !== null) return outcome
   // The caller exits next, so the abandoned run cannot write a second response.
   local.catch(() => {})
+  const identityDenial = identityTimeoutResponse(canonicalEvent, payloadStr)
   process.stderr.write(
-    `swiz local dispatch for ${canonicalEvent} exceeded ${budgetMs}ms; allowing without waiting further\n`
+    `swiz local dispatch for ${canonicalEvent} exceeded its remaining ${Math.round(remainingMs)}ms; ` +
+      (identityDenial ? "blocking unverified identity\n" : "allowing without waiting further\n")
   )
   const { didWriteDispatchResponse } = await import("../dispatch/cli-output.ts")
-  if (!didWriteDispatchResponse()) process.stdout.write(`${JSON.stringify(guidance ?? {})}\n`)
+  if (!didWriteDispatchResponse())
+    process.stdout.write(`${JSON.stringify(identityDenial ?? guidance ?? {})}\n`)
   return null
 }
 
@@ -309,13 +324,14 @@ async function preparePayload(
 function writeDaemonTimeout(
   canonicalEvent: string,
   guidance: Record<string, any> | null,
+  payloadStr: string,
   skipped?: boolean
 ): void {
   process.stderr.write(
     skipped
       ? `swiz daemon timed out on a recent dispatch; skipping it for ${canonicalEvent} ` +
           "and allowing without local re-run\n"
-      : `swiz daemon did not answer ${canonicalEvent} within ${daemonClientTimeoutMs(canonicalEvent)}ms; allowing without local re-run\n`
+      : `swiz daemon did not answer ${canonicalEvent} within ${daemonClientTimeoutMs(canonicalEvent, payloadStr)}ms; allowing without local re-run\n`
   )
   process.stdout.write(`${JSON.stringify(guidance ?? {})}\n`)
 }
@@ -341,6 +357,7 @@ export async function runThinDispatch(
     }
 
     const guidance = await prepareDependencyGuidance(canonicalEvent, hookEventName, payload)
+    const daemonStarted = performance.now()
     const result = await tryDaemonDispatch(canonicalEvent, hookEventName, JSON.stringify(payload))
     if (result.kind === "response") {
       const response = sanitizeHookOutputForCurrentAgent(
@@ -354,7 +371,7 @@ export async function runThinDispatch(
       result.kind === "timeout" &&
       daemonDispatchPolicy(canonicalEvent).timeoutFallback === "allow"
     ) {
-      writeDaemonTimeout(canonicalEvent, guidance, result.skipped)
+      writeDaemonTimeout(canonicalEvent, guidance, JSON.stringify(payload), result.skipped)
       return
     }
 
@@ -362,7 +379,8 @@ export async function runThinDispatch(
       canonicalEvent,
       hookEventName,
       payload,
-      guidance
+      guidance,
+      performance.now() - daemonStarted
     )
     process.exit(reportGitHookBlock(canonicalEvent, localResponse) ? 1 : 0)
   } catch (err) {

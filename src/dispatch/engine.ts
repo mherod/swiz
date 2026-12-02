@@ -32,6 +32,7 @@ import { hasNonEmptyHookOutput, messageFromUnknownError } from "../utils/hook-js
 import { getHookSpecificOutput } from "../utils/hook-specific-output.ts"
 import { spawnWithTimeout } from "../utils/process-utils.ts"
 import { isWithinCooldown, markHookCooldown } from "./filters.ts"
+import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "./timeouts.ts"
 import { getWorkerPool } from "./worker-pool.ts"
 import {
   classifyHookOutput,
@@ -286,8 +287,13 @@ export interface HookRunResult {
   execution: HookExecution
 }
 
-function getConfiguredTimeoutSec(timeoutSec?: number): number {
-  const baseTimeoutSec = resolveHookTimeoutSec(timeoutSec)
+function getConfiguredTimeoutSec(timeoutSec?: number, inlineHookName?: string): number {
+  const identityCap =
+    inlineHookName === "pretooluse-github-identity" ||
+    inlineHookName === "posttooluse-github-identity"
+      ? GITHUB_IDENTITY_HOOK_TIMEOUT_SEC
+      : undefined
+  const baseTimeoutSec = resolveHookTimeoutSec(timeoutSec, process.env, identityCap)
   const testTimeoutSec = process.env.SWIZ_TEST_HOOK_TIMEOUT_SEC
     ? parseInt(process.env.SWIZ_TEST_HOOK_TIMEOUT_SEC, 10)
     : 0
@@ -498,7 +504,10 @@ function createSkippedExecution(
   skipReason: SkipReason
 ): HookExecution {
   const now = Date.now()
-  const timeoutSec = getConfiguredTimeoutSec(getHookTimeout(hook))
+  const timeoutSec = getConfiguredTimeoutSec(
+    getHookTimeout(hook),
+    isInlineHookDef(hook) ? hook.hook.name : undefined
+  )
   return {
     file: hookIdentifier(hook),
     ...(matcher && { matcher }),
@@ -682,11 +691,17 @@ async function runInlineHook(
 ): Promise<HookRunResult> {
   if (signal?.aborted) {
     const now = Date.now()
-    return buildAbortedResult(hook.name, now, now, getConfiguredTimeoutSec(hook.timeout), null)
+    return buildAbortedResult(
+      hook.name,
+      now,
+      now,
+      getConfiguredTimeoutSec(hook.timeout, hook.name),
+      null
+    )
   }
 
   const startTime = Date.now()
-  const configuredTimeoutSec = getConfiguredTimeoutSec(hook.timeout)
+  const configuredTimeoutSec = getConfiguredTimeoutSec(hook.timeout, hook.name)
   const timeoutMs = configuredTimeoutSec * 1000
 
   // In-process code cannot be killed, so the timeout is enforced by abandoning
@@ -786,7 +801,10 @@ function createAbortedExecution(
   hook: HookDef,
   now: number = Date.now()
 ): HookExecution {
-  const timeoutSec = getConfiguredTimeoutSec(getHookTimeout(hook))
+  const timeoutSec = getConfiguredTimeoutSec(
+    getHookTimeout(hook),
+    isInlineHookDef(hook) ? hook.hook.name : undefined
+  )
   return {
     file: id,
     startTime: now,

@@ -1,9 +1,12 @@
 /** Narrow shell recognition and shared pre/post signing receipts. */
 import { basename } from "node:path"
+import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "./dispatch/timeouts.ts"
 import type { SigningReceipt } from "./git-signing.ts"
 import type { IdentityOptions } from "./github-identity.ts"
-import type { JsonLike } from "./schemas.ts"
+import type { HookOutput, JsonLike } from "./schemas.ts"
+import { isShellTool } from "./tool-matchers.ts"
 import { shellInvocations } from "./utils/dependency-commands.ts"
+import { hsoPostToolUseDenyBlock, hsoPreToolUseDeny } from "./utils/hook-specific-output.ts"
 
 export interface GithubInvocation {
   kind: "commit" | "github" | "config"
@@ -210,8 +213,11 @@ export function identityRecovery(error: Error): string {
 }
 
 export function identityHookSignal(signal?: AbortSignal): AbortSignal {
-  // Leave 500ms for denial output and cleanup inside the dispatcher's 5s cap.
-  return AbortSignal.any([AbortSignal.timeout(4_500), ...(signal ? [signal] : [])])
+  // Leave 500ms for denial output and subprocess cleanup before the inline cap.
+  return AbortSignal.any([
+    AbortSignal.timeout(GITHUB_IDENTITY_HOOK_TIMEOUT_SEC * 1000 - 500),
+    ...(signal ? [signal] : []),
+  ])
 }
 
 export function commitDidNotComplete(response: ResponseValue): boolean {
@@ -227,4 +233,43 @@ export function commitDidNotComplete(response: ResponseValue): boolean {
 
 export function identityHookTargets(input: ReceiptInput): GithubInvocation[] {
   return githubInvocations(input.tool_input?.command ?? "", input.cwd ?? process.cwd())
+}
+
+function postflightApplies(targets: GithubInvocation[], response: ResponseValue): boolean {
+  const target = targets.find((item) => item.kind !== "github")
+  return target?.kind === "config" || (target?.kind === "commit" && !!createdCommitSha(response))
+}
+
+/** Share the hook's command recognition with transport deadline selection. */
+export function identityHookApplies(canonicalEvent: string, payloadStr?: string): boolean {
+  if (!payloadStr || !["preToolUse", "postToolUse"].includes(canonicalEvent)) return false
+  try {
+    const input = JSON.parse(payloadStr) as ReceiptInput & {
+      tool_name?: string
+      tool_response?: ResponseValue
+    }
+    if (!isShellTool(input.tool_name ?? "")) return false
+    const targets = identityHookTargets(input)
+    if (canonicalEvent === "preToolUse") return targets.some((target) => target.kind !== "config")
+    return postflightApplies(targets, input.tool_response)
+  } catch {
+    // Invalid/unsafe commands are rejected immediately by the hook itself.
+    return false
+  }
+}
+
+/** A transport deadline cannot turn unfinished authentication into permission. */
+export function identityTimeoutResponse(
+  canonicalEvent: string,
+  payloadStr: string
+): HookOutput | null {
+  if (!identityHookApplies(canonicalEvent, payloadStr)) return null
+  const reason = identityRecovery(
+    new Error(
+      "GitHub identity verification did not finish before the dispatch deadline. Authentication/signing remains unverified."
+    )
+  )
+  return canonicalEvent === "preToolUse"
+    ? { hookSpecificOutput: hsoPreToolUseDeny(reason) }
+    : { decision: "block", reason, hookSpecificOutput: hsoPostToolUseDenyBlock(reason) }
 }

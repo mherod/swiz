@@ -31,6 +31,76 @@ describe("daemonClientTimeoutMs", () => {
 })
 
 describe("runThinDispatch daemon timeout", () => {
+  test.each([
+    0, 3_000,
+  ])("local identity fallback preserves a denial after %ims daemon delay", async (daemonDelayMs) => {
+    const tempDir = await mkdtemp(join(tmpdir(), "swiz-identity-fallback-"))
+    tempDirs.push(tempDir)
+    const preload = join(tempDir, "slow-identity.ts")
+    const entry = join(tempDir, "thin-dispatch.ts")
+    await Bun.write(
+      entry,
+      `import { runThinDispatch } from ${JSON.stringify(join(import.meta.dir, "dispatch-bootstrap.ts"))}
+await runThinDispatch(["preToolUse", "PreToolUse"])`
+    )
+    await Bun.write(
+      preload,
+      `import { spyOn } from "bun:test"
+import * as execution from ${JSON.stringify(join(import.meta.dir, "../dispatch/execute.ts"))}
+spyOn(execution, "executeDispatch").mockImplementation(async () => {
+  await Bun.sleep(8_200)
+  return {
+    response: { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Identity remains unverified." } },
+    timing: { route: "preToolUse", stages: {}, hookCount: 1 },
+  }
+})`
+    )
+    const server = Bun.serve({
+      port: 0,
+      fetch: async () => {
+        await Bun.sleep(daemonDelayMs)
+        return new Response("unavailable", { status: 503 })
+      },
+    })
+    try {
+      const started = performance.now()
+      const proc = Bun.spawn(["bun", "--preload", preload, entry], {
+        cwd: tempDir,
+        stdin: new Blob([
+          JSON.stringify({
+            session_id: crypto.randomUUID(),
+            cwd: tempDir,
+            _agent: "claude",
+            tool_name: "Bash",
+            tool_input: { command: "git push" },
+          }),
+        ]),
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          ...process.env,
+          HOME: tempDir,
+          SWIZ_DIRECT: "1",
+          SWIZ_NO_DAEMON: "",
+          SWIZ_DAEMON_PORT: String(server.port),
+          AI_TEST_NO_BACKEND: "1",
+        },
+      })
+      const [stdout, stderr] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ])
+      await proc.exited
+      expect(proc.exitCode).toBe(0)
+      expect(stderr).not.toContain("allowing without waiting")
+      expect(JSON.parse(stdout.trim()).hookSpecificOutput.permissionDecision).toBe("deny")
+      expect(performance.now() - started).toBeLessThan(11_000)
+      if (daemonDelayMs) expect(stderr).toContain("blocking unverified identity")
+    } finally {
+      await server.stop(true)
+    }
+  }, 15_000)
+
   for (const [event, hookEventName] of [
     ["stop", "Stop"],
     ["subagentStop", "SubagentStop"],
