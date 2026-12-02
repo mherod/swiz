@@ -17,7 +17,7 @@ export interface LaunchAgentRuntime {
   getUid(): number
 }
 
-const launchAgentRuntime: LaunchAgentRuntime = {
+export const launchAgentRuntime: LaunchAgentRuntime = {
   async run(command) {
     const proc = Bun.spawn(command, {
       stdout: "pipe",

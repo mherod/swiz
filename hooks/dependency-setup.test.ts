@@ -139,7 +139,6 @@ describe("dependency copy preflight", () => {
     "cd /elsewhere && ditto source/node_modules target/node_modules",
     "env -C /elsewhere ditto source/node_modules target/node_modules",
     "npm install --offline",
-    "bun install --registry=https://registry.example",
   ])("leaves unrelated or unresolved command untouched: %s", async (command) => {
     expect(dependencyCopies(command, "/project")).toEqual([])
     expect(
@@ -154,6 +153,48 @@ describe("dependency copy preflight", () => {
         "/project"
       )
     ).toEqual([{ source: "/source/node_modules", destination: "/target/node_modules" }])
+  })
+})
+
+describe("offline-first install guidance", () => {
+  test.each([
+    "bun install --frozen-lockfile --registry=https://registry.example",
+    "pnpm add alpha --registry=https://registry.example",
+    "npx --registry=https://registry.example cowsay",
+    "pnpm --registry=https://registry.example dlx cowsay",
+    "bunx --registry=https://registry.example cowsay",
+    "YARN_NPM_REGISTRY_SERVER=https://registry.example yarn install",
+  ])("advises before an allowed online invocation: %s", async (command) => {
+    const output = await preflight(command, await tmp.create())
+    expect(output.hookSpecificOutput?.permissionDecision).toBe("allow")
+    const advice = output.systemMessage ?? ""
+    expect(advice).toContain("Prefer offline installs or ditto first")
+    expect(advice.indexOf("strict offline mode")).toBeLessThan(
+      advice.indexOf("use an already-authorized command-scoped registry")
+    )
+    expect(advice).toContain("Preserve lifecycle scripts and Git hooks")
+  })
+
+  test.each([
+    "bun install --offline --registry=https://registry.example",
+    "npm ci --offline",
+    "YARN_ENABLE_NETWORK=0 yarn install",
+    "bunx --no-install cowsay",
+    "npx --offline cowsay",
+    "echo 'bun install --registry=https://registry.example'",
+    "bun test",
+  ])("does not nag an offline or unrelated command: %s", async (command) => {
+    expect(await preflight(command, await tmp.create())).toEqual({})
+  })
+
+  test("a cache miss considers a compatible copy before fetching", () => {
+    const advice = dependencyRecoveryAdvice(
+      "pnpm install --offline",
+      "ERR_PNPM_NO_OFFLINE_META"
+    ).join("\n")
+    expect(advice).toContain("copy its whole node_modules tree with ditto")
+    expect(advice.indexOf("with ditto")).toBeLessThan(advice.indexOf("If a fetch is needed"))
+    expect(advice).toContain("Do not silently switch an offline request to an online install")
   })
 })
 
@@ -240,6 +281,8 @@ describe("dependency failure diagnosis", () => {
       "Git-hook preparation did not complete"
     )
     expect(output.hookSpecificOutput?.additionalContext).toContain("normal prepare command")
+    expect(output.hookSpecificOutput?.additionalContext).toContain("SwizBoomerang prepare")
+    expect(output.hookSpecificOutput?.additionalContext).toContain("does not grant permissions")
   })
 
   test("a successful SWC step does not misclassify a later Git permission failure", () => {

@@ -12,6 +12,7 @@ import {
   type DependencyCopy,
   dependencyCopies,
   dependencyCopyMismatches,
+  dependencyInstallPreflightAdvice,
 } from "../src/utils/dependency-setup.ts"
 import { gitLfsPreflightAdvice } from "../src/utils/git-lfs-setup.ts"
 
@@ -26,6 +27,13 @@ async function copyDenial(copies: DependencyCopy[]) {
   return null
 }
 
+function preflightReason(hasCopies: boolean, hasInstall: boolean): string {
+  if (hasCopies) return "No dependency-input mismatch was detected in the readable files."
+  return hasInstall
+    ? "Prefer offline dependency setup before registry access."
+    : "Git LFS setup preflight."
+}
+
 const hook: SwizShellHook = {
   name: "pretooluse-dependency-setup",
   event: "preToolUse",
@@ -38,13 +46,12 @@ const hook: SwizShellHook = {
     const copies = dependencyCopies(command, cwd)
     const denied = await copyDenial(copies)
     if (denied) return denied
-    const advice = await gitLfsPreflightAdvice(command, cwd)
+    const installAdvice = dependencyInstallPreflightAdvice(command)
+    const advice = [...installAdvice, ...(await gitLfsPreflightAdvice(command, cwd))]
     if (copies.length) advice.unshift(COPY_RECOVERY)
     if (!advice.length) return {}
     return preToolUseAllowWithContext(
-      copies.length
-        ? "No dependency-input mismatch was detected in the readable files."
-        : "Git LFS setup preflight.",
+      preflightReason(copies.length > 0, installAdvice.length > 0),
       advice.join("\n\n"),
       { rephrase: false }
     )

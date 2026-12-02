@@ -17,6 +17,7 @@ import { appendFile, mkdir } from "node:fs/promises"
 import { dirname } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { z } from "zod"
+import { type BoomerangToolResult, boomerangTool, renderBoomerangResult } from "./boomerang.ts"
 import { type Deadline, type TaskDeadlineInput, taskDeadlineSchema } from "./deadlines/model.ts"
 import {
   bindTaskDeadline,
@@ -93,6 +94,7 @@ export interface McpToolResult {
     fileOwnership?: FileOwnershipResult
     deadlines?: Deadline[]
     deadlineHistory?: Array<{ deadline: Deadline; reason: string }>
+    boomerang?: BoomerangToolResult
   }
 }
 
@@ -104,6 +106,7 @@ export const MCP_TOOL_NAMES = [
   "SkillQuery",
   "FileOwnership",
   "Deadline",
+  "SwizBoomerang",
 ] as const
 export const mcpToolNameSchema = z.enum(MCP_TOOL_NAMES)
 export type McpToolName = z.infer<typeof mcpToolNameSchema>
@@ -629,6 +632,23 @@ function runFileOwnershipTool(input: McpToolInput, cwd: string): McpToolResult {
   }
 }
 
+async function runBoomerangTool(input: McpToolInput, cwd: string): Promise<McpToolResult> {
+  try {
+    const result = await boomerangTool(input, cwd)
+    const summary = renderBoomerangResult(result)
+    const failed =
+      result.state === "finished" &&
+      (result.receipt.exitCode !== 0 || result.receipt.cleanup === "failed")
+    return {
+      ...textResult(summary),
+      ...(failed ? { isError: true } : {}),
+      structuredContent: { summary, boomerang: result },
+    }
+  } catch (error) {
+    return errorResult(`SwizBoomerang failed: ${messageFromUnknownError(error)}`)
+  }
+}
+
 /** Execute one MCP tool call. Shared by the daemon route and the stdio fallback. */
 export async function runMcpTool(
   tool: McpToolName,
@@ -654,5 +674,7 @@ export async function runMcpTool(
       } catch (error) {
         return errorResult(`Deadline failed: ${messageFromUnknownError(error)}`)
       }
+    case "SwizBoomerang":
+      return runBoomerangTool(input, cwd)
   }
 }

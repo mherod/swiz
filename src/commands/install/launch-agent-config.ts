@@ -2,6 +2,7 @@ import { mkdir } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { getHomeDir } from "../../home.ts"
+import { type PlistValue, renderLaunchAgentPlist } from "../../launch-agent-plist.ts"
 import {
   bootoutLaunchAgent,
   bootstrapLaunchAgent,
@@ -18,7 +19,7 @@ import { writeWithBackup } from "./file-helpers.ts"
 // render it as a plist, compare it with what is installed, and (re)load it in
 // the user's GUI domain only when something changed.
 
-export type PlistValue = string | number | boolean | string[] | Record<string, string>
+export { type PlistValue, renderLaunchAgentPlist } from "../../launch-agent-plist.ts"
 
 /** A LaunchAgent config whose log files live in directories created on install. */
 export type LaunchAgentConfig = Record<string, PlistValue> & {
@@ -49,37 +50,6 @@ export type LaunchAgentFileAction =
   | "reload"
   | "load"
   | "remove"
-
-function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;")
-}
-
-function plistValue(value: PlistValue): string {
-  if (typeof value === "string") return `<string>${escapeXml(value)}</string>`
-  if (typeof value === "number") return `<integer>${value}</integer>`
-  if (typeof value === "boolean") return value ? "<true/>" : "<false/>"
-  if (Array.isArray(value)) return `<array>${value.map(plistValue).join("\n")}</array>`
-  return `<dict>${plistEntries(value)}</dict>`
-}
-
-function plistEntries(config: Record<string, PlistValue>): string {
-  return Object.entries(config)
-    .map(([key, value]) => `<key>${escapeXml(key)}</key>\n${plistValue(value)}`)
-    .join("\n")
-}
-
-export function renderLaunchAgentPlist(config: Record<string, PlistValue>): string {
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-${plistEntries(config)}
-</dict></plist>\n`
-}
 
 export async function inspectLaunchAgentFile(
   config: LaunchAgentConfig,

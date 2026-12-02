@@ -144,6 +144,18 @@ export async function dependencyCopyMismatches(copy: DependencyCopy): Promise<st
 export const COPY_RECOVERY =
   "Use a checkout with matching lockfile, dependency manifests, package-manager/runtime versions and platform. Copy whole node_modules directory trees with ditto; copying individual symlinks can dereference them. Verify workspace links resolve inside the destination, then run the project's normal frozen offline relink against its existing store if required. Preserve lifecycle scripts and Git hooks."
 
+export const OFFLINE_INSTALL_FIRST =
+  "Prefer offline installs or ditto first: use the project's pinned package manager with strict offline mode and its original lockfile constraints, or reuse compatible dependencies from an existing worktree checkout with ditto. Check the existing store and registry-specific metadata cache before fetching. --prefer-offline and --frozen-lockfile alone can still access the network. If these methods cannot supply the required dependencies, use an already-authorized command-scoped registry; do not repeat an offline attempt whose missing inputs have not changed."
+
+/** Advice also reaches allowed online installs, before any registry access. */
+export function dependencyInstallPreflightAdvice(command: string): string[] {
+  const online = shellInvocations(command).some((invocation) => {
+    const install = packageInstall(invocation)
+    return install && !install.offline && install.explicitRegistry
+  })
+  return online ? [OFFLINE_INSTALL_FIRST, COPY_RECOVERY] : []
+}
+
 function dependencyInvocation(invocation: ShellInvocation): boolean {
   if (packageInstall(invocation)) return true
   const [exe, ...args] = invocation.args
@@ -190,7 +202,7 @@ function registryRecoveryAdvice(output: string): string[] {
     )
   ) {
     advice.push(
-      `Registry TLS verification failed. Keep certificate verification enabled and inspect the configured registry/CA. Use an authorized command-scoped registry, or reuse compatible dependencies with ditto/offline cache. A TLS failure alone is not evidence that sandbox escalation will help; do not retry unchanged or bypass a security-policy denial. ${REGISTRY_AUTHORIZATION}`
+      `Registry TLS verification failed. Keep certificate verification enabled and inspect the configured registry/CA. ${OFFLINE_INSTALL_FIRST} A TLS failure alone is not evidence that sandbox escalation will help; do not retry unchanged or bypass a security-policy denial. ${REGISTRY_AUTHORIZATION}`
     )
   } else if (
     /ERR_PNPM_(?:RESOLVING_NPM_RESOLVER_NETWORK_ERROR|META_FETCH_FAIL)|fetch(?:ing)? metadata|registry/i.test(
@@ -201,7 +213,7 @@ function registryRecoveryAdvice(output: string): string[] {
     )
   ) {
     advice.push(
-      `Registry metadata transport failed. A TLS handshake EOF or connection reset does not by itself establish a certificate error or a sandbox denial. Check the effective registry and the failing host; avoid unchanged retries or disabling certificate checks. Use an already-authorized command-scoped registry when appropriate, or a compatible offline cache. ${REGISTRY_AUTHORIZATION}`
+      `Registry metadata transport failed. A TLS handshake EOF or connection reset does not by itself establish a certificate error or a sandbox denial. Check the effective registry and the failing host; avoid unchanged retries or disabling certificate checks. ${OFFLINE_INSTALL_FIRST} ${REGISTRY_AUTHORIZATION}`
     )
   }
   if (
@@ -213,7 +225,7 @@ function registryRecoveryAdvice(output: string): string[] {
       ? " Missing registry metadata is distinct from missing package tarballs: copied node_modules and a populated content store do not prove the pinned manager has metadata cached for this registry. Check the package-manager version and registry-specific metadata cache before selecting a repair."
       : " Reuse a compatible checkout or the correct existing store."
     advice.push(
-      `The offline cache is incomplete.${metadata} If a fetch is needed, retain the pinned versions and use the chosen explicit registry within existing authorization, then retry the intended operation with its original lockfile constraints. Do not silently switch an offline request to an online install. --lockfile-only can still need metadata and does not install dependencies or repair workspace links; verify the lockfile diff and normal dependency setup separately. ${REGISTRY_AUTHORIZATION}`
+      `The offline cache is incomplete.${metadata} Before fetching, check for a compatible existing worktree and copy its whole node_modules tree with ditto. ${COPY_RECOVERY} If a fetch is needed, retain the pinned versions and use the chosen explicit registry within existing authorization, then retry the intended operation with its original lockfile constraints. Do not silently switch an offline request to an online install. --lockfile-only can still need metadata and does not install dependencies or repair workspace links; verify the lockfile diff and normal dependency setup separately. ${REGISTRY_AUTHORIZATION}`
     )
   }
   return advice
@@ -250,7 +262,7 @@ export function dependencyRecoveryAdvice(command: string, response: unknown): st
     )
   ) {
     advice.push(
-      "Git-hook preparation did not complete, even if the package command exited 0. Inspect the effective core.hooksPath and verify the expected hook launchers exist. Preserve managed hooks such as PushPatrol; never unset their path or use force/reset/no-verify to bypass them. Retry the normal prepare command with the exact required Git-config permission when authorized, then verify the generated entrypoints before committing."
+      "Git-hook preparation did not complete, even if the package command exited 0. Inspect the effective core.hooksPath and verify the expected hook launchers exist. Preserve managed hooks such as PushPatrol; never unset their path or use force/reset/no-verify to bypass them. Retry the normal prepare command with the exact required Git-config permission when authorized, then verify the generated entrypoints before committing. If an authorized command needs a same-user macOS LaunchAgent context, SwizBoomerang prepare returns an exact command for the normal native terminal approval path; collect its exit status and cleanup receipt afterward. It does not grant permissions or override a denial."
     )
   }
   if (

@@ -61,6 +61,11 @@ describe("install registry requirement", () => {
     "echo `yarn install`",
     "bun \\\n install",
     "bun install --prefer-offline",
+    "swiz boomerang -- /opt/homebrew/bin/bun install",
+    "swiz boomerang --cwd /project --timeout 30 -- /usr/local/bin/pnpm add alpha",
+    "swiz boomerang --env npm_config_registry=https://registry.example -- /bin/sh -c 'env -i npm install'",
+    "npm_config_registry=https://registry.example swiz boomerang -- /usr/local/bin/npm install",
+    "swiz boomerang --env NOTE=--offline -- /usr/local/bin/bunx cowsay",
     "pnpm install --frozen-lockfile",
     "npm install --offline=false",
     "npm install --offline false",
@@ -105,6 +110,13 @@ describe("install registry requirement", () => {
 
   test.each([
     "npm install --registry=https://registry.example",
+    "swiz boomerang -- /opt/homebrew/bin/bun install --offline",
+    "swiz boomerang -- /usr/local/bin/npm install --registry=https://registry.example",
+    "swiz boomerang --env npm_config_registry=https://registry.example -- /usr/local/bin/npx cowsay",
+    "swiz boomerang --env YARN_ENABLE_NETWORK=0 -- /usr/local/bin/yarn install",
+    "swiz boomerang -- /bin/echo 'npm install'",
+    "echo 'swiz boomerang -- /usr/local/bin/npm install'",
+    "swiz boomerang --help",
     "npm --registry https://registry.example ci",
     "yarn install --registry='https://registry.example'",
     "pnpm --filter app add lodash --registry https://registry.example",
@@ -321,6 +333,13 @@ describe("install registry hook integration", () => {
     expect(reason).toContain("before the package")
     expect(reason).toContain("bunx --no-install")
     expect(reason).toContain("does not require fresh approval")
+    expect(reason).toContain("Prefer offline installs or ditto first")
+    expect(reason.indexOf("Offline installs are allowed")).toBeLessThan(
+      reason.indexOf("Use --registry=")
+    )
+    expect(reason.indexOf('ditto "/path/to/existing-worktree')).toBeLessThan(
+      reason.indexOf("Use --registry=")
+    )
   })
 
   test("ignores non-shell tools", async () => {

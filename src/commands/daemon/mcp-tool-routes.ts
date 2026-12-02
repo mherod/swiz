@@ -30,6 +30,7 @@ const PROJECT_TOOLS: ReadonlySet<McpToolName> = new Set([
   "TaskList",
   "FileOwnership",
   "Deadline",
+  "SwizBoomerang",
 ])
 
 /**

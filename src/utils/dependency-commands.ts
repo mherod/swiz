@@ -434,6 +434,25 @@ function shellCommandBody(args: string[]): string | null {
   return flagIndex < 0 ? null : (args[flagIndex + 1] ?? null)
 }
 
+/** Boomerang forwards only explicit --env values; the caller's environment is not inherited. */
+function boomerangChild(executable: string, args: string[]): ShellInvocation | null {
+  if (basename(executable) !== "swiz" || args[0] !== "boomerang") return null
+  const env = new Map<string, string>()
+  for (let index = 1; index < args.length; index++) {
+    const flag = args[index]!
+    if (flag === "--") return { args: args.slice(index + 1), env }
+    if (!["--request-id", "--cwd", "--timeout", "--env"].includes(flag)) return null
+    const value = args[++index]
+    if (value === undefined) return null
+    if (flag === "--env") {
+      const assignment = ASSIGNMENT_RE.exec(value)
+      if (!assignment) return null
+      env.set(assignment[1]!, assignment[2]!)
+    }
+  }
+  return null
+}
+
 function inspectTokens(
   tokens: string[],
   depth: number,
@@ -442,6 +461,8 @@ function inspectTokens(
   const unwrapped = unwrap(tokens, inheritedEnv)
   if (!unwrapped) return []
   const [executable, ...args] = unwrapped.args
+  const child = boomerangChild(executable ?? "", args)
+  if (child && depth < MAX_DEPTH) return inspectTokens(child.args, depth + 1, child.env)
   if (SHELLS.has(basename(executable ?? ""))) {
     const body = shellCommandBody(args)
     return body === null ? [unwrapped] : shellInvocations(body, depth + 1, unwrapped.env)

@@ -11,6 +11,11 @@ export const PUBLIC_TMP_ROOT = "/tmp"
 /** Sanitized incoming dispatch captures (raw bytes require `SWIZ_CAPTURE_INCOMING_RAW=1`). */
 export const SWIZ_INCOMING_ROOT = `${PUBLIC_TMP_ROOT}/swiz-incoming`
 
+/** Shared by the launchd-owned MCP daemon and the approved CLI's different TMPDIRs. */
+export function swizBoomerangRoot(uid: number): string {
+  return `${PUBLIC_TMP_ROOT}/swiz-boomerang-${uid}`
+}
+
 export function swizDispatchLogPath(): string {
   return `${TMP_ROOT}/swiz-dispatch.log`
 }

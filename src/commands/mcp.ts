@@ -3,6 +3,7 @@ import { readFileSync, unlinkSync, utimesSync, watch, writeFileSync } from "node
 import { dirname } from "node:path"
 import { z } from "zod"
 import { CHANNEL_DELIVERABLE_TRIGGERS } from "../auto-steer-store.ts"
+import { boomerangInputFields } from "../boomerang.ts"
 import { deadlineInputFields, taskDeadlineSchema } from "../deadlines/model.ts"
 import { fileOwnershipInputSchema, fileOwnershipResultSchema } from "../file-ownership-tool.ts"
 import {
@@ -958,6 +959,28 @@ export function registerDeadlineTool(server: McpToolServer, cwd: ToolCwd): void 
   )
 }
 
+export function registerBoomerangTool(server: McpToolServer, cwd: ToolCwd): void {
+  server.registerTool(
+    "SwizBoomerang",
+    {
+      title: "Prepare a temporary LaunchAgent command or collect its result",
+      description:
+        "prepare returns a transparent swiz boomerang command for your native terminal tool; it does not execute or approve it. " +
+        "Use the normal sandbox attempt and exact approved retry when justified; never bypass a platform or resource denial. " +
+        "The macOS CLI runs a bounded same-user temporary LaunchAgent, captures output and exit status, then verifies unload. " +
+        "collect reads its project-scoped receipt by requestId. Prefer offline installs or compatible ditto before an authorized explicit registry.",
+      inputSchema: boomerangInputFields,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    (input: McpToolInput) => executeProjectTool("SwizBoomerang", input, cwd)
+  )
+}
+
 async function serve(): Promise<void> {
   const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js")
   const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js")
@@ -990,6 +1013,7 @@ async function serve(): Promise<void> {
 
   registerFileOwnershipTool(server, toolCwd)
   registerDeadlineTool(server, toolCwd)
+  registerBoomerangTool(server, toolCwd)
 
   // Roots are known only after the client handshake, so the channel drain loop
   // (keyed by project) starts once the directory resolves and restarts when it moves.
