@@ -1,0 +1,648 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test"
+import { existsSync, lstatSync, mkdtempSync, readlinkSync, rmSync } from "node:fs"
+import { mkdir } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { parse, stringify } from "yaml"
+import { parsePmArgs, runPm } from "../pm.ts"
+import type { Lockfile, Manifest } from "./model.ts"
+import { authorization, type RegistryConfig } from "./project.ts"
+import { ScriptFailure } from "./scripts.ts"
+import { extractPackage, verifyIntegrity } from "./store.ts"
+
+interface FixturePackage {
+  manifest: Manifest & { name: string; version: string }
+  files?: Record<string, string>
+}
+let root: string
+let server: ReturnType<typeof Bun.serve> | undefined
+let registry: string
+let previousHome: string | undefined
+let requests: string[]
+const packages = new Map<string, FixturePackage>()
+const tarballs = new Map<string, Uint8Array>()
+
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), "swiz-pm-test-"))
+  previousHome = process.env.HOME
+  process.env.HOME = join(root, "home")
+  await mkdir(process.env.HOME, { recursive: true })
+  packages.clear()
+  tarballs.clear()
+  requests = []
+  await manifest({ name: "app", version: "1.0.0", private: true })
+  server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const path = decodeURIComponent(new URL(request.url).pathname.slice(1))
+      requests.push(path)
+      if (path.startsWith("tarballs/")) {
+        const bytes = tarballs.get(path.slice("tarballs/".length))
+        return bytes
+          ? new Response(bytes as Uint8Array<ArrayBuffer>)
+          : new Response("missing", { status: 404 })
+      }
+      const matching = [...packages.values()].filter((entry) => entry.manifest.name === path)
+      if (!matching.length) return new Response("missing", { status: 404 })
+      const versions = Object.fromEntries(
+        matching.map(({ manifest: pkg }) => {
+          const key = `${pkg.name}@${pkg.version}`
+          const bytes = tarballs.get(key)!
+          return [
+            pkg.version,
+            {
+              ...pkg,
+              dist: {
+                tarball: `${registry}tarballs/${encodeURIComponent(key)}`,
+                integrity: integrity(bytes),
+              },
+            },
+          ]
+        })
+      )
+      const latest = Object.keys(versions).sort((a, b) => Bun.semver.order(b, a))[0]
+      return Response.json({ name: path, "dist-tags": { latest }, versions })
+    },
+  })
+  registry = `http://127.0.0.1:${server.port}/`
+})
+
+afterEach(async () => {
+  await server?.stop(true)
+  if (previousHome === undefined) delete process.env.HOME
+  else process.env.HOME = previousHome
+  rmSync(root, { recursive: true, force: true })
+})
+
+function integrity(bytes: Uint8Array): string {
+  return `sha512-${new Bun.CryptoHasher("sha512").update(bytes).digest("base64")}`
+}
+
+async function publish(pkg: FixturePackage): Promise<void> {
+  const key = `${pkg.manifest.name}@${pkg.manifest.version}`
+  packages.set(key, pkg)
+  tarballs.set(
+    key,
+    await new Bun.Archive(
+      {
+        "package/package.json": JSON.stringify(pkg.manifest),
+        "package/index.js": `module.exports = ${JSON.stringify(key)}`,
+        ...Object.fromEntries(
+          Object.entries(pkg.files ?? {}).map(([name, value]) => [`package/${name}`, value])
+        ),
+      },
+      { compress: "gzip" }
+    ).bytes()
+  )
+}
+
+async function manifest(value: Manifest, dir = root): Promise<void> {
+  await Bun.write(join(dir, "package.json"), `${JSON.stringify(value, null, 2)}\n`)
+}
+
+async function pm(args: string[], dir = root): Promise<void> {
+  await runPm(
+    ["--registry", registry, "--store-dir", join(root, "cache"), "--no-frozen-lockfile", ...args],
+    dir
+  )
+}
+
+async function lockfile(): Promise<Lockfile> {
+  return parse(await Bun.file(join(root, "pnpm-lock.yaml")).text()) as Lockfile
+}
+
+async function evaluate(source: string, cwd = root): Promise<string> {
+  const child = Bun.spawn([process.execPath, "-e", source], {
+    cwd,
+    env: { ...process.env, HOME: join(root, "home") },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [stdout, stderr] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ])
+  expect(await child.exited, stderr).toBe(0)
+  return stdout.trim()
+}
+
+describe("native swiz pm", () => {
+  it("installs transitive scoped dependencies with isolated links and usable binaries", async () => {
+    await publish({ manifest: { name: "@demo/leaf", version: "1.2.0" } })
+    await publish({
+      manifest: {
+        name: "tool",
+        version: "2.0.0",
+        dependencies: { "@demo/leaf": "^1.0.0" },
+        bin: { hello: "cli.js" },
+      },
+      files: {
+        "index.js": "module.exports = require('@demo/leaf')",
+        "cli.js": "#!/usr/bin/env bun\nprocess.stdout.write('hello-bin')\n",
+      },
+    })
+    await manifest({ name: "app", dependencies: { tool: "^2.0.0" } })
+    await pm(["install", "--ignore-scripts"])
+    expect(await evaluate("process.stdout.write(require('tool'))")).toBe("@demo/leaf@1.2.0")
+    expect(lstatSync(join(root, "node_modules/tool")).isSymbolicLink()).toBe(true)
+    expect(existsSync(join(root, "node_modules/@demo/leaf"))).toBe(false)
+    expect(readlinkSync(join(root, "node_modules/.bin/hello"))).toContain(".pnpm/tool@2.0.0")
+    const command = Bun.spawn([join(root, "node_modules/.bin/hello")], {
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    expect(await new Response(command.stdout).text()).toBe("hello-bin")
+    expect(await command.exited).toBe(0)
+    const lock = await lockfile()
+    expect(lock.lockfileVersion).toBe("9.0")
+    expect(lock.importers["."]?.dependencies?.tool).toEqual({
+      specifier: "^2.0.0",
+      version: "2.0.0",
+    })
+    expect(lock.snapshots["tool@2.0.0"]?.dependencies?.["@demo/leaf"]).toBe("1.2.0")
+    expect(existsSync(join(root, "bun.lock"))).toBe(false)
+  })
+
+  it("reuses exact lock bytes and cached tarballs with the registry stopped", async () => {
+    await publish({ manifest: { name: "leaf", version: "1.0.0" } })
+    await manifest({ name: "app", type: "module", dependencies: { leaf: "^1.0.0" } })
+    const originalManifest = await Bun.file(join(root, "package.json")).text()
+    await pm(["install", "--ignore-scripts"])
+    const original = `# keep this comment\n${await Bun.file(join(root, "pnpm-lock.yaml")).text()}`
+    await Bun.write(join(root, "pnpm-lock.yaml"), original)
+    await server!.stop(true)
+    await pm(["install", "--frozen-lockfile", "--offline", "--ignore-scripts"])
+    expect(await Bun.file(join(root, "pnpm-lock.yaml")).text()).toBe(original)
+    expect(await Bun.file(join(root, "package.json")).text()).toBe(originalManifest)
+    expect(await evaluate("process.stdout.write(require('leaf'))")).toBe("leaf@1.0.0")
+  })
+
+  it("rejects frozen manifest drift without changing an existing installation", async () => {
+    await publish({ manifest: { name: "leaf", version: "1.0.0" } })
+    await manifest({ name: "app", dependencies: { leaf: "1.0.0" } })
+    await pm(["install"])
+    const original = await Bun.file(join(root, "pnpm-lock.yaml")).text()
+    await manifest({ name: "app", dependencies: { leaf: "^1.0.0" } })
+    requests.length = 0
+    await expect(pm(["install", "--frozen-lockfile"])).rejects.toThrow("Frozen lockfile")
+    expect(await Bun.file(join(root, "pnpm-lock.yaml")).text()).toBe(original)
+    expect(await evaluate("process.stdout.write(require('leaf'))")).toBe("leaf@1.0.0")
+    expect(requests).toEqual([])
+    expect(existsSync(join(root, ".swiz-pm-install-lock"))).toBe(false)
+  })
+
+  it("discovers pnpm workspaces from a child and links workspace protocols", async () => {
+    await Bun.write(
+      join(root, "pnpm-workspace.yaml"),
+      "packages:\n  - 'packages/*'\n  - '!packages/excluded'\n"
+    )
+    await manifest(
+      { name: "library", version: "1.2.0", main: "index.js" },
+      join(root, "packages/library")
+    )
+    await Bun.write(join(root, "packages/library/index.js"), "module.exports = 'workspace-library'")
+    await manifest(
+      { name: "consumer", version: "1.0.0", dependencies: { library: "workspace:^" } },
+      join(root, "packages/consumer")
+    )
+    await manifest(
+      { name: "excluded", dependencies: { nonexistent: "*" } },
+      join(root, "packages/excluded")
+    )
+    await pm(["install"], join(root, "packages/consumer"))
+    const lock = await lockfile()
+    expect(Object.keys(lock.importers).sort()).toEqual([
+      ".",
+      "packages/consumer",
+      "packages/library",
+    ])
+    expect(lock.importers["packages/consumer"]?.dependencies?.library?.version).toBe(
+      "link:../library"
+    )
+    expect(
+      await evaluate("process.stdout.write(require('library'))", join(root, "packages/consumer"))
+    ).toBe("workspace-library")
+    expect(requests).toEqual([])
+  })
+
+  it("adds dev dependencies then removes their links and binaries", async () => {
+    await publish({
+      manifest: { name: "tool", version: "1.0.0", bin: { tool: "cli.js" } },
+      files: { "cli.js": "#!/usr/bin/env bun\n" },
+    })
+    await pm(["add", "tool", "-D", "-E"])
+    expect((await Bun.file(join(root, "package.json")).json()).devDependencies).toEqual({
+      tool: "1.0.0",
+    })
+    expect(existsSync(join(root, "node_modules/.bin/tool"))).toBe(true)
+    await pm(["add", "tool@^1.0.0"])
+    const edited = await Bun.file(join(root, "package.json")).json()
+    expect(edited.devDependencies).toEqual({ tool: "^1.0.0" })
+    expect(edited.dependencies?.tool).toBeUndefined()
+    await pm(["remove", "tool"])
+    expect(existsSync(join(root, "node_modules/tool"))).toBe(false)
+    expect(existsSync(join(root, "node_modules/.bin/tool"))).toBe(false)
+    expect(Object.keys((await lockfile()).snapshots)).toEqual([])
+  })
+
+  it("runs aliased workspace dependencies before consumers", async () => {
+    await Bun.write(join(root, "pnpm-workspace.yaml"), "packages: ['packages/*']\n")
+    await manifest(
+      {
+        name: "consumer",
+        dependencies: { alias: "workspace:provider@*" },
+        scripts: { build: "printf 'consumer\\n' >> ../../order" },
+      },
+      join(root, "packages/a-consumer")
+    )
+    await manifest(
+      {
+        name: "provider",
+        version: "1.0.0",
+        scripts: { build: "printf 'provider\\n' >> ../../order" },
+      },
+      join(root, "packages/z-provider")
+    )
+    await pm(["-r", "run", "build"])
+    expect(await Bun.file(join(root, "order")).text()).toBe("provider\nconsumer\n")
+  })
+
+  it("writes a lockfile without installing and excludes dev packages in production", async () => {
+    await publish({ manifest: { name: "runtime", version: "1.0.0" } })
+    await publish({ manifest: { name: "devtool", version: "1.0.0" } })
+    await manifest({
+      name: "app",
+      dependencies: { runtime: "1.0.0" },
+      devDependencies: { devtool: "1.0.0" },
+    })
+    await pm(["install", "--lockfile-only"])
+    expect(existsSync(join(root, "node_modules"))).toBe(false)
+    expect(requests.some((path) => path.startsWith("tarballs/"))).toBe(false)
+    await pm(["install", "--prod", "--frozen-lockfile"])
+    expect(existsSync(join(root, "node_modules/runtime"))).toBe(true)
+    expect(existsSync(join(root, "node_modules/devtool"))).toBe(false)
+    expect((await lockfile()).importers["."]?.devDependencies?.devtool).toBeDefined()
+  })
+
+  it("resolves npm aliases and ordinary auto-installed peers", async () => {
+    await publish({ manifest: { name: "peer", version: "1.0.0" } })
+    await publish({
+      manifest: { name: "plugin", version: "1.0.0", peerDependencies: { peer: "^1.0.0" } },
+      files: { "index.js": "module.exports = require('peer')" },
+    })
+    await manifest({ name: "app", dependencies: { alias: "npm:plugin@1.0.0" } })
+    await pm(["install"])
+    expect(await evaluate("process.stdout.write(require('alias'))")).toBe("peer@1.0.0")
+    expect((await lockfile()).importers["."]?.dependencies?.alias?.version).toBe(
+      "plugin@1.0.0(peer@1.0.0)"
+    )
+  })
+
+  it("consumes pnpm peer snapshots without registry metadata resolution", async () => {
+    await publish({ manifest: { name: "peer", version: "1.0.0" } })
+    await publish({
+      manifest: { name: "plugin", version: "1.0.0", peerDependencies: { peer: "*" } },
+      files: { "index.js": "module.exports = require('peer')" },
+    })
+    await manifest({ name: "app", dependencies: { plugin: "1.0.0", peer: "1.0.0" } })
+    const pkg = (name: string) => ({
+      resolution: {
+        integrity: integrity(tarballs.get(`${name}@1.0.0`)!),
+        tarball: `${registry}tarballs/${name}@1.0.0`,
+      },
+    })
+    await Bun.write(
+      join(root, "pnpm-lock.yaml"),
+      stringify({
+        lockfileVersion: "9.0",
+        settings: { autoInstallPeers: true, excludeLinksFromLockfile: false },
+        importers: {
+          ".": {
+            dependencies: {
+              plugin: { specifier: "1.0.0", version: "1.0.0(peer@1.0.0)" },
+              peer: { specifier: "1.0.0", version: "1.0.0" },
+            },
+          },
+        },
+        packages: {
+          "plugin@1.0.0": { ...pkg("plugin"), peerDependencies: { peer: "*" } },
+          "peer@1.0.0": pkg("peer"),
+        },
+        snapshots: {
+          "plugin@1.0.0(peer@1.0.0)": { dependencies: { peer: "1.0.0" } },
+          "peer@1.0.0": {},
+        },
+      })
+    )
+    await pm(["install", "--frozen-lockfile"])
+    expect(await evaluate("process.stdout.write(require('plugin'))")).toBe("peer@1.0.0")
+    expect(requests.every((path) => path.startsWith("tarballs/"))).toBe(true)
+  })
+
+  it("preserves installed files and manifests on integrity failure", async () => {
+    await publish({ manifest: { name: "leaf", version: "1.0.0" } })
+    await manifest({ name: "app", dependencies: { leaf: "1.0.0" } })
+    await pm(["install"])
+    const lock = await lockfile()
+    lock.packages["leaf@1.0.0"]!.resolution.integrity = integrity(
+      new TextEncoder().encode("different")
+    )
+    const original = stringify(lock)
+    await Bun.write(join(root, "pnpm-lock.yaml"), original)
+    await expect(pm(["install", "--frozen-lockfile"])).rejects.toThrow("integrity mismatch")
+    expect(await evaluate("process.stdout.write(require('leaf'))")).toBe("leaf@1.0.0")
+    expect(await Bun.file(join(root, "pnpm-lock.yaml")).text()).toBe(original)
+  })
+
+  it("runs script arguments literally and propagates failures", async () => {
+    await manifest({ name: "app", scripts: { record: "bun record.js", fail: "exit 7" } })
+    await Bun.write(
+      join(root, "record.js"),
+      "await Bun.write('args.json', JSON.stringify(process.argv.slice(2)))"
+    )
+    const literal = "$(touch should-not-exist) with 'quote'"
+    await pm(["run", "record", "--", literal, "--help"])
+    expect(await Bun.file(join(root, "args.json")).json()).toEqual([literal, "--help"])
+    expect(existsSync(join(root, "should-not-exist"))).toBe(false)
+    try {
+      await pm(["run", "fail"])
+      throw new Error("script unexpectedly succeeded")
+    } catch (error) {
+      expect(error).toBeInstanceOf(ScriptFailure)
+      expect((error as ScriptFailure).exitCode).toBe(7)
+    }
+  })
+
+  it("runs dependency builds only when explicitly allowed", async () => {
+    await publish({
+      manifest: {
+        name: "buildable",
+        version: "1.0.0",
+        scripts: { postinstall: "bun -e \"await Bun.write('built.txt', 'yes')\"" },
+      },
+    })
+    await manifest({ name: "app", dependencies: { buildable: "1.0.0" } })
+    await pm(["install"])
+    expect(existsSync(join(root, "node_modules/buildable/built.txt"))).toBe(false)
+    await manifest({
+      name: "app",
+      dependencies: { buildable: "1.0.0" },
+      pnpm: { onlyBuiltDependencies: ["buildable"] },
+    })
+    await pm(["install", "--frozen-lockfile"])
+    expect(await Bun.file(join(root, "node_modules/buildable/built.txt")).text()).toBe("yes")
+  })
+
+  it("filters workspace adds without touching sibling manifests", async () => {
+    await Bun.write(join(root, "pnpm-workspace.yaml"), "packages: ['packages/*']\n")
+    await manifest({ name: "one", version: "1.0.0" }, join(root, "packages/one"))
+    await manifest({ name: "two", version: "1.0.0" }, join(root, "packages/two"))
+    const original = await Bun.file(join(root, "packages/two/package.json")).text()
+    await publish({ manifest: { name: "leaf", version: "1.0.0" } })
+    await pm(["--filter", "one", "add", "leaf", "--lockfile-only"])
+    expect((await Bun.file(join(root, "packages/one/package.json")).json()).dependencies).toEqual({
+      leaf: "^1.0.0",
+    })
+    expect(await Bun.file(join(root, "packages/two/package.json")).text()).toBe(original)
+  })
+
+  it("rejects unsupported settings and malicious archive paths", async () => {
+    await Bun.write(join(root, "pnpm-workspace.yaml"), "packages: []\noverrides: {leaf: '1.0.0'}\n")
+    await expect(pm(["install"])).rejects.toThrow("does not yet support pnpm overrides")
+    const bytes = await new Bun.Archive({
+      "package/package.json": "{}",
+      "package/../../escape": "bad",
+    }).bytes()
+    await expect(extractPackage(bytes, join(root, "unpack"))).rejects.toThrow("archive path")
+    expect(existsSync(join(root, "escape"))).toBe(false)
+  })
+
+  it("validates integrity with the strongest supported digest", () => {
+    const bytes = new TextEncoder().encode("content")
+    expect(() => verifyIntegrity(bytes, integrity(bytes))).not.toThrow()
+    const weak = new Bun.CryptoHasher("sha1").update(bytes).digest("base64")
+    expect(() => verifyIntegrity(bytes, `sha512-wrong sha1-${weak}`)).toThrow("integrity mismatch")
+  })
+
+  it("keeps registry tokens within their configured URL path", () => {
+    const config: RegistryConfig = {
+      registry,
+      storeDir: root,
+      values: { "//registry.example/private/:_authToken": "test-placeholder" },
+    }
+    expect(authorization(new URL("https://registry.example/private/pkg"), config)).toBe(
+      "Bearer test-placeholder"
+    )
+    expect(authorization(new URL("https://registry.example/public/pkg"), config)).toBeUndefined()
+    expect(authorization(new URL("https://other.example/private/pkg"), config)).toBeUndefined()
+  })
+
+  it("parses pnpm aliases and forwards executable flags untouched", () => {
+    expect(parsePmArgs(["-C", "child", "i", "--frozen-lockfile"], root)).toMatchObject({
+      cwd: join(root, "child"),
+      command: "install",
+      frozen: true,
+    })
+    expect(parsePmArgs(["--filter=app", "exec", "tool", "--help", "-x"])).toMatchObject({
+      command: "exec",
+      filters: ["app"],
+      args: ["tool", "--help", "-x"],
+    })
+    expect(() => parsePmArgs(["install", "--made-up"])).toThrow("Unsupported swiz pm option")
+  })
+
+  it("registers the CLI command and preserves a script's exit status", async () => {
+    await manifest({ name: "app", scripts: { failure: "exit 9" } })
+    const index = resolve(import.meta.dir, "../../..", "index.ts")
+    const child = Bun.spawn([process.execPath, index, "pm", "run", "failure"], {
+      cwd: root,
+      env: { ...process.env, SWIZ_DIRECT: "1", HOME: join(root, "home"), AI_TEST_NO_BACKEND: "1" },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stdout, stderr] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ])
+    expect(await child.exited, `${stdout}\n${stderr}`).toBe(9)
+  })
+
+  it("skips incompatible optional subtrees while retaining them in the lockfile", async () => {
+    await publish({ manifest: { name: "leaf", version: "1.0.0" } })
+    await publish({
+      manifest: {
+        name: "optional",
+        version: "1.0.0",
+        os: [`!${process.platform}`],
+        dependencies: { leaf: "1.0.0" },
+      },
+    })
+    await manifest({ name: "app", optionalDependencies: { optional: "1.0.0" } })
+    await pm(["install"])
+    expect((await lockfile()).snapshots["optional@1.0.0"]).toBeDefined()
+    expect(existsSync(join(root, "node_modules/optional"))).toBe(false)
+    expect(requests.some((path) => path.startsWith("tarballs/"))).toBe(false)
+  })
+
+  it("rejects required platform mismatches before replacing node_modules", async () => {
+    await publish({ manifest: { name: "native", version: "1.0.0", os: [`!${process.platform}`] } })
+    await manifest({ name: "app", dependencies: { native: "1.0.0" } })
+    await Bun.write(join(root, "node_modules/keep.txt"), "keep")
+    await expect(pm(["install"])).rejects.toThrow("Unsupported platform")
+    expect(await Bun.file(join(root, "node_modules/keep.txt")).text()).toBe("keep")
+    expect(existsSync(join(root, "pnpm-lock.yaml"))).toBe(false)
+    await pm(["install", "--lockfile-only"])
+    expect((await lockfile()).snapshots["native@1.0.0"]).toBeDefined()
+  })
+
+  it("honors ignore-scripts from npmrc for project lifecycle scripts", async () => {
+    await Bun.write(join(root, ".npmrc"), "ignore-scripts=true\n")
+    await manifest({
+      name: "app",
+      scripts: { postinstall: "bun -e \"await Bun.write('ran.txt', 'yes')\"" },
+    })
+    await pm(["install"])
+    expect(existsSync(join(root, "ran.txt"))).toBe(false)
+  })
+
+  it("fails an incomplete lockfile without touching installed packages", async () => {
+    await publish({ manifest: { name: "leaf", version: "1.0.0" } })
+    await manifest({ name: "app", dependencies: { leaf: "1.0.0" } })
+    await pm(["install"])
+    const lock = await lockfile()
+    delete lock.snapshots["leaf@1.0.0"]
+    await Bun.write(join(root, "pnpm-lock.yaml"), stringify(lock))
+    await expect(pm(["install", "--frozen-lockfile"])).rejects.toThrow("Incomplete pnpm lockfile")
+    expect(await evaluate("process.stdout.write(require('leaf'))")).toBe("leaf@1.0.0")
+  })
+
+  it("checks changed workspace versions even when dependency specifiers did not change", async () => {
+    await Bun.write(join(root, "pnpm-workspace.yaml"), "packages: ['packages/*']\n")
+    await manifest({ name: "library", version: "1.0.0" }, join(root, "packages/library"))
+    await manifest(
+      { name: "consumer", dependencies: { library: "workspace:^1.0.0" } },
+      join(root, "packages/consumer")
+    )
+    await pm(["install"])
+    await manifest({ name: "library", version: "2.0.0" }, join(root, "packages/library"))
+    await expect(pm(["install", "--frozen-lockfile"])).rejects.toThrow(
+      "Workspace version does not satisfy"
+    )
+  })
+
+  it("updates registry versions within the original manifest range", async () => {
+    await publish({ manifest: { name: "leaf", version: "1.0.0" } })
+    await manifest({ name: "app", dependencies: { leaf: "^1.0.0" } })
+    await pm(["install"])
+    await publish({ manifest: { name: "leaf", version: "1.1.0" } })
+    await publish({ manifest: { name: "leaf", version: "2.0.0" } })
+    await pm(["update"])
+    expect(await evaluate("process.stdout.write(require('leaf'))")).toBe("leaf@1.1.0")
+    expect((await Bun.file(join(root, "package.json")).json()).dependencies.leaf).toBe("^1.0.0")
+  })
+
+  it("does not save an add when resolution fails", async () => {
+    const original = await Bun.file(join(root, "package.json")).text()
+    await expect(pm(["add", "missing"])).rejects.toThrow("HTTP 404")
+    expect(await Bun.file(join(root, "package.json")).text()).toBe(original)
+    expect(existsSync(join(root, "pnpm-lock.yaml"))).toBe(false)
+  })
+
+  it("rejects a binary escaping its package before replacing installed files", async () => {
+    await publish({ manifest: { name: "badbin", version: "1.0.0", bin: { bad: "../../outside" } } })
+    await manifest({ name: "app", dependencies: { badbin: "1.0.0" } })
+    await Bun.write(join(root, "node_modules/keep.txt"), "keep")
+    await expect(pm(["install"])).rejects.toThrow("Unsafe or missing binary path")
+    expect(await Bun.file(join(root, "node_modules/keep.txt")).text()).toBe("keep")
+    expect(existsSync(join(root, "pnpm-lock.yaml"))).toBe(false)
+  })
+
+  it("rejects conflicting transitive peer contexts instead of silently reusing one graph", async () => {
+    for (const version of ["1.0.0", "2.0.0"]) await publish({ manifest: { name: "peer", version } })
+    await publish({
+      manifest: { name: "plugin", version: "1.0.0", peerDependencies: { peer: "*" } },
+    })
+    await publish({
+      manifest: { name: "wrapper", version: "1.0.0", dependencies: { plugin: "1.0.0" } },
+    })
+    await Bun.write(join(root, "pnpm-workspace.yaml"), "packages: ['packages/*']\n")
+    for (const version of ["1.0.0", "2.0.0"])
+      await manifest(
+        { name: `app-${version}`, dependencies: { wrapper: "1.0.0", peer: version } },
+        join(root, `packages/app-${version}`)
+      )
+    await expect(pm(["install", "--lockfile-only"])).rejects.toThrow("Multiple peer contexts")
+    expect(existsSync(join(root, "pnpm-lock.yaml"))).toBe(false)
+  })
+
+  it.skipIf(!process.env.SWIZ_PM_PNPM_ORACLE)(
+    "exchanges frozen v9 workspace lockfiles with an installed pnpm",
+    async () => {
+      await publish({ manifest: { name: "leaf", version: "1.0.0" } })
+      await publish({
+        manifest: { name: "parent", version: "1.0.0", dependencies: { leaf: "^1.0.0" } },
+        files: { "index.js": "module.exports = require('leaf')" },
+      })
+      await manifest({ name: "app", dependencies: { parent: "^1.0.0" } })
+      await Bun.write(
+        join(root, "pnpm-workspace.yaml"),
+        "packages: ['packages/*']\nminimumReleaseAge: 0\n"
+      )
+      await manifest({ name: "library", version: "1.0.0" }, join(root, "packages/library"))
+      await manifest(
+        { name: "consumer", dependencies: { library: "workspace:^" } },
+        join(root, "packages/consumer")
+      )
+      await pm(["install"])
+      const oracle = async (frozen: boolean) => {
+        const child = Bun.spawn(
+          [
+            process.env.SWIZ_PM_PNPM_ORACLE!,
+            "--dir",
+            root,
+            "--registry",
+            registry,
+            "--store-dir",
+            join(root, "pnpm-cache"),
+            "install",
+            "--lockfile-only",
+            frozen ? "--frozen-lockfile" : "--no-frozen-lockfile",
+            "--ignore-scripts",
+          ],
+          {
+            cwd: root,
+            env: {
+              ...process.env,
+              HOME: join(root, "home"),
+              CI: "true",
+              npm_config_registry: registry,
+              BUN_CONFIG_REGISTRY: registry,
+              NO_UPDATE_NOTIFIER: "1",
+              PNPM_SELF_UPDATE_CHECK: "false",
+              XDG_CACHE_HOME: join(root, "xdg-cache"),
+              PNPM_HOME: join(root, "pnpm-home"),
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+          }
+        )
+        const [stdout, stderr] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ])
+        expect(await child.exited, `${stdout}\n${stderr}`).toBe(0)
+      }
+      await oracle(true)
+      rmSync(join(root, "pnpm-lock.yaml"))
+      await oracle(false)
+      const original = await Bun.file(join(root, "pnpm-lock.yaml")).text()
+      await pm(["install", "--frozen-lockfile", "--offline"])
+      expect(await Bun.file(join(root, "pnpm-lock.yaml")).text()).toBe(original)
+      expect(await evaluate("process.stdout.write(require('parent'))")).toBe("leaf@1.0.0")
+      expect(
+        (await lockfile()).importers["packages/consumer"]?.dependencies?.library?.version
+      ).toBe("link:../library")
+    }
+  )
+})

@@ -1,0 +1,469 @@
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs"
+import { mkdir } from "node:fs/promises"
+import { dirname, join, relative, resolve } from "node:path"
+import { isDeepStrictEqual } from "node:util"
+import { parse } from "yaml"
+import { z } from "zod"
+import { lockfileMatches, readLockfile, serializeLockfile } from "./lockfile.ts"
+import {
+  dependencyGroups,
+  dependencyKey,
+  type LockedPackage,
+  type Lockfile,
+  lockfileSchema,
+  type Manifest,
+  type PmOptions,
+  type Project,
+  packageIdentity,
+  validateName,
+  type Workspace,
+} from "./model.ts"
+import {
+  inside,
+  loadRegistryConfig,
+  type RegistryConfig,
+  validateWorkspaceConfig,
+} from "./project.ts"
+import { platformMatches, Registry } from "./registry.ts"
+import { Resolver } from "./resolver.ts"
+import { orderProjects, runScript } from "./scripts.ts"
+import { extractPackage, fetchPackage } from "./store.ts"
+
+interface PackageNode {
+  key: string
+  pkg: LockedPackage
+  required: boolean
+  manifest?: Manifest
+}
+interface Graph {
+  nodes: Map<string, PackageNode>
+  skipped: Set<string>
+}
+
+function dependencyEntries(
+  project: Project,
+  lock: Lockfile,
+  options: PmOptions
+): [string, string, boolean][] {
+  const importer = lock.importers[project.id]
+  if (!importer) throw new Error(`Lockfile is missing workspace importer ${project.id}`)
+  return dependencyGroups.flatMap((group): [string, string, boolean][] => {
+    if (
+      (group === "devDependencies" && options.production) ||
+      (group === "optionalDependencies" && !options.optional)
+    )
+      return []
+    return Object.entries(importer[group] ?? {}).map(([name, entry]) => [
+      name,
+      entry.version,
+      group !== "optionalDependencies",
+    ])
+  })
+}
+
+function linkedProject(workspace: Workspace, project: Project, reference: string): Project {
+  const target = resolve(project.dir, reference.slice("link:".length))
+  const local = workspace.projects.find((candidate) => candidate.dir === target)
+  if (!local) throw new Error(`Lockfile link is not a workspace package: ${reference}`)
+  return local
+}
+
+function collectGraph(workspace: Workspace, lock: Lockfile, options: PmOptions): Graph {
+  const nodes = new Map<string, PackageNode>()
+  const skipped = new Set<string>()
+  const visit = (name: string, ref: string, required: boolean, project: Project): void => {
+    validateName(name)
+    if (ref.startsWith("link:")) {
+      linkedProject(workspace, project, ref)
+      return
+    }
+    const key = dependencyKey(name, ref)
+    const pkg = lockedPackage(lock, key)
+    const snapshot = lock.snapshots[key]!
+    const existing = nodes.get(key)
+    if (alreadyVisited(existing, required)) return
+    nodes.set(key, { key, pkg, required })
+    if (skipPlatform(key, pkg, required, options.lockfileOnly)) {
+      skipped.add(key)
+      return
+    }
+    for (const [child, version] of Object.entries(snapshot.dependencies ?? {}))
+      visit(child, version, required, project)
+    if (options.optional)
+      for (const [child, version] of Object.entries(snapshot.optionalDependencies ?? {}))
+        visit(child, version, false, project)
+  }
+  for (const project of workspace.projects)
+    for (const [name, ref, required] of dependencyEntries(project, lock, options))
+      visit(name, ref, required, project)
+  return { nodes, skipped }
+}
+
+function alreadyVisited(existing: PackageNode | undefined, required: boolean): boolean {
+  return existing !== undefined && (existing.required || !required)
+}
+
+function lockedPackage(lock: Lockfile, key: string): LockedPackage {
+  const pkg = lock.packages[packageIdentity(key).id]
+  if (!pkg || !lock.snapshots[key]) throw new Error(`Incomplete pnpm lockfile: missing ${key}`)
+  if (pkg.resolution.type || pkg.resolution.directory || key.includes("patch_hash="))
+    throw new Error(`Unsupported package resolution: ${key}`)
+  return pkg
+}
+
+function skipPlatform(
+  key: string,
+  pkg: LockedPackage,
+  required: boolean,
+  lockfileOnly: boolean
+): boolean {
+  if (lockfileOnly || platformMatches(pkg)) return false
+  if (required) throw new Error(`Unsupported platform for required package ${key}`)
+  return true
+}
+
+function storePath(root: string, key: string): string {
+  const folder = key.replace(/\//g, "+").replace(/\(/g, "_").replace(/\)/g, "")
+  const safe =
+    folder.length > 120
+      ? `${folder.slice(0, 70)}_${new Bun.CryptoHasher("sha256").update(key).digest("hex").slice(0, 32)}`
+      : folder
+  return join(root, "node_modules", ".pnpm", safe, "node_modules", packageIdentity(key).name)
+}
+
+function packageModules(root: string, key: string): string {
+  const directory = dirname(storePath(root, key))
+  return packageIdentity(key).name.startsWith("@") ? dirname(directory) : directory
+}
+
+async function linkDirectory(source: string, target: string, finalTarget = target): Promise<void> {
+  await mkdir(dirname(target), { recursive: true })
+  if (existsSync(target) || lstatSync(target, { throwIfNoEntry: false })) return
+  symlinkSync(relative(dirname(finalTarget), source), target, "dir")
+}
+
+async function linkBins(
+  manifest: Manifest,
+  source: string,
+  modules: string,
+  finalModules = modules
+): Promise<void> {
+  for (const [name, path] of Object.entries(binaryEntries(manifest))) {
+    const file = binaryPath(name, source, path)
+    const target = join(modules, ".bin", name)
+    await mkdir(dirname(target), { recursive: true })
+    if (lstatSync(target, { throwIfNoEntry: false })) continue
+    chmodSync(file, lstatSync(file).mode | 0o111)
+    symlinkSync(relative(join(finalModules, ".bin"), file), target)
+  }
+}
+
+function binaryEntries(manifest: Manifest): Record<string, string> {
+  return typeof manifest.bin === "string"
+    ? { [manifest.name?.split("/").at(-1) ?? ""]: manifest.bin }
+    : (manifest.bin ?? {})
+}
+
+function binaryPath(name: string, source: string, path: string): string {
+  if (!/^[a-zA-Z0-9_][a-zA-Z0-9._-]*$/.test(name))
+    throw new Error(`Unsafe package binary name: ${name}`)
+  const file = resolve(source, path)
+  if (
+    !inside(source, file) ||
+    !existsSync(file) ||
+    !inside(realpathSync(source), realpathSync(file))
+  )
+    throw new Error(`Unsafe or missing binary path for ${name}`)
+  return file
+}
+
+async function materialize(
+  graph: Graph,
+  stage: string,
+  config: RegistryConfig,
+  options: PmOptions
+): Promise<void> {
+  for (const [key, node] of graph.nodes) {
+    if (graph.skipped.has(key)) continue
+    const bytes = await fetchPackage(key, node.pkg, config, options.offline)
+    node.manifest = await extractPackage(bytes, storePath(stage, key))
+    const identity = packageIdentity(key)
+    if (node.manifest.name !== identity.name || node.manifest.version !== identity.version)
+      throw new Error(`Tarball identity does not match ${key}`)
+  }
+}
+
+async function linkSnapshots(
+  lock: Lockfile,
+  graph: Graph,
+  stage: string,
+  options: PmOptions
+): Promise<void> {
+  for (const [key, node] of graph.nodes) {
+    if (!node.manifest) continue
+    const modules = packageModules(stage, key)
+    const snapshot = lock.snapshots[key]!
+    const edges = {
+      ...snapshot.dependencies,
+      ...(options.optional ? snapshot.optionalDependencies : {}),
+    }
+    for (const [name, ref] of Object.entries(edges)) {
+      if (ref.startsWith("link:"))
+        throw new Error(`Workspace links inside registry snapshots are not yet supported: ${key}`)
+      const dependency = dependencyKey(name, ref)
+      if (graph.skipped.has(dependency)) continue
+      const child = graph.nodes.get(dependency)
+      if (!child?.manifest) throw new Error(`Missing installed dependency ${dependency}`)
+      const source = storePath(stage, dependency)
+      await linkDirectory(source, join(modules, name))
+      await linkBins(child.manifest, source, modules)
+    }
+  }
+}
+
+async function linkProjects(
+  workspace: Workspace,
+  lock: Lockfile,
+  graph: Graph,
+  stage: string,
+  options: PmOptions
+): Promise<void> {
+  for (const project of workspace.projects) {
+    const modules = join(stage, project.id, "node_modules")
+    await mkdir(modules, { recursive: true })
+    for (const [name, ref] of dependencyEntries(project, lock, options)) {
+      const finalModules = join(project.dir, "node_modules")
+      if (ref.startsWith("link:")) {
+        const local = linkedProject(workspace, project, ref)
+        await linkDirectory(local.dir, join(modules, name), join(finalModules, name))
+        await linkBins(local.manifest, local.dir, modules, finalModules)
+      } else {
+        const key = dependencyKey(name, ref)
+        if (graph.skipped.has(key)) continue
+        const source = storePath(stage, key)
+        // Staging mirrors the workspace so these relative links survive the rename.
+        await linkDirectory(source, join(modules, name))
+        await linkBins(graph.nodes.get(key)!.manifest!, source, modules)
+      }
+    }
+  }
+  await Bun.write(join(stage, "node_modules", ".pnpm", "lock.yaml"), serializeLockfile(lock))
+}
+
+interface Replacement {
+  target: string
+  staged: string
+  backup?: string
+  installed?: boolean
+}
+
+async function stagedFiles(
+  workspace: Workspace,
+  lock: Lockfile,
+  originalLock: string | null,
+  stage: string
+): Promise<Replacement[]> {
+  const files: Replacement[] = []
+  const stageFile = async (target: string, contents: string): Promise<void> => {
+    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink())
+      throw new Error(`Refusing to replace symlinked project file: ${target}`)
+    const staged = join(stage, "files", String(files.length))
+    await Bun.write(staged, contents)
+    files.push({ target, staged })
+  }
+  for (const project of workspace.projects) {
+    if (!isDeepStrictEqual(JSON.parse(project.original), project.manifest))
+      await stageFile(
+        join(project.dir, "package.json"),
+        `${JSON.stringify(project.manifest, null, 2)}\n`
+      )
+  }
+  const serialized = serializeLockfile(lock)
+  // Retain the original bytes for headless installs, including comments/order.
+  if (originalLock === null || !isDeepStrictEqual(lockfileSchemaValue(originalLock), lock))
+    await stageFile(join(workspace.root, "pnpm-lock.yaml"), serialized)
+  return files
+}
+
+function lockfileSchemaValue(original: string): Lockfile {
+  return lockfileSchema.parse(parse(original))
+}
+
+class RecoveryFailure extends Error {}
+
+function commitReplacements(replacements: Replacement[], stage: string): void {
+  try {
+    for (let index = 0; index < replacements.length; index++) {
+      const entry = replacements[index]!
+      if (lstatSync(entry.target, { throwIfNoEntry: false })) {
+        entry.backup = join(stage, `backup-${index}`)
+        renameSync(entry.target, entry.backup)
+      }
+      renameSync(entry.staged, entry.target)
+      entry.installed = true
+    }
+  } catch (error) {
+    try {
+      for (const entry of [...replacements].reverse()) {
+        if (entry.installed) renameSync(entry.target, entry.staged)
+        if (entry.backup) renameSync(entry.backup, entry.target)
+      }
+    } catch {
+      throw new RecoveryFailure(`Install rollback failed; recovery files are preserved at ${stage}`)
+    }
+    throw error
+  }
+}
+
+async function lifecycle(
+  workspace: Workspace,
+  graph: Graph,
+  lock: Lockfile,
+  options: PmOptions
+): Promise<void> {
+  if (options.ignoreScripts) return
+  const root = workspace.projects.find((p) => p.id === ".")!
+  const allowed = z
+    .array(z.string())
+    .parse(
+      workspace.config.onlyBuiltDependencies ?? root.manifest.pnpm?.onlyBuiltDependencies ?? []
+    )
+  const visited = new Set<string>()
+  const runNode = async (key: string): Promise<void> => {
+    if (visited.has(key)) return
+    visited.add(key)
+    const node = graph.nodes.get(key)
+    for (const [name, ref] of Object.entries(snapshotEdges(lock, key))) {
+      if (!ref.startsWith("link:")) await runNode(dependencyKey(name, ref))
+    }
+    if (!node?.manifest || !allowed.includes(node.manifest.name ?? "")) return
+    await runLifecycle(
+      { dir: storePath(workspace.root, key), manifest: node.manifest },
+      workspace.root,
+      ["preinstall", "install", "postinstall"]
+    )
+  }
+  for (const key of graph.nodes.keys()) await runNode(key)
+  for (const project of orderProjects(workspace, workspace.projects)) {
+    await runLifecycle(project, workspace.root, ["preinstall", "install", "postinstall", "prepare"])
+  }
+}
+
+function snapshotEdges(lock: Lockfile, key: string): Record<string, string> {
+  const snapshot = lock.snapshots[key]
+  return { ...snapshot?.dependencies, ...snapshot?.optionalDependencies }
+}
+
+async function runLifecycle(
+  project: Pick<Project, "dir" | "manifest">,
+  root: string,
+  scripts: string[]
+): Promise<void> {
+  for (const script of scripts)
+    if (project.manifest.scripts?.[script]) await runScript(project, root, script)
+}
+
+export interface InstallResult {
+  lock: Lockfile
+  installed: number
+}
+
+async function acquireInstallLock(guard: string): Promise<void> {
+  try {
+    await mkdir(guard)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST")
+      throw new Error(
+        `Another swiz pm install may be active. If it has stopped, remove ${guard} and retry.`
+      )
+    throw error
+  }
+}
+
+async function resolveLock(
+  workspace: Workspace,
+  config: RegistryConfig,
+  options: PmOptions
+): Promise<{ lock: Lockfile; original: string | null }> {
+  const previous = await readLockfile(workspace.root)
+  const matches = previous.lock !== null && lockfileMatches(previous.lock, workspace)
+  const frozen =
+    options.frozen ?? (!!process.env.CI && process.env.CI !== "false" && previous.lock !== null)
+  if (frozen && (!matches || options.command === "update"))
+    throw new Error(
+      "Frozen lockfile is missing or out of date with package.json; run swiz pm install --no-frozen-lockfile"
+    )
+  const lock =
+    matches && options.command !== "update"
+      ? previous.lock!
+      : await new Resolver(
+          workspace,
+          new Registry(config, options.offline),
+          previous.lock,
+          options.command === "update"
+        ).resolve()
+  return { lock, original: previous.original }
+}
+
+async function assertInputsUnchanged(
+  workspace: Workspace,
+  originalLock: string | null
+): Promise<void> {
+  for (const project of workspace.projects) {
+    if ((await Bun.file(join(project.dir, "package.json")).text()) !== project.original)
+      throw new Error(`package.json changed during installation: ${project.dir}`)
+  }
+  const liveLock = Bun.file(join(workspace.root, "pnpm-lock.yaml"))
+  if (((await liveLock.exists()) ? await liveLock.text() : null) !== originalLock)
+    throw new Error("pnpm-lock.yaml changed during installation")
+}
+
+export async function install(workspace: Workspace, options: PmOptions): Promise<InstallResult> {
+  await validateWorkspaceConfig(workspace)
+  const guard = join(workspace.root, ".swiz-pm-install-lock")
+  await acquireInstallLock(guard)
+  let stage: string | undefined
+  try {
+    const config = await loadRegistryConfig(workspace, options)
+    options.ignoreScripts ||=
+      config.values["ignore-scripts"] === "true" ||
+      workspace.config.ignoreScripts === true ||
+      process.env.npm_config_ignore_scripts === "true"
+    const { lock, original } = await resolveLock(workspace, config, options)
+    const graph = collectGraph(workspace, lock, options)
+    stage = mkdtempSync(join(workspace.root, ".swiz-pm-stage-"))
+    const replacements = await stagedFiles(workspace, lock, original, stage)
+    if (!options.lockfileOnly) {
+      await materialize(graph, stage, config, options)
+      await linkSnapshots(lock, graph, stage, options)
+      await linkProjects(workspace, lock, graph, stage, options)
+      for (const project of workspace.projects)
+        replacements.unshift({
+          target: join(project.dir, "node_modules"),
+          staged: join(stage, project.id, "node_modules"),
+        })
+    }
+    await assertInputsUnchanged(workspace, original)
+    commitReplacements(replacements, stage)
+    if (!options.lockfileOnly) await lifecycle(workspace, graph, lock, options)
+    return {
+      lock,
+      installed: [...graph.nodes.values()].filter((node) => node.manifest !== undefined).length,
+    }
+  } catch (error) {
+    if (error instanceof RecoveryFailure) stage = undefined
+    throw error
+  } finally {
+    if (stage) rmSync(stage, { recursive: true, force: true })
+    rmSync(guard, { recursive: true, force: true })
+  }
+}

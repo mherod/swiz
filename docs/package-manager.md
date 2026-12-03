@@ -1,0 +1,129 @@
+# swiz pm
+
+`swiz pm` is Swiz's native npm package manager. Swiz resolves registry metadata,
+downloads and verifies tarballs, writes pnpm v9 lockfiles, and links dependencies
+itself using Bun APIs. Installation does not launch npm, pnpm, or Bun's package
+manager and does not depend on an installed pnpm executable.
+
+```sh
+swiz pm install
+swiz pm add lodash
+swiz pm add typescript -D
+swiz pm remove lodash
+swiz pm update
+swiz pm install --frozen-lockfile
+swiz pm install --offline --frozen-lockfile
+swiz pm install --prod --ignore-scripts
+swiz pm run test -- --watch
+swiz pm exec tsc --noEmit
+swiz pm --filter '@example/*' run build
+swiz pm --filter ./packages/app add lodash
+swiz pm -C packages/app list --json
+swiz pm store path
+swiz pm help
+```
+
+`swiz pm` without a command installs the project. `i`, `rm`, `uninstall`, `up`,
+and `ls` are aliases. A script name can replace `run <name>`. Script and executable
+arguments are forwarded literally, with local `node_modules/.bin` directories on
+`PATH`; their exit status is preserved. Commands run on macOS and Linux.
+
+## Compatibility contract
+
+This first implementation targets a defined subset of pnpm's CLI and v9 project
+format; it is not a complete replacement for every pnpm feature.
+
+| Area | Supported behavior |
+| --- | --- |
+| Registry resolution | npm versions, semver ranges, dist tags, scoped packages, `npm:` aliases, transitive and optional dependencies |
+| Lockfiles | Single-document `pnpm-lock.yaml` with `lockfileVersion: '9.0'`, importers, packages, snapshots, and existing peer-context snapshots |
+| Reproducible installs | A matching lock skips registry metadata resolution; frozen installs reject manifest/workspace drift; an unchanged lock retains its original bytes |
+| Workspaces | `pnpm-workspace.yaml` package globs and exclusions, root importer, `workspace:*`, `workspace:^`, `workspace:~`, version ranges, aliases, relative workspace references |
+| Package layout | Isolated `.pnpm/<snapshot>/node_modules/<package>` directories, direct dependency symlinks, transitive links, executable links |
+| Dependency edits | `add`, `remove`, dependency group flags `-D`/`-O`/`-P`, `-E`, workspace-root `-w`, filtered edits, workspace-wide updates within manifest ranges |
+| Install options | `--frozen-lockfile`, `--no-frozen-lockfile`, `--lockfile-only`, `--offline`, `--prod`, `--no-optional`, `--ignore-scripts` |
+| Selection | `-C`/`--dir`, `-r`/`--recursive` for scripts/edits, `--filter` package-name globs or relative paths |
+| Configuration | CLI registry/cache options; npm and Bun registry environment overrides; user, workspace-root, and current-project `.npmrc`; scope registries and URL-scoped `_authToken` with `${ENV}` expansion |
+
+Install and update resolve the entire workspace into a shared root lockfile.
+Filtered installs and filtered updates are rejected; filters select packages for
+add/remove/run/exec/list. Adding to a workspace root requires `-w` or an explicit
+filter. Recursive script execution orders selected workspace dependencies first;
+cycles are reported. The root is excluded from recursive scripts by default.
+
+Fresh resolution supports ordinary peer dependencies with automatic peer
+installation. A single fresh resolution cannot select multiple versions of the
+same peer provider, workspace peer providers, or providers with their own peers.
+Those cases fail explicitly; existing compatible v9 snapshots can carry multiple
+registry peer contexts. Explicit project configuration with `autoInstallPeers:
+false` is not supported.
+
+The following are not yet supported: older/newer or multi-document lockfile
+formats, catalogs, overrides, patches, package extensions, pnpmfile hooks,
+injected workspaces, hoisted linkers, `file:`/Git/URL dependency specifiers,
+arbitrary local links outside the workspace, workspace links inside registry
+snapshots, advanced filter expressions, targeted updates, global installs,
+publishing, audit, and pnpm store-management commands. Known unsupported
+resolution settings and options produce errors instead of being silently applied.
+Registry/transport failures, including optional-package failures, are reported;
+platform-incompatible optional subtrees are skipped.
+
+Swiz uses its own verified tarball cache, defaulting to `~/.cache/swiz/pm/v1`.
+`--store-dir` changes that cache for one command. It does not share pnpm's
+content-addressable store or `.modules.yaml` metadata. Switching managers may
+rebuild `node_modules`; the shared interchange artifact is `pnpm-lock.yaml`.
+Cached tarballs are verified again before use. Offline fresh resolution also
+requires cached registry metadata. In CI, an existing lockfile is frozen by
+default; `--no-frozen-lockfile` opts into resolution.
+
+## Lifecycle scripts and installation failures
+
+Project `preinstall`, `install`, `postinstall`, and `prepare` scripts run after
+linking. Dependency `preinstall`, `install`, and `postinstall` scripts run only for
+names listed in workspace `onlyBuiltDependencies` or root
+`package.json#pnpm.onlyBuiltDependencies`. `--ignore-scripts` and the corresponding
+`.npmrc`/environment setting disable all install lifecycle scripts. Swiz does not
+implicitly invoke node-gyp for packages containing `binding.gyp`.
+
+Resolution, integrity checks, archive validation, and link construction finish in
+a temporary directory before replacing installed directories or saving manifests.
+Failed preparation leaves the previous installation and manifests intact. Swaps
+have rollback handling; if rollback itself fails, the error identifies preserved
+recovery files. A lifecycle-script failure returns a failure status while keeping
+the newly installed tree and lockfile, as scripts may already have side effects.
+
+Tarballs must contain a `package/` root. Traversal paths, escaping binary paths,
+archive links, and special files are rejected. Archive and response sizes are
+bounded. The strongest recognized integrity algorithm must match. Registry tokens
+are scoped to the configured host/path on each request, including redirects;
+HTTPS-to-HTTP redirects are rejected. Installation has a workspace lock to prevent
+two Swiz installations from replacing the same tree concurrently. After an
+interrupted process, confirm it has stopped before removing the reported
+`.swiz-pm-install-lock` directory.
+
+## Verification
+
+The local-registry integration suite exercises transitive imports, executable
+links, scoped packages, aliases, workspace links, frozen and offline installs,
+dependency edits, script exit codes, platform filtering, integrity failures,
+unsafe paths, and unsupported peer contexts:
+
+```sh
+bun test src/commands/pm/pm.test.ts --reporter=dots
+```
+
+An optional interoperability test uses an already installed pnpm executable as a
+reference against the temporary local registry. It never installs into the Swiz
+checkout or downloads pnpm:
+
+```sh
+SWIZ_PM_PNPM_ORACLE=/absolute/path/to/pnpm bun test src/commands/pm/pm.test.ts --reporter=dots
+```
+
+The reference check was exercised with pnpm 12.16.1: pnpm accepted Swiz's v9 lock
+with frozen validation, then Swiz consumed pnpm's regenerated lock offline and
+loaded the transitive dependency. The native suite also passes on Bun 1.3.14.
+
+Format references: [pnpm v9 lockfile specification](https://github.com/pnpm/spec/blob/master/lockfile/9.0.md),
+[pnpm workspace protocol](https://pnpm.io/10.x/workspaces), and
+[pnpm isolated node_modules layout](https://pnpm.io/10.x/symlinked-node-modules-structure).

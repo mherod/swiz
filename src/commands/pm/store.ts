@@ -1,0 +1,117 @@
+import { chmodSync } from "node:fs"
+import { mkdir } from "node:fs/promises"
+import { dirname, join, posix } from "node:path"
+import { type LockedPackage, type Manifest, manifestSchema, packageIdentity } from "./model.ts"
+import { type RegistryConfig, registryFor } from "./project.ts"
+import { fetchBytes } from "./registry.ts"
+
+export function verifyIntegrity(bytes: Uint8Array, integrity: string): void {
+  const algorithms = ["sha512", "sha384", "sha256", "sha1"] as const
+  for (const algorithm of algorithms) {
+    const candidates = integrity.split(/\s+/).filter((entry) => entry.startsWith(`${algorithm}-`))
+    if (!candidates.length) continue
+    const actual = new Bun.CryptoHasher(algorithm).update(bytes).digest("base64")
+    if (candidates.some((entry) => entry.slice(algorithm.length + 1).split("?")[0] === actual))
+      return
+    throw new Error(`Package integrity mismatch (${algorithm})`)
+  }
+  throw new Error("Package resolution has no supported integrity digest")
+}
+
+function tarModes(bytes: Uint8Array<ArrayBuffer>): Map<string, number> {
+  const raw = bytes[0] === 0x1f && bytes[1] === 0x8b ? Bun.gunzipSync(bytes) : bytes
+  if (raw.length > 512 * 1024 * 1024) throw new Error("Unpacked package exceeds 512 MiB")
+  const modes = new Map<string, number>()
+  const decoder = new TextDecoder()
+  const field = (start: number, length: number): string =>
+    decoder.decode(raw.subarray(start, start + length)).replace(/\0.*$/s, "")
+  for (let offset = 0; offset + 512 <= raw.length; ) {
+    if (raw.subarray(offset, offset + 512).every((byte) => byte === 0)) break
+    const sizeText = field(offset + 124, 12).trim()
+    const size = tarSize(sizeText)
+    if (offset + 512 + size > raw.length) throw new Error("Truncated package archive")
+    const type = field(offset + 156, 1)
+    validateTarType(type)
+    const name = field(offset, 100)
+    const prefix = field(offset + 345, 155)
+    const path = prefix ? `${prefix}/${name}` : name
+    if (type === "" || type === "0")
+      modes.set(path, Number.parseInt(field(offset + 100, 8).trim(), 8) & 0o777)
+    offset += 512 + Math.ceil(size / 512) * 512
+  }
+  return modes
+}
+
+function tarSize(value: string): number {
+  if (!/^[0-7]+$/.test(value)) throw new Error("Unsupported tar entry size")
+  return Number.parseInt(value, 8)
+}
+
+function validateTarType(type: string): void {
+  if (!["", "0", "5", "x", "g", "L"].includes(type))
+    throw new Error(
+      `Unsupported tar entry type ${type}; package links and special files are not supported`
+    )
+}
+
+function archivePath(path: string): string {
+  const parts = path.split("/")
+  if (
+    parts[0] !== "package" ||
+    parts.length < 2 ||
+    parts.some((part) => part === ".." || part === "." || !part) ||
+    /[\\:\0]/.test(path)
+  )
+    throw new Error(`Unsafe or unsupported package archive path: ${path}`)
+  return posix.join(...parts.slice(1))
+}
+
+export async function extractPackage(
+  bytes: Uint8Array<ArrayBuffer>,
+  destination: string
+): Promise<Manifest> {
+  const modes = tarModes(bytes)
+  const files = await new Bun.Archive(bytes).files()
+  const paths = [...files.keys()].map((path) => ({ path, relative: archivePath(path) }))
+  const manifest = files.get("package/package.json")
+  if (!manifest) throw new Error("Package archive is missing package/package.json")
+  const parsed = manifestSchema.parse(JSON.parse(await manifest.text()))
+  for (const entry of paths) {
+    const target = join(destination, entry.relative)
+    await mkdir(dirname(target), { recursive: true })
+    await Bun.write(target, files.get(entry.path)!)
+    chmodSync(target, modes.get(entry.path) ?? 0o644)
+  }
+  return parsed
+}
+
+export async function fetchPackage(
+  key: string,
+  pkg: LockedPackage,
+  config: RegistryConfig,
+  offline: boolean
+): Promise<Uint8Array<ArrayBuffer>> {
+  const { name, version } = packageIdentity(key)
+  const integrity = pkg.resolution.integrity
+  if (!integrity) throw new Error(`Missing integrity for locked package ${key}`)
+  const digest = new Bun.CryptoHasher("sha256").update(integrity).digest("hex")
+  const cache = join(config.storeDir, "tarballs", `${digest}.tgz`)
+  if (await Bun.file(cache).exists()) {
+    const bytes = new Uint8Array(await Bun.file(cache).arrayBuffer())
+    try {
+      verifyIntegrity(bytes, integrity)
+      return bytes
+    } catch (error) {
+      if (offline) throw error
+    }
+  }
+  if (offline) throw new Error(`Offline tarball cache miss: ${key}`)
+  const registry = registryFor(name, config)
+  const defaultTarball = `${name}/-/${name.split("/").at(-1)}-${version}.tgz`
+  const url = new URL(pkg.resolution.tarball ?? defaultTarball, registry).href
+  const bytes = await fetchBytes(url, config)
+  verifyIntegrity(bytes, integrity)
+  await mkdir(dirname(cache), { recursive: true })
+  await Bun.write(cache, bytes)
+  return bytes
+}
