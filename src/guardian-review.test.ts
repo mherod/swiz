@@ -630,6 +630,34 @@ describe("guardian review transcript detection", () => {
     expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("succeeded")
   })
 
+  test("recognizes Bun's tempdir PermissionDenied without reclassifying success or examples", async () => {
+    const command =
+      "./node_modules/.bin/bun add semver@7.8.5 --registry=https://registry.npmjs.org/"
+    const diagnostic = "error: bun is unable to write files to tempdir: PermissionDenied"
+    const output = `bun add v1.3.14\n${diagnostic}\n`
+    const lines = [
+      wrapperCall("prior", command, false),
+      wrapperResult("prior", { exit_code: 1, output }),
+      wrapperCall("current", command, true),
+    ]
+    const payload = { tool_name: "Bash", tool_input: { command } }
+    expect(
+      enrichPayloadWithGuardianReview(payload, { sessionLines: lines })?.priorSandboxAttempt
+    ).toBe("permission-failed")
+    expect(
+      getHookSpecificOutput(await evaluateGuardianAwareness(payload))?.permissionDecision
+    ).toBe("allow")
+    lines[1] = wrapperResult("prior", { exit_code: 0, output })
+    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("succeeded")
+    for (const example of [
+      `Documentation: ${diagnostic}`,
+      "error: dependency resolver failed: PermissionDenied",
+    ]) {
+      lines[1] = wrapperResult("prior", { exit_code: 1, output: example })
+      expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("failed")
+    }
+  })
+
   test("does not transfer a compound command permission failure to one contained command", () => {
     const containedCommand = "git status --short"
     const compoundCommand = `${containedCommand} && touch ~/.swiz-guardian-test`

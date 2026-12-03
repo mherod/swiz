@@ -107,6 +107,8 @@ const PERMISSION_FAILURE_RE =
   /operation not permitted|permission denied|you don['’]t have permission to|read-only file system|cannot run while sandboxed|sandbox(?:ed)?\s+(?:denied|blocked|restriction)|network (?:is )?unreachable|could not resolve host|name or service not known/i
 const OS_PERMISSION_ERROR_RE =
   /(?:^|\n|\\n)\s*(?:error:\s*)?(?:EPERM|EACCES)(?=\s*(?::|,|$))|\b(?:EPERM|EACCES):\s|\b(?:code|errno)\s*[:=]\s*["']?(?:EPERM|EACCES)\b|(?:^|\n|\\n)\s*error:[^\r\n]*:\s*(?:EPERM|EACCES)(?=\s*(?:$|\n|\\n))/im
+const BUN_TEMP_PERMISSION_ERROR_RE =
+  /(?:^|\n|\\n)\s*error: bun is unable to write files to tempdir:\s*PermissionDenied\s*(?:$|\n|\\n)/m
 const SUCCESS_RE =
   /["']exit_code["']\s*:\s*0\b|(?:^|\n|\\n)\s*exit\s*=\s*0\b|(?:^|\n)[^\n]*(?:push|upload|write|command|operation) succeeded\b/im
 const FAILURE_RE =
@@ -556,15 +558,19 @@ function hasExecutionContextPermissionFailure(output: SandboxOutputEvidence): bo
   )
 }
 
+function hasOsPermissionError(text: string): boolean {
+  return OS_PERMISSION_ERROR_RE.test(text) || BUN_TEMP_PERMISSION_ERROR_RE.test(text)
+}
+
 function classifyOutputEvidence(output: SandboxOutputEvidence): SandboxAttemptEvidence {
   const hasSuccessfulExit = output.exitCodes.includes(0)
   const hasFailedExit = output.exitCodes.some((code) => code > 0)
-  const hasOsPermissionError = OS_PERMISSION_ERROR_RE.test(output.text)
+  const osPermissionError = hasOsPermissionError(output.text)
   const hasPermissionFailure =
     PERMISSION_FAILURE_RE.test(output.text) ||
-    hasOsPermissionError ||
+    osPermissionError ||
     hasExecutionContextPermissionFailure(output)
-  const hasFailure = hasFailedExit || FAILURE_RE.test(output.text) || hasOsPermissionError
+  const hasFailure = hasFailedExit || FAILURE_RE.test(output.text) || osPermissionError
 
   if (hasSuccessfulExit || SUCCESS_RE.test(output.text)) return "succeeded"
   if (hasPermissionFailure && hasFailure) return "permission-failed"
