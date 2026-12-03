@@ -19,6 +19,7 @@ swiz pm remove lodash
 swiz pm update
 swiz pm install --frozen-lockfile
 swiz pm install --offline --frozen-lockfile
+swiz pm install --force
 swiz pm install --prod --ignore-scripts
 swiz pm run test -- --watch
 swiz pm exec tsc --noEmit
@@ -62,7 +63,7 @@ format; it is not a complete replacement for every pnpm feature.
 | Workspaces | `pnpm-workspace.yaml` package globs and exclusions, root importer, `workspace:*`, `workspace:^`, `workspace:~`, version ranges, aliases, relative workspace references |
 | Package layout | Isolated `.pnpm/<snapshot>/node_modules/<package>` directories, direct dependency symlinks, transitive links, executable wrappers, private hoists under `.pnpm/node_modules` |
 | Dependency edits | `add`, `remove`, dependency group flags `-D`/`-O`/`-P`, `-E`, workspace-root `-w`, filtered edits, workspace-wide updates within manifest ranges |
-| Install options | `--frozen-lockfile`, `--no-frozen-lockfile`, `--lockfile-only`, `--offline`, `--prod`, `--no-optional`, `--ignore-scripts` |
+| Install options | `--frozen-lockfile`, `--no-frozen-lockfile`, `--lockfile-only`, `--offline`, `--force`, `--prod`, `--no-optional`, `--ignore-scripts` |
 | Selection | `-C`/`--dir`, `-r`/`--recursive` for scripts/edits, `--filter` package-name globs or relative paths |
 | Configuration | CLI registry/cache options; npm and Bun registry environment overrides; user, workspace-root, and current-project `.npmrc`; scope registries and URL-scoped `_authToken` with `${ENV}` expansion |
 
@@ -170,6 +171,30 @@ Cached tarballs are verified again before use. Offline fresh resolution also
 requires cached registry metadata. In CI, an existing lockfile is frozen by
 default; `--no-frozen-lockfile` opts into resolution.
 
+After a successful install, Swiz records a private receipt in
+`node_modules/.swiz-pm-state.json`. An unchanged install can reuse the installed
+tree and completed dependency builds while still validating frozen-lockfile,
+hook, and patch settings and running workspace lifecycle scripts. Reuse requires
+matching manifests, lockfile, configuration, install options, caller environment
+(excluding per-request tracing IDs, which remain forwarded unchanged),
+platform, Node/Bun executable identities, and selected local `file:` contents and
+permissions. Installed files are checked using inode, size, mode, modification
+and change timestamps; directory entries and symlink targets are also checked
+without following symlinks. This metadata check does not reread every installed
+file's contents. Missing or changed entries conservatively trigger a rebuild.
+
+`--force` bypasses reuse and rebuilds from verified cached tarballs, downloading
+cache misses as usual. A lifecycle failure leaves no successful reuse receipt.
+Package preparation overlaps up to four packages and eight file writes per
+package. Cache downloads are published by atomic rename; failed or cancelled
+preparation drains started work before removing staging files.
+
+Set `SWIZ_PM_PROFILE=1` to print daemon-side phase timings for resolution,
+materialization, linking, lifecycle scripts, and reuse validation.
+
+See the [Plugg performance comparison](package-manager-performance.md) for cold
+and warm install measurements, disk-footprint limits, and regression evidence.
+
 ## Lifecycle scripts and installation failures
 
 Project `preinstall`, `install`, `postinstall`, and `prepare` scripts run after
@@ -212,7 +237,7 @@ unsafe paths, unsupported peer contexts, hook checksum drift, fresh hook process
 hook failures, and cancellation cleanup:
 
 ```sh
-bun test src/commands/pm/pm.test.ts src/commands/pm/overrides.test.ts src/commands/pm/configuration.test.ts src/commands/pm/store.test.ts --reporter=dots --parallel=2
+bun test src/commands/pm/pm.test.ts src/commands/pm/overrides.test.ts src/commands/pm/configuration.test.ts src/commands/pm/store.test.ts src/commands/pm/concurrency.test.ts src/commands/pm/install-state.test.ts src/commands/pm/performance.test.ts --reporter=dots --parallel=2
 ```
 
 An optional interoperability test uses an already installed pnpm executable as a

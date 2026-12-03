@@ -97,6 +97,7 @@ export interface PmOptions {
   storeDir?: string
   frozen?: boolean
   lockfileOnly: boolean
+  force: boolean
   offline: boolean
   production: boolean
   ignoreScripts: boolean

@@ -35,6 +35,7 @@ const booleanOptions: Record<string, Partial<PmOptions>> = {
   "--frozen-lockfile": { frozen: true },
   "--no-frozen-lockfile": { frozen: false },
   "--lockfile-only": { lockfileOnly: true },
+  "--force": { force: true },
   "--offline": { offline: true },
   "--prod": { production: true, group: "dependencies" },
   "--production": { production: true, group: "dependencies" },
@@ -93,6 +94,7 @@ export function parsePmArgs(args: string[], cwd = process.cwd()): PmOptions {
     command: "install",
     args: [],
     lockfileOnly: false,
+    force: false,
     offline: false,
     production: false,
     ignoreScripts: false,
@@ -244,7 +246,7 @@ Usage: swiz pm [options] <command> [arguments]
 
 Options: -C/--dir <path>, -r/--recursive, -w/--workspace-root,
   --filter <name-glob|./path>, --registry <url>, --store-dir <path>,
-  --frozen-lockfile, --no-frozen-lockfile, --lockfile-only, --offline,
+  --frozen-lockfile, --no-frozen-lockfile, --lockfile-only, --offline, --force,
   --prod, --no-optional, --ignore-scripts, -D/--save-dev,
   -O/--save-optional, -E/--save-exact
 
@@ -315,6 +317,6 @@ export async function runPm(args: string[], cwd = process.cwd()): Promise<void> 
   const result = await install(workspace, options)
   const count = options.lockfileOnly ? Object.keys(result.lock.snapshots).length : result.installed
   await pmRuntime().stdout(
-    `swiz pm: ${options.lockfileOnly ? "resolved" : "installed"} ${count} package snapshots across ${workspace.projects.length} projects\n`
+    `swiz pm: ${options.lockfileOnly ? "resolved" : result.reused ? "reused" : "installed"} ${count} package snapshots across ${workspace.projects.length} projects\n`
   )
 }

@@ -71,23 +71,22 @@ function checkIgnoreFile(
     throw new Error(`Local package ignore files are not yet supported: ${join(source, name)}`)
 }
 
-async function copyDirectory(
+async function visitFiles(
   project: Project,
   source: string,
-  destination: string,
-  patterns: string[] | undefined
+  patterns: string[] | undefined,
+  visit: (path: string, local: string) => Promise<void>
 ): Promise<void> {
-  for (const entry of await readdir(source, { withFileTypes: true })) {
+  const entries = await readdir(source, { withFileTypes: true })
+  for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     pmRuntime().signal.throwIfAborted()
     checkIgnoreFile(entry.name, source, project, patterns)
     if (omitted.has(entry.name) || entry.name.startsWith(".swiz-pm-")) continue
     const path = join(source, entry.name)
     const local = relative(project.dir, path).split(sep).join("/")
-    if (entry.isDirectory()) await copyDirectory(project, path, destination, patterns)
-    else if (entry.isFile() && selectedFile(local, project, patterns)) {
-      await Bun.write(join(destination, local), Bun.file(path))
-      chmodSync(join(destination, local), lstatSync(path).mode & 0o777)
-    } else if (entry.isSymbolicLink() && selectedFile(local, project, patterns))
+    if (entry.isDirectory()) await visitFiles(project, path, patterns, visit)
+    else if (entry.isFile() && selectedFile(local, project, patterns)) await visit(path, local)
+    else if (entry.isSymbolicLink() && selectedFile(local, project, patterns))
       throw new Error(`Local package symlinks are not supported: ${path}`)
   }
 }
@@ -95,5 +94,20 @@ async function copyDirectory(
 /** Frozen directory snapshots only; keep copies isolated from workspace edits and builds. */
 export async function copyLocalPackage(project: Project, destination: string): Promise<void> {
   const patterns = z.array(z.string()).optional().parse(project.manifest.files)
-  await copyDirectory(project, project.dir, destination, patterns)
+  await visitFiles(project, project.dir, patterns, async (path, local) => {
+    await Bun.write(join(destination, local), Bun.file(path))
+    chmodSync(join(destination, local), lstatSync(path).mode & 0o777)
+  })
+}
+
+/** Hash exactly the files copied into a locked file: snapshot, including executable modes. */
+export async function localPackageFingerprint(project: Project): Promise<string> {
+  const hash = new Bun.CryptoHasher("sha256")
+  const patterns = z.array(z.string()).optional().parse(project.manifest.files)
+  await visitFiles(project, project.dir, patterns, async (path, local) => {
+    const bytes = await Bun.file(path).bytes()
+    hash.update(JSON.stringify([local, lstatSync(path).mode & 0o777, bytes.length]))
+    hash.update(bytes)
+  })
+  return hash.digest("hex")
 }

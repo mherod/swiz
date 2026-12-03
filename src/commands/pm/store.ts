@@ -1,6 +1,6 @@
-import { chmodSync } from "node:fs"
-import { mkdir } from "node:fs/promises"
-import { dirname, join, posix } from "node:path"
+import { chmodSync, renameSync, rmSync } from "node:fs"
+import { join, posix } from "node:path"
+import { forEachConcurrent } from "./concurrency.ts"
 import { type LockedPackage, type Manifest, manifestSchema, packageIdentity } from "./model.ts"
 import { type RegistryConfig, registryFor } from "./project.ts"
 import { fetchBytes } from "./registry.ts"
@@ -19,7 +19,10 @@ export function verifyIntegrity(bytes: Uint8Array, integrity: string): void {
   throw new Error("Package resolution has no supported integrity digest")
 }
 
-function tarModes(bytes: Uint8Array<ArrayBuffer>): Map<string, number> {
+function tarContents(bytes: Uint8Array<ArrayBuffer>): {
+  raw: Uint8Array<ArrayBuffer>
+  modes: Map<string, number>
+} {
   const raw = bytes[0] === 0x1f && bytes[1] === 0x8b ? Bun.gunzipSync(bytes) : bytes
   if (raw.length > 512 * 1024 * 1024) throw new Error("Unpacked package exceeds 512 MiB")
   const modes = new Map<string, number>()
@@ -40,7 +43,7 @@ function tarModes(bytes: Uint8Array<ArrayBuffer>): Map<string, number> {
       modes.set(path, Number.parseInt(field(offset + 100, 8).trim(), 8) & 0o777)
     offset += 512 + Math.ceil(size / 512) * 512
   }
-  return modes
+  return { raw, modes }
 }
 
 function tarSize(value: string): number {
@@ -71,20 +74,19 @@ export async function extractPackage(
   bytes: Uint8Array<ArrayBuffer>,
   destination: string
 ): Promise<Manifest> {
-  const modes = tarModes(bytes)
-  const files = await new Bun.Archive(bytes).files()
+  const { raw, modes } = tarContents(bytes)
+  const files = await new Bun.Archive(raw).files()
   const paths = await archiveEntries(files, modes)
   const manifestPath = paths.find((entry) => entry.relative === "package.json")?.path
   const manifest = manifestPath ? files.get(manifestPath) : undefined
   if (!manifest) throw new Error("Package archive is missing its root package.json")
   const parsed = manifestSchema.parse(JSON.parse(await manifest.text()))
-  for (const entry of paths) {
+  await forEachConcurrent(paths, 8, async (entry) => {
     pmRuntime().signal.throwIfAborted()
     const target = join(destination, entry.relative)
-    await mkdir(dirname(target), { recursive: true })
     await Bun.write(target, files.get(entry.path)!)
     chmodSync(target, modes.get(entry.path) ?? 0o644)
-  }
+  })
   return parsed
 }
 
@@ -133,7 +135,13 @@ export async function fetchPackage(
   const url = new URL(pkg.resolution.tarball ?? defaultTarball, registry).href
   const bytes = await fetchBytes(url, config)
   verifyIntegrity(bytes, integrity)
-  await mkdir(dirname(cache), { recursive: true })
-  await Bun.write(cache, bytes)
+  const temporary = `${cache}.${crypto.randomUUID()}.tmp`
+  try {
+    await Bun.write(temporary, bytes)
+    pmRuntime().signal.throwIfAborted()
+    renameSync(temporary, cache)
+  } finally {
+    rmSync(temporary, { force: true })
+  }
   return bytes
 }

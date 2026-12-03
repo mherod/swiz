@@ -15,7 +15,9 @@ import { valid } from "semver"
 import { z } from "zod"
 import { writeBinShim } from "./bin-shim.ts"
 import { buildAllowed } from "./build-policy.ts"
+import { forEachConcurrent } from "./concurrency.ts"
 import { PackageExtensions } from "./extensions.ts"
+import { InstallState, installInputFingerprint } from "./install-state.ts"
 import { copyLocalPackage, lockedLocalProject } from "./local-package.ts"
 import { lockfileMatches, parseLockfile, readLockfile, serializeLockfile } from "./lockfile.ts"
 import {
@@ -33,6 +35,7 @@ import {
 } from "./model.ts"
 import { Patches } from "./patches.ts"
 import { Pnpmfile } from "./pnpmfile.ts"
+import { profile } from "./profile.ts"
 import {
   inside,
   loadRegistryConfig,
@@ -202,12 +205,12 @@ async function materialize(
   options: PmOptions,
   patches: Patches
 ): Promise<void> {
-  for (const [key, node] of graph.nodes) {
-    if (graph.skipped.has(key)) continue
+  const nodes = [...graph.nodes].filter(([key]) => !graph.skipped.has(key))
+  await forEachConcurrent(nodes, 4, async ([key, node]) => {
     if (node.local) {
       await copyLocalPackage(node.local, storePath(stage, key))
       node.manifest = node.local.manifest
-      continue
+      return
     }
     const bytes = await fetchPackage(key, node.pkg, config, options.offline)
     node.manifest = await extractPackage(bytes, storePath(stage, key))
@@ -226,7 +229,7 @@ async function materialize(
       valid(node.manifest.version ?? "") !== identity.version
     )
       throw new Error(`Patch changed package identity: ${key}`)
-  }
+  })
 }
 
 async function linkSnapshots(
@@ -472,6 +475,11 @@ async function lifecycle(
     )
   }
   for (const key of graph.nodes.keys()) await runNode(key)
+  await workspaceLifecycle(workspace, options)
+}
+
+async function workspaceLifecycle(workspace: Workspace, options: PmOptions): Promise<void> {
+  if (options.ignoreScripts) return
   for (const project of orderProjects(workspace, workspace.projects)) {
     await runLifecycle(project, workspace.root, ["preinstall", "install", "postinstall", "prepare"])
   }
@@ -494,6 +502,7 @@ async function runLifecycle(
 export interface InstallResult {
   lock: Lockfile
   installed: number
+  reused?: boolean
 }
 
 async function acquireInstallLock(guard: string): Promise<void> {
@@ -605,6 +614,56 @@ async function assertInputsUnchanged(
     throw new Error("pnpm-lock.yaml changed during installation")
 }
 
+async function createInstallState(context: {
+  workspace: Workspace
+  lock: Lockfile
+  graph: Graph
+  config: RegistryConfig
+  options: PmOptions
+}): Promise<InstallState | undefined> {
+  const { workspace, lock, graph, config, options } = context
+  if (options.lockfileOnly) return undefined
+  const locals = [...graph.nodes.values()].flatMap((node) =>
+    node.local && !graph.skipped.has(node.key) ? [node.local] : []
+  )
+  const inputs = await profile("input fingerprint", () =>
+    installInputFingerprint({ workspace, lock, config, options, locals })
+  )
+  return new InstallState(workspace, inputs)
+}
+
+async function validatePreparedInputs(
+  workspace: Workspace,
+  original: string | null,
+  patches: Patches,
+  pnpmfile?: Pnpmfile
+): Promise<void> {
+  await assertInputsUnchanged(workspace, original)
+  await Pnpmfile.assertUnchanged(workspace.root, pnpmfile)
+  await patches.assertUnchanged()
+  pmRuntime().signal.throwIfAborted()
+}
+
+async function reuseInstallation(context: {
+  workspace: Workspace
+  options: PmOptions
+  state?: InstallState
+  changedFiles: boolean
+  original: string | null
+  patches: Patches
+  pnpmfile?: Pnpmfile
+}): Promise<boolean> {
+  const { workspace, options, state, original, patches, pnpmfile } = context
+  if (!state || options.command !== "install" || options.force || context.changedFiles) return false
+  const receipt = await profile("reuse validation", () => state.reusable())
+  if (!receipt) return false
+  await validatePreparedInputs(workspace, original, patches, pnpmfile)
+  state.invalidate()
+  await profile("workspace lifecycle", () => workspaceLifecycle(workspace, options))
+  await state.record(receipt)
+  return true
+}
+
 export async function install(workspace: Workspace, options: PmOptions): Promise<InstallResult> {
   pmRuntime().signal.throwIfAborted()
   await validateWorkspaceConfig(workspace)
@@ -617,28 +676,45 @@ export async function install(workspace: Workspace, options: PmOptions): Promise
     options.ignoreScripts = ignoreLifecycleScripts(workspace, config, options)
     pnpmfile = await Pnpmfile.load(workspace.root)
     const patches = await Patches.load(workspace)
-    const { lock, original } = await resolveLock(workspace, config, options, patches, pnpmfile)
+    const { lock, original } = await profile("resolve", () =>
+      resolveLock(workspace, config, options, patches, pnpmfile)
+    )
     for (const key of Object.keys(lock.snapshots)) patches.validateKey(key)
     const graph = collectGraph(workspace, lock, options)
     stage = mkdtempSync(join(workspace.root, ".swiz-pm-stage-"))
     const replacements = await stagedFiles(workspace, lock, original, stage)
+    const state = await createInstallState({ workspace, lock, graph, config, options })
+    if (
+      await reuseInstallation({
+        workspace,
+        options,
+        state,
+        changedFiles: replacements.length > 0,
+        original,
+        patches,
+        pnpmfile,
+      })
+    )
+      return { lock, installed: graph.nodes.size - graph.skipped.size, reused: true }
     if (!options.lockfileOnly) {
-      await materialize(graph, stage, config, options, patches)
-      await linkSnapshots(workspace, lock, graph, stage, options)
-      await linkProjects(workspace, lock, graph, stage, options)
-      await linkPrivateHoists({ workspace, lock, graph, stage, config, options })
+      const staging = stage
+      await profile("materialize", () => materialize(graph, staging, config, options, patches))
+      await profile("snapshot links", () => linkSnapshots(workspace, lock, graph, staging, options))
+      await profile("project links", () => linkProjects(workspace, lock, graph, staging, options))
+      await profile("hoist links", () =>
+        linkPrivateHoists({ workspace, lock, graph, stage: staging, config, options })
+      )
       for (const project of workspace.projects)
         replacements.unshift({
           target: join(project.dir, "node_modules"),
           staged: join(stage, project.id, "node_modules"),
         })
     }
-    await assertInputsUnchanged(workspace, original)
-    await Pnpmfile.assertUnchanged(workspace.root, pnpmfile)
-    await patches.assertUnchanged()
-    pmRuntime().signal.throwIfAborted()
+    await validatePreparedInputs(workspace, original, patches, pnpmfile)
     commitReplacements(replacements, stage)
-    if (!options.lockfileOnly) await lifecycle(workspace, graph, lock, options)
+    if (!options.lockfileOnly)
+      await profile("lifecycle", () => lifecycle(workspace, graph, lock, options))
+    await profile("record installation", () => state?.record())
     return {
       lock,
       installed: [...graph.nodes.values()].filter((node) => node.manifest !== undefined).length,
@@ -648,7 +724,7 @@ export async function install(workspace: Workspace, options: PmOptions): Promise
     throw error
   } finally {
     await pnpmfile?.close()
-    if (stage) rmSync(stage, { recursive: true, force: true })
+    if (stage) await profile("cleanup", () => rmSync(stage!, { recursive: true, force: true }))
     rmSync(guard, { recursive: true, force: true })
   }
 }
