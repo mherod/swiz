@@ -84,6 +84,8 @@ const unsupportedSettings = [
   "dependenciesMeta",
   "ignoredOptionalDependencies",
   "pnpmfile",
+  "globalPnpmfile",
+  "ignorePnpmfile",
   "useNodeVersion",
   "supportedArchitectures",
   "onlyBuiltDependenciesFile",
@@ -147,10 +149,6 @@ export async function validateWorkspaceConfig(workspace: Workspace): Promise<voi
     z.array(z.string()).optional().parse(project.manifest.pnpm?.onlyBuiltDependencies)
     if (meaningful(project.manifest.dependenciesMeta))
       throw new Error("swiz pm does not yet support dependenciesMeta")
-  }
-  for (const file of [".pnpmfile.cjs", "pnpmfile.cjs"]) {
-    if (await Bun.file(join(workspace.root, file)).exists())
-      throw new Error(`swiz pm does not yet execute ${file}`)
   }
 }
 
@@ -251,6 +249,8 @@ async function mergeNpmrc(path: string, values: Record<string, string>): Promise
 }
 
 function validateNpmrc(values: Record<string, string>): void {
+  for (const key of ["pnpmfile", "pnpmfile[]", "global-pnpmfile"])
+    if (values[key]) throw new Error(`Unsupported .npmrc setting: ${key}`)
   if (values.hoist && !["true", "false"].includes(values.hoist))
     throw new Error(`Unsupported .npmrc setting: hoist=${values.hoist}`)
   if (values["hoist-pattern"] || values["hoist-pattern[]"])

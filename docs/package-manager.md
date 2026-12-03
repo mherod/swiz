@@ -52,7 +52,8 @@ format; it is not a complete replacement for every pnpm feature.
 | --- | --- |
 | Registry resolution | npm versions, semver ranges, dist tags, scoped packages, `npm:` aliases, transitive and optional dependencies |
 | Lockfiles | v9 `pnpm-lock.yaml` project documents, optionally preceded by pnpm's package-manager environment document; importers, packages, snapshots, and existing peer-context snapshots |
-| Reproducible installs | A matching lock skips registry metadata resolution; frozen installs reject manifest/workspace/override drift; an unchanged lock retains its original bytes |
+| Reproducible installs | A matching lock skips registry metadata resolution; frozen installs reject manifest/workspace/override/pnpmfile checksum drift; an unchanged lock retains its original bytes |
+| Resolution hooks | Root `.pnpmfile.mjs` or `.pnpmfile.cjs` with synchronous or asynchronous `hooks.readPackage`; pnpm-compatible `pnpmfileChecksum` |
 | Overrides | Root `overrides` keyed by exact package names, with registry versions/ranges/tags or `npm:` replacements, applied to direct and transitive dependencies |
 | Workspaces | `pnpm-workspace.yaml` package globs and exclusions, root importer, `workspace:*`, `workspace:^`, `workspace:~`, version ranges, aliases, relative workspace references |
 | Package layout | Isolated `.pnpm/<snapshot>/node_modules/<package>` directories, direct dependency symlinks, transitive links, executable links, private hoists under `.pnpm/node_modules` |
@@ -90,10 +91,31 @@ can change dependency resolution. Overrides come from `pnpm-workspace.yaml` or,
 when absent there, the root `package.json#pnpm.overrides`; importer specifiers
 record the effective override without changing the manifest's declared range.
 
+Install commands discover `.pnpmfile.mjs` before `.pnpmfile.cjs`, alongside the
+root lockfile. `readPackage` may change workspace and registry dependency
+manifests for resolution, including replacing a peer with an aliased dependency.
+Those transformations affect the lockfile and links but do not rewrite project
+manifests or extracted package manifests. Package names and versions must remain
+unchanged. `--ignore-scripts` disables lifecycle scripts, not resolution hooks.
+
+Each install loads hooks in a fresh Bun subprocess owned by the daemon, using the
+caller's environment and workspace-root cwd. Hook imports and globals cannot leak
+between installs. Hook logs are relayed, errors fail the install, and cancellation
+terminates the hook process group. This is process isolation, not a sandbox for
+untrusted hook code.
+
+When the module exports `hooks`, Swiz records pnpm's SHA-256/base64 checksum of the
+file after normalizing CRLF to LF. Imported helper files are not part of that
+checksum, matching pnpm. Frozen installs reject a missing, added, or changed hook
+checksum before dependency requests or installation changes. A non-frozen install
+resolves again and records the new checksum. Hook-file changes detected during
+installation abort before replacing project files.
+
 The following are not yet supported: older/newer lockfile versions, other
 multi-document layouts, config dependencies, catalogs, advanced override selectors
 (parent/version/group/wildcards), override removals or `$` references, patches,
-package extensions, pnpmfile hooks,
+package extensions, custom/global pnpmfile paths, `ignorePnpmfile`, pnpmfile hooks
+other than `readPackage`, custom hook resolvers/fetchers,
 injected workspaces, hoisted linkers, `file:`/Git/URL dependency specifiers,
 arbitrary local links outside the workspace, workspace links inside registry
 snapshots, advanced filter expressions, targeted updates, global installs,
@@ -142,7 +164,8 @@ interrupted process, confirm it has stopped before removing the reported
 The local-registry integration suite exercises transitive imports, executable
 links, scoped packages, aliases, workspace links, frozen and offline installs,
 dependency edits, script exit codes, platform filtering, integrity failures,
-unsafe paths, and unsupported peer contexts:
+unsafe paths, unsupported peer contexts, hook checksum drift, fresh hook processes,
+hook failures, and cancellation cleanup:
 
 ```sh
 bun test src/commands/pm/pm.test.ts --reporter=dots
@@ -160,6 +183,13 @@ The reference check was exercised with pnpm 12.16.1: pnpm accepted Swiz's v9 loc
 with frozen validation, including direct and transitive dependency overrides,
 then Swiz consumed pnpm's regenerated lock offline and loaded the overridden
 transitive dependency. The native suite also passes on Bun 1.3.14.
+The hook interoperability check was exercised with pnpm 12.13.0. It covers
+pnpm-generated and Swiz-generated locks, changed hook checksums, CRLF
+normalization, transformed workspace dependencies, and replacing a peer dependency
+with an npm alias. Live LaunchAgent acceptance kept a project's TypeScript 7
+dependency while a parser plugin resolved the TypeScript 6 API alias; hook-worker
+and executable parent PIDs matched the service. Both managers rejected checksum
+drift before registry requests, and Swiz refreshed it from its offline cache.
 
 Real-project acceptance used an isolated committed snapshot of
 `@mherod/resect@1.9.0` (`93f80c4a8495f0c9d8532f823a63765265d4c32f`). Through the
@@ -168,11 +198,16 @@ macOS arm64, skipping incompatible optional packages. TypeScript checking,
 50 tests across four focused files, the CLI version command, the Biome executable,
 and an MCP `initialize` handshake passed. An offline frozen reinstall retained
 the exact original manifest, workspace configuration, and two-document lockfile.
-The child-process parent PID matched the LaunchAgent daemon. This trial used
-`--ignore-scripts`; it did not exercise lifecycle builds or Resect's full test suite.
+The child-process parent PID matched the LaunchAgent daemon. A subsequent
+lifecycle-enabled install observed the root `prepare` script under that daemon;
+none of the 221 installed dependency manifests had install lifecycle scripts.
+The full Bun 1.3.14 suite passed all 1,765 tests across 135 files with one worker.
+Two-worker full runs had variable failures under both Swiz and native pnpm;
+all 103 tests in the six affected files passed with two workers under each.
 
 Format references: [pnpm v9 lockfile specification](https://github.com/pnpm/spec/blob/master/lockfile/9.0.md),
 [pnpm workspace protocol](https://pnpm.io/10.x/workspaces), and
 [pnpm isolated node_modules layout](https://pnpm.io/10.x/symlinked-node-modules-structure),
 [pnpm environment lock documents](https://github.com/pnpm/tasks/issues/27), and
-[pnpm overrides](https://pnpm.io/settings/dependency-resolution#overrides).
+[pnpm overrides](https://pnpm.io/settings/dependency-resolution#overrides), and
+[pnpmfile hooks](https://pnpm.io/pnpmfile).

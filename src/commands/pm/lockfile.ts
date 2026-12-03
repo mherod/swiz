@@ -27,11 +27,7 @@ function validatedLock(value: unknown): Lockfile {
       `Unsupported pnpm lockfileVersion ${lock.lockfileVersion}; swiz pm currently supports 9.0`
     )
   checkResolutionSettings(lock)
-  for (const key of [
-    "packageExtensionsChecksum",
-    "pnpmfileChecksum",
-    "untrackedPnpmfileReadPackageHook",
-  ]) {
+  for (const key of ["packageExtensionsChecksum", "untrackedPnpmfileReadPackageHook"]) {
     if (meaningful(lock[key])) throw new Error(`Unsupported pnpm lockfile feature: ${key}`)
   }
   if (lock.settings?.excludeLinksFromLockfile === true)

@@ -25,6 +25,7 @@ import {
   validateName,
   type Workspace,
 } from "./model.ts"
+import { Pnpmfile } from "./pnpmfile.ts"
 import {
   inside,
   loadRegistryConfig,
@@ -452,15 +453,30 @@ async function acquireInstallLock(guard: string): Promise<void> {
   }
 }
 
+function frozenInstall(options: PmOptions, previous: Lockfile | null, checksum?: string): boolean {
+  const ci = pmRuntime().env.CI
+  const frozen = options.frozen ?? (!!ci && ci !== "false" && previous !== null)
+  if (frozen && previous?.pnpmfileChecksum !== checksum)
+    throw new Error(
+      "Frozen lockfile pnpmfileChecksum does not match the current pnpmfile; run swiz pm install --no-frozen-lockfile"
+    )
+  return frozen
+}
+
 async function resolveLock(
   workspace: Workspace,
   config: RegistryConfig,
-  options: PmOptions
+  options: PmOptions,
+  pnpmfile?: Pnpmfile
 ): Promise<{ lock: Lockfile; original: string | null }> {
   const previous = await readLockfile(workspace.root)
-  const matches = previous.lock !== null && lockfileMatches(previous.lock, workspace)
-  const ci = pmRuntime().env.CI
-  const frozen = options.frozen ?? (!!ci && ci !== "false" && previous.lock !== null)
+  const checksum = pnpmfile?.checksum
+  const frozen = frozenInstall(options, previous.lock, checksum)
+  const effectiveWorkspace = pnpmfile ? await pnpmfile.workspace(workspace) : workspace
+  const matches =
+    previous.lock !== null &&
+    previous.lock.pnpmfileChecksum === checksum &&
+    lockfileMatches(previous.lock, effectiveWorkspace)
   if (frozen && (!matches || options.command === "update"))
     throw new Error(
       "Frozen lockfile is missing or out of date with package.json or workspace settings; run swiz pm install --no-frozen-lockfile"
@@ -469,12 +485,26 @@ async function resolveLock(
     matches && options.command !== "update"
       ? previous.lock!
       : await new Resolver(
-          workspace,
+          effectiveWorkspace,
           new Registry(config, options.offline),
           previous.lock,
-          options.command === "update"
+          options.command === "update",
+          pnpmfile
         ).resolve()
   return { lock, original: previous.original }
+}
+
+function ignoreLifecycleScripts(
+  workspace: Workspace,
+  config: RegistryConfig,
+  options: PmOptions
+): boolean {
+  return (
+    options.ignoreScripts ||
+    config.values["ignore-scripts"] === "true" ||
+    workspace.config.ignoreScripts === true ||
+    pmRuntime().env.npm_config_ignore_scripts === "true"
+  )
 }
 
 async function assertInputsUnchanged(
@@ -496,13 +526,12 @@ export async function install(workspace: Workspace, options: PmOptions): Promise
   const guard = join(workspace.root, ".swiz-pm-install-lock")
   await acquireInstallLock(guard)
   let stage: string | undefined
+  let pnpmfile: Pnpmfile | undefined
   try {
     const config = await loadRegistryConfig(workspace, options)
-    options.ignoreScripts ||=
-      config.values["ignore-scripts"] === "true" ||
-      workspace.config.ignoreScripts === true ||
-      pmRuntime().env.npm_config_ignore_scripts === "true"
-    const { lock, original } = await resolveLock(workspace, config, options)
+    options.ignoreScripts = ignoreLifecycleScripts(workspace, config, options)
+    pnpmfile = await Pnpmfile.load(workspace.root)
+    const { lock, original } = await resolveLock(workspace, config, options, pnpmfile)
     const graph = collectGraph(workspace, lock, options)
     stage = mkdtempSync(join(workspace.root, ".swiz-pm-stage-"))
     const replacements = await stagedFiles(workspace, lock, original, stage)
@@ -518,6 +547,7 @@ export async function install(workspace: Workspace, options: PmOptions): Promise
         })
     }
     await assertInputsUnchanged(workspace, original)
+    await Pnpmfile.assertUnchanged(workspace.root, pnpmfile)
     pmRuntime().signal.throwIfAborted()
     commitReplacements(replacements, stage)
     if (!options.lockfileOnly) await lifecycle(workspace, graph, lock, options)
@@ -529,6 +559,7 @@ export async function install(workspace: Workspace, options: PmOptions): Promise
     if (error instanceof RecoveryFailure) stage = undefined
     throw error
   } finally {
+    await pnpmfile?.close()
     if (stage) rmSync(stage, { recursive: true, force: true })
     rmSync(guard, { recursive: true, force: true })
   }

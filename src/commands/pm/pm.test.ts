@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
-import { existsSync, lstatSync, mkdtempSync, readlinkSync, rmSync } from "node:fs"
+import { existsSync, lstatSync, mkdtempSync, readlinkSync, realpathSync, rmSync } from "node:fs"
 import { mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -9,6 +9,7 @@ import { readLockfile } from "./lockfile.ts"
 import type { Lockfile, Manifest } from "./model.ts"
 import { authorization, type RegistryConfig } from "./project.ts"
 import { parsePmArgs, runPm } from "./runner.ts"
+import { withPmRuntime } from "./runtime.ts"
 import { ScriptFailure } from "./scripts.ts"
 import { extractPackage, verifyIntegrity } from "./store.ts"
 
@@ -135,6 +136,48 @@ async function evaluate(source: string, cwd = root): Promise<string> {
   ])
   expect(await child.exited, stderr).toBe(0)
   return stdout.trim()
+}
+
+async function pnpmOracle(frozen: boolean): Promise<{ exitCode: number; output: string }> {
+  const child = Bun.spawn(
+    [
+      process.env.SWIZ_PM_PNPM_ORACLE!,
+      "--dir",
+      root,
+      "--registry",
+      registry,
+      "--store-dir",
+      join(root, "pnpm-cache"),
+      "--state-dir",
+      join(root, "pnpm-state"),
+      "install",
+      "--lockfile-only",
+      frozen ? "--frozen-lockfile" : "--no-frozen-lockfile",
+      "--ignore-scripts",
+    ],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        HOME: join(root, "home"),
+        CI: "true",
+        npm_config_registry: registry,
+        BUN_CONFIG_REGISTRY: registry,
+        NO_UPDATE_NOTIFIER: "1",
+        PNPM_SELF_UPDATE_CHECK: "false",
+        XDG_CACHE_HOME: join(root, "xdg-cache"),
+        PNPM_HOME: join(root, "pnpm-home"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  )
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ])
+  return { exitCode, output: `${stdout}\n${stderr}` }
 }
 
 describe("native swiz pm", () => {
@@ -267,6 +310,247 @@ describe("native swiz pm", () => {
     expect(requests).toEqual([])
     expect(existsSync(join(root, ".swiz-pm-install-lock"))).toBe(false)
   })
+
+  it("applies pnpmfile readPackage hooks without rewriting package manifests", async () => {
+    await publish({ manifest: { name: "api", version: "1.0.0" } })
+    await publish({
+      manifest: { name: "plugin", version: "1.0.0", peerDependencies: { missing: "*" } },
+      files: { "index.js": "module.exports = require('missing')" },
+    })
+    await manifest({ name: "app", dependencies: { plugin: "1.0.0" } })
+    const original = await Bun.file(join(root, "package.json")).text()
+    const hook = `module.exports = { hooks: { async readPackage(pkg) {
+      if (pkg.name === 'plugin') {
+        delete pkg.peerDependencies.missing;
+        pkg.dependencies = { missing: 'npm:api@1.0.0' };
+      }
+      return pkg;
+    } } };\n`
+    await Bun.write(join(root, ".pnpmfile.cjs"), hook)
+    await pm(["install", "--ignore-scripts"])
+    expect(await evaluate("process.stdout.write(require('plugin'))")).toBe("api@1.0.0")
+    expect(await Bun.file(join(root, "package.json")).text()).toBe(original)
+    expect(
+      (await Bun.file(join(root, "node_modules/plugin/package.json")).json()).peerDependencies
+    ).toEqual({ missing: "*" })
+    expect((await lockfile()).pnpmfileChecksum).toBe(
+      `sha256-${new Bun.CryptoHasher("sha256").update(hook).digest("base64")}`
+    )
+    const locked = await Bun.file(join(root, "pnpm-lock.yaml")).text()
+    await Bun.write(join(root, ".pnpmfile.cjs"), hook.replaceAll("\n", "\r\n"))
+    await pm(["install", "--frozen-lockfile", "--offline"])
+    expect(await Bun.file(join(root, "pnpm-lock.yaml")).text()).toBe(locked)
+  })
+
+  it("rejects frozen pnpmfile drift before requests or installation changes", async () => {
+    for (const version of ["1.0.0", "2.0.0"]) await publish({ manifest: { name: "leaf", version } })
+    await manifest({ name: "app", dependencies: { leaf: "1.0.0" } })
+    const original = await Bun.file(join(root, "package.json")).text()
+    const hook = (version: string) => `module.exports = { hooks: { readPackage(pkg) {
+      if (pkg.name === 'app') pkg.dependencies.leaf = '${version}'; return pkg;
+    } } };\n`
+    await Bun.write(join(root, ".pnpmfile.cjs"), hook("1.0.0"))
+    await pm(["install"])
+    const locked = await Bun.file(join(root, "pnpm-lock.yaml")).text()
+    await Bun.write(join(root, ".pnpmfile.cjs"), hook("2.0.0"))
+    requests.length = 0
+    await expect(pm(["install", "--frozen-lockfile"])).rejects.toThrow("pnpmfileChecksum")
+    expect(requests).toEqual([])
+    expect(await Bun.file(join(root, "pnpm-lock.yaml")).text()).toBe(locked)
+    expect(await evaluate("process.stdout.write(require('leaf'))")).toBe("leaf@1.0.0")
+    await pm(["install"])
+    expect(await evaluate("process.stdout.write(require('leaf'))")).toBe("leaf@2.0.0")
+    expect(await Bun.file(join(root, "package.json")).text()).toBe(original)
+    await pm(["install", "--frozen-lockfile", "--offline"])
+    rmSync(join(root, ".pnpmfile.cjs"))
+    requests.length = 0
+    await expect(pm(["install", "--frozen-lockfile"])).rejects.toThrow("pnpmfileChecksum")
+    expect(requests).toEqual([])
+    await pm(["install"])
+    expect((await lockfile()).pnpmfileChecksum).toBeUndefined()
+    expect(await evaluate("process.stdout.write(require('leaf'))")).toBe("leaf@1.0.0")
+  })
+
+  it("prefers an ESM pnpmfile and preserves checksums for empty hooks", async () => {
+    await Bun.write(join(root, ".pnpmfile.cjs"), "throw new Error('CJS must not load')")
+    const source = "export const hooks = {};\n"
+    await Bun.write(join(root, ".pnpmfile.mjs"), source)
+    await pm(["install", "--lockfile-only"])
+    expect((await lockfile()).pnpmfileChecksum).toBe(
+      `sha256-${new Bun.CryptoHasher("sha256").update(source).digest("base64")}`
+    )
+    await Bun.write(join(root, ".pnpmfile.mjs"), "export const description = 'no hooks';\n")
+    await pm(["install", "--lockfile-only"])
+    expect((await lockfile()).pnpmfileChecksum).toBeUndefined()
+    await pm(["install", "--frozen-lockfile", "--lockfile-only"])
+  })
+
+  it("reloads pnpmfile imports in isolated processes with the request environment", async () => {
+    const source = `const fs = require('fs'); const value = require('./hook-value.cjs');
+      let calls = 0;
+      module.exports = { hooks: { readPackage(pkg) {
+        fs.writeFileSync('hook-observation.json', JSON.stringify({
+          value, calls: ++calls, pid: process.pid, ppid: process.ppid,
+          cwd: process.cwd(), marker: process.env.SWIZ_PNPMFILE_TEST_MARKER
+        }));
+        process.env.SWIZ_PNPMFILE_TEST_MARKER = 'hook-only'; return pkg;
+      } } };`
+    await Bun.write(join(root, ".pnpmfile.cjs"), source)
+    const parentMarker = process.env.SWIZ_PNPMFILE_TEST_MARKER
+    for (const value of ["first", "second"]) {
+      await Bun.write(join(root, "hook-value.cjs"), `module.exports = '${value}'`)
+      await withPmRuntime(
+        {
+          cwd: root,
+          env: { ...process.env, SWIZ_PNPMFILE_TEST_MARKER: value },
+          signal: new AbortController().signal,
+          stdout: async () => {},
+          stderr: async () => {},
+        },
+        () => pm(["install", "--lockfile-only"])
+      )
+      const observed = await Bun.file(join(root, "hook-observation.json")).json()
+      expect(observed).toMatchObject({
+        value,
+        calls: 1,
+        ppid: process.pid,
+        cwd: realpathSync(root),
+        marker: value,
+      })
+      expect(observed.pid).not.toBe(process.pid)
+      expect(() => process.kill(observed.pid, 0)).toThrow()
+      expect(process.env.SWIZ_PNPMFILE_TEST_MARKER).toBe(parentMarker)
+    }
+  })
+
+  it("preserves installations when pnpmfile hooks fail or exit unexpectedly", async () => {
+    await publish({ manifest: { name: "leaf", version: "1.0.0" } })
+    await manifest({ name: "app", dependencies: { leaf: "1.0.0" } })
+    await pm(["install"])
+    const original = await Bun.file(join(root, "pnpm-lock.yaml")).text()
+    for (const source of [
+      "module.exports = { hooks: { afterAllResolved() {} } }",
+      "module.exports = { resolvers: [] }",
+      "module.exports = { hooks: { readPackage() {} } }",
+      "module.exports = { hooks: { readPackage() { throw new Error('hook failed') } } }",
+      "module.exports = { hooks: { readPackage() { process.exit(0) } } }",
+      "module.exports = { hooks: { readPackage(pkg) { return { ...pkg, name: 'other' } } } }",
+    ]) {
+      await Bun.write(join(root, ".pnpmfile.cjs"), source)
+      requests.length = 0
+      await expect(pm(["install"])).rejects.toThrow()
+      expect(requests).toEqual([])
+      expect(await Bun.file(join(root, "pnpm-lock.yaml")).text()).toBe(original)
+      expect(existsSync(join(root, ".swiz-pm-install-lock"))).toBe(false)
+    }
+    expect(await evaluate("process.stdout.write(require('leaf'))")).toBe("leaf@1.0.0")
+  })
+
+  it("cancels a pending pnpmfile hook without retaining its process or install guard", async () => {
+    await Bun.write(
+      join(root, ".pnpmfile.cjs"),
+      `module.exports = { hooks: {
+      async readPackage() {
+        require('fs').writeFileSync('hook-started', String(process.pid));
+        await new Promise(() => {});
+      }
+    } }`
+    )
+    const controller = new AbortController()
+    const execution = withPmRuntime(
+      {
+        cwd: root,
+        env: process.env,
+        signal: controller.signal,
+        stdout: async () => {},
+        stderr: async () => {},
+      },
+      () => pm(["install"])
+    )
+    const settled = execution.then(
+      () => undefined,
+      (error: unknown) => error
+    )
+    try {
+      for (let attempt = 0; attempt < 100 && !existsSync(join(root, "hook-started")); attempt++)
+        await Bun.sleep(10)
+      expect(existsSync(join(root, "hook-started"))).toBe(true)
+    } finally {
+      controller.abort()
+    }
+    expect(String(await settled)).toContain("pnpmfile process exited")
+    const pid = Number(await Bun.file(join(root, "hook-started")).text())
+    expect(() => process.kill(pid, 0)).toThrow()
+    expect(existsSync(join(root, ".swiz-pm-install-lock"))).toBe(false)
+    expect(existsSync(join(root, "pnpm-lock.yaml"))).toBe(false)
+  })
+
+  it("closes pnpmfile child processes when the hook exits while they hold output pipes", async () => {
+    await Bun.write(
+      join(root, ".pnpmfile.cjs"),
+      `module.exports = { hooks: { readPackage() {
+      require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        stdio: ['ignore', 'inherit', 'inherit']
+      });
+      process.exit(3);
+    } } };`
+    )
+    await expect(pm(["install", "--lockfile-only"])).rejects.toThrow("pnpmfile process exited (3)")
+    expect(existsSync(join(root, ".swiz-pm-install-lock"))).toBe(false)
+    expect(existsSync(join(root, "pnpm-lock.yaml"))).toBe(false)
+  })
+
+  it("rejects pnpmfile changes during resolution before saving the lockfile", async () => {
+    await Bun.write(
+      join(root, ".pnpmfile.cjs"),
+      `module.exports = { hooks: { readPackage(pkg) {
+      require('fs').appendFileSync(__filename, '\\n// changed'); return pkg;
+    } } };`
+    )
+    await expect(pm(["install", "--lockfile-only"])).rejects.toThrow(
+      "pnpmfile changed during installation"
+    )
+    expect(existsSync(join(root, "pnpm-lock.yaml"))).toBe(false)
+    expect(existsSync(join(root, ".swiz-pm-install-lock"))).toBe(false)
+  })
+
+  it.skipIf(!process.env.SWIZ_PM_PNPM_ORACLE)(
+    "exchanges pnpmfile locks with native pnpm and rejects the same checksum drift",
+    async () => {
+      for (const version of ["1.0.0", "2.0.0"])
+        await publish({ manifest: { name: "api", version } })
+      await publish({
+        manifest: { name: "plugin", version: "1.0.0", peerDependencies: { missing: "*" } },
+        files: { "index.js": "module.exports = require('missing')" },
+      })
+      await manifest({ name: "app", dependencies: { plugin: "1.0.0" } })
+      await Bun.write(join(root, "pnpm-workspace.yaml"), "minimumReleaseAge: 0\n")
+      const hook = (version: string) => `module.exports = { hooks: { readPackage(pkg) {
+        if (pkg.name === 'plugin') {
+          delete pkg.peerDependencies.missing;
+          pkg.dependencies = { missing: 'npm:api@${version}' };
+        }
+        if (pkg.name === 'app') pkg.dependencies.direct = 'npm:api@${version}';
+        return pkg;
+      } } };\n`
+      await Bun.write(join(root, ".pnpmfile.cjs"), hook("1.0.0"))
+      await pm(["install"])
+      let native = await pnpmOracle(true)
+      expect(native.exitCode, native.output).toBe(0)
+      await Bun.write(join(root, ".pnpmfile.cjs"), hook("2.0.0").replaceAll("\n", "\r\n"))
+      native = await pnpmOracle(true)
+      expect(native.exitCode).not.toBe(0)
+      expect(native.output).toContain("pnpmfileChecksum")
+      await expect(pm(["install", "--frozen-lockfile"])).rejects.toThrow("pnpmfileChecksum")
+      native = await pnpmOracle(false)
+      expect(native.exitCode, native.output).toBe(0)
+      const locked = await Bun.file(join(root, "pnpm-lock.yaml")).text()
+      await pm(["install", "--frozen-lockfile"])
+      expect(await Bun.file(join(root, "pnpm-lock.yaml")).text()).toBe(locked)
+      expect(await evaluate("process.stdout.write(require('plugin'))")).toBe("api@2.0.0")
+      expect(await evaluate("process.stdout.write(require('direct'))")).toBe("api@2.0.0")
+    }
+  )
 
   it("preserves pnpm's package-manager document through frozen installs and dependency edits", async () => {
     await publish({ manifest: { name: "leaf", version: "1.0.0" } })

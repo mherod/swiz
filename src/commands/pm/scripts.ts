@@ -62,7 +62,7 @@ async function relay(
   for await (const chunk of stream) await write(chunk)
 }
 
-function killGroup(child: Bun.Subprocess, signal: NodeJS.Signals): void {
+export function killGroup(child: Bun.Subprocess, signal: NodeJS.Signals): void {
   try {
     process.kill(-child.pid, signal)
   } catch {

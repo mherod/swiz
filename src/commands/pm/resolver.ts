@@ -14,6 +14,7 @@ import {
   type Workspace,
 } from "./model.ts"
 import { workspaceOverrides } from "./overrides.ts"
+import type { Pnpmfile } from "./pnpmfile.ts"
 import { workspaceDependency } from "./project.ts"
 import { packageIntegrity, type Registry, type RegistryPackage } from "./registry.ts"
 
@@ -53,15 +54,18 @@ export class Resolver {
   private readonly peerVersions = new Map<string, string>()
   private readonly contexts: Map<string, Resolved>[] = []
   private readonly overrides: Record<string, string>
+  private readonly hookedPackages = new Map<string, Promise<RegistryPackage>>()
 
   constructor(
     private readonly workspace: Workspace,
     private readonly registry: Registry,
     private readonly previous: Lockfile | null,
-    private readonly update: boolean
+    private readonly update: boolean,
+    private readonly pnpmfile?: Pnpmfile
   ) {
     this.overrides = workspaceOverrides(workspace)
     if (Object.keys(this.overrides).length) this.lock.overrides = this.overrides
+    if (pnpmfile?.checksum) this.lock.pnpmfileChecksum = pnpmfile.checksum
   }
 
   private overriddenSpec(name: string, spec: string): string {
@@ -89,12 +93,29 @@ export class Resolver {
       preferred && !preferred.startsWith("link:")
         ? packageIdentity(dependencyKey(name, preferred)).version
         : undefined
-    const pkg = await this.registry.resolve(
+    const original = await this.registry.resolve(
       alias.name,
       alias.range || "latest",
       this.update ? undefined : preferredVersion
     )
+    const pkg = await this.readPackage(original)
     return { name: pkg.name, version: pkg.version, pkg }
+  }
+
+  private async readPackage(pkg: RegistryPackage): Promise<RegistryPackage> {
+    if (!this.pnpmfile) return pkg
+    const key = `${pkg.name}@${pkg.version}`
+    if (!this.hookedPackages.has(key))
+      this.hookedPackages.set(
+        key,
+        this.pnpmfile.readPackage(pkg).then((manifest) => ({
+          ...manifest,
+          name: pkg.name,
+          version: pkg.version,
+          dist: pkg.dist,
+        }))
+      )
+    return this.hookedPackages.get(key)!
   }
 
   private async selectSet(
