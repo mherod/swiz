@@ -1678,25 +1678,35 @@ export function getIssueStore(dbPath?: string): IssueStore {
 
 /**
  * Prune and compact the shared database shortly after startup and then hourly.
- * Failures (locked or unavailable database) are logged and retried next pass.
+ * Keep SQLite's synchronous lock waits and vacuum off the daemon's HTTP thread.
+ * Failures are logged and retried next pass.
  * Returns a stop function.
  */
-export function startIssueStoreMaintenance(): () => void {
+export function startIssueStoreMaintenance(
+  dbPath = getIssueStoreDbPath(),
+  startupDelayMs = ISSUE_STORE_MAINTENANCE_STARTUP_DELAY_MS
+): () => void {
+  let worker: Worker | undefined
   const runMaintenance = () => {
-    try {
-      const store = getIssueStore()
-      if (!(store instanceof IssueStore)) return
-      const result = store.maintain()
-      if (result.deletedRows > 0 || result.vacuumed) {
-        debugLog(
-          `[swiz] IssueStore maintenance: deleted ${result.deletedRows} rows, vacuumed=${result.vacuumed}, ${result.bytes} bytes`
-        )
-      }
-    } catch (err) {
-      debugLog(`[swiz] IssueStore maintenance failed: ${err}`)
+    if (worker) return
+    const active = new Worker(new URL("./issue-store-maintenance-worker.ts", import.meta.url), {
+      name: "issue-store-maintenance",
+      ref: false,
+    })
+    worker = active
+    const finish = () => {
+      if (worker !== active) return
+      active.terminate()
+      worker = undefined
     }
+    active.onmessage = finish
+    active.onerror = (event) => {
+      debugLog(`[swiz] IssueStore maintenance worker failed: ${event.message}`)
+      finish()
+    }
+    active.postMessage(dbPath)
   }
-  const startup = setTimeout(runMaintenance, ISSUE_STORE_MAINTENANCE_STARTUP_DELAY_MS)
+  const startup = setTimeout(runMaintenance, startupDelayMs)
   startup.unref()
   const interval = setInterval(runMaintenance, ISSUE_STORE_MAINTENANCE_INTERVAL_MS)
   interval.unref()
