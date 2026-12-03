@@ -56,11 +56,11 @@ function validateTarType(type: string): void {
 }
 
 function archivePath(path: string, root: string): string {
-  const parts = path.split("/")
+  const parts = path.split("/").filter((part) => part !== ".")
   if (
     parts[0] !== root ||
     parts.length < 2 ||
-    parts.some((part) => part === ".." || part === "." || !part) ||
+    parts.some((part) => part === ".." || !part) ||
     /[\\:\0]/.test(path)
   )
     throw new Error(`Unsafe or unsupported package archive path: ${path}`)
@@ -73,12 +73,9 @@ export async function extractPackage(
 ): Promise<Manifest> {
   const modes = tarModes(bytes)
   const files = await new Bun.Archive(bytes).files()
-  const names = [...files.keys()]
-  // npm tarballs strip one directory component; DefinitelyTyped uses the package
-  // name instead of "package". Validate every path before writing any contents.
-  const root = names[0]?.split("/")[0] ?? ""
-  const paths = names.map((path) => ({ path, relative: archivePath(path, root) }))
-  const manifest = files.get(`${root}/package.json`)
+  const paths = await archiveEntries(files, modes)
+  const manifestPath = paths.find((entry) => entry.relative === "package.json")?.path
+  const manifest = manifestPath ? files.get(manifestPath) : undefined
   if (!manifest) throw new Error("Package archive is missing its root package.json")
   const parsed = manifestSchema.parse(JSON.parse(await manifest.text()))
   for (const entry of paths) {
@@ -89,6 +86,25 @@ export async function extractPackage(
     chmodSync(target, modes.get(entry.path) ?? 0o644)
   }
   return parsed
+}
+
+async function archiveEntries(files: Map<string, Blob>, modes: Map<string, number>) {
+  const names = [...files.keys()]
+  // npm tarballs strip one directory component; DefinitelyTyped uses the package
+  // name instead of "package". Validate every path before writing any contents.
+  const root = names[0]?.split("/").find((part) => part !== ".") ?? ""
+  const paths = new Map<string, string>()
+  for (const path of names) {
+    const relative = archivePath(path, root)
+    const previous = paths.get(relative)
+    if (previous) {
+      const first = Buffer.from(await files.get(previous)!.arrayBuffer())
+      const next = Buffer.from(await files.get(path)!.arrayBuffer())
+      if (!first.equals(next) || (modes.get(previous) ?? 0o644) !== (modes.get(path) ?? 0o644))
+        throw new Error(`Package archive contains conflicting duplicate paths: ${relative}`)
+    } else paths.set(relative, path)
+  }
+  return [...paths].map(([relative, path]) => ({ relative, path }))
 }
 
 export async function fetchPackage(

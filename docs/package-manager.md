@@ -52,9 +52,11 @@ format; it is not a complete replacement for every pnpm feature.
 | --- | --- |
 | Registry resolution | npm versions, semver ranges, dist tags, scoped packages, `npm:` aliases, transitive and optional dependencies |
 | Lockfiles | v9 `pnpm-lock.yaml` project documents, optionally preceded by pnpm's package-manager environment document; importers, packages, snapshots, and existing peer-context snapshots |
-| Reproducible installs | A matching lock skips registry metadata resolution; frozen installs reject manifest/workspace/override/pnpmfile checksum drift; an unchanged lock retains its original bytes |
+| Reproducible installs | A matching lock skips registry metadata resolution; frozen installs reject manifest/workspace/override/hook/extension/patch drift; an unchanged lock retains its original bytes |
 | Resolution hooks | Root `.pnpmfile.mjs` or `.pnpmfile.cjs` with synchronous or asynchronous `hooks.readPackage`; pnpm-compatible `pnpmfileChecksum` |
 | Overrides | Root `overrides` with exact/scoped package names, target version ranges, immediate-parent selectors, registry versions/ranges/tags, `npm:` replacements, and `-` removals |
+| Manifest extensions | `packageExtensions` with package/version selectors, missing dependency and peer entries, and pnpm-compatible checksums |
+| Patches | Exact-version `patchedDependencies`, pnpm SHA-256 hashes, and unified text edits, additions, or deletions |
 | Workspaces | `pnpm-workspace.yaml` package globs and exclusions, root importer, `workspace:*`, `workspace:^`, `workspace:~`, version ranges, aliases, relative workspace references |
 | Package layout | Isolated `.pnpm/<snapshot>/node_modules/<package>` directories, direct dependency symlinks, transitive links, executable links, private hoists under `.pnpm/node_modules` |
 | Dependency edits | `add`, `remove`, dependency group flags `-D`/`-O`/`-P`, `-E`, workspace-root `-w`, filtered edits, workspace-wide updates within manifest ranges |
@@ -74,7 +76,11 @@ exposed in the project's top-level `node_modules`. Declared dependencies retain
 their own isolated versions; private-hoist conflicts prefer the closest dependency
 in breadth-first order. `hoist: false` disables this, and `hoistPattern` supports
 package-name `*` wildcards (including scoped names) and `!` exclusions in workspace
-configuration. Public hoisting and hoisted linkers remain unsupported.
+configuration. `publicHoistPattern` uses the same matching rules to expose selected
+packages at the root; direct root dependencies retain their declared versions.
+Hoisted linkers remain unsupported. For projects declaring pnpm 11 or later,
+linker and install settings come from workspace configuration; `.npmrc` supplies
+registry and authentication settings, matching pnpm's configuration split.
 
 Fresh resolution supports ordinary peer dependencies with automatic peer
 installation. A single fresh resolution cannot select multiple versions of the
@@ -82,6 +88,13 @@ same peer provider, workspace peer providers, or providers with their own peers.
 Those cases fail explicitly; existing compatible v9 snapshots can carry multiple
 registry peer contexts. Explicit project configuration with `autoInstallPeers:
 false` is not supported.
+
+Workspace importer peers, including optional peers, are automatically installed
+when no dependency group already declares the package. Existing `file:` directory
+snapshots can reference included workspace projects. Their files are copied into
+the isolated store using `files` patterns, with package manifests, main entries,
+and README/license files retained. Local ignore files and selected symlinks fail
+explicitly. Fresh resolution of `file:` specifiers is not yet supported.
 
 For two-document locks, Swiz installs the application graph from the second
 document and preserves the first document byte for byte, including when dependency
@@ -96,6 +109,16 @@ version; a matching parent rule takes precedence over a generic rule. Overrides
 apply once to each manifest after `readPackage`, including workspace importers,
 so a global rule cannot overwrite a parent-specific alias. Removal rules delete
 matching dependency entries and associated peer metadata.
+
+Package extensions fill missing dependency or peer entries before `readPackage`
+and overrides. Existing declarations and peer metadata take precedence. Patch
+files are read from within the workspace, hashed with CRLF normalization, and
+applied to staged packages before linking or lifecycle scripts. Frozen installs
+validate extension and patch checksums before installation changes. Binary
+patches, renames, mode changes, and changes to package identity are rejected.
+Text hunks follow pnpm's trailing-whitespace tolerance and search up to 20 lines
+either side of their recorded position. Unchanged line endings and explicit
+final-newline annotations are preserved.
 
 Install commands discover `.pnpmfile.mjs` before `.pnpmfile.cjs`, alongside the
 root lockfile. `readPackage` may change workspace and registry dependency
@@ -119,10 +142,10 @@ installation abort before replacing project files.
 
 The following are not yet supported: older/newer lockfile versions, other
 multi-document layouts, config dependencies, catalogs, override group/wildcard or
-convergence selectors, override `$` references, patches,
-package extensions, custom/global pnpmfile paths, `ignorePnpmfile`, pnpmfile hooks
+convergence selectors, override `$` references,
+custom/global pnpmfile paths, `ignorePnpmfile`, pnpmfile hooks
 other than `readPackage`, custom hook resolvers/fetchers,
-injected workspaces, hoisted linkers, `file:`/Git/URL dependency specifiers,
+injected workspaces, hoisted linkers, fresh `file:` resolution, Git/URL dependency specifiers,
 arbitrary local links outside the workspace, workspace links inside registry
 snapshots, advanced filter expressions, targeted updates, global installs,
 publishing, audit, and pnpm store-management commands. Known unsupported
@@ -141,9 +164,11 @@ default; `--no-frozen-lockfile` opts into resolution.
 ## Lifecycle scripts and installation failures
 
 Project `preinstall`, `install`, `postinstall`, and `prepare` scripts run after
-linking. Dependency `preinstall`, `install`, and `postinstall` scripts run only for
-names listed in workspace `onlyBuiltDependencies` or root
-`package.json#pnpm.onlyBuiltDependencies`. `--ignore-scripts` and the corresponding
+linking. Dependency `preinstall`, `install`, and `postinstall` scripts use
+`allowBuilds` when configured: names and exact-version selectors are supported,
+explicit denial wins, and unlisted packages do not build. Otherwise the legacy
+workspace or root `package.json#pnpm.onlyBuiltDependencies` list applies.
+`--ignore-scripts` and the corresponding
 `.npmrc`/environment setting disable all install lifecycle scripts. Swiz does not
 implicitly invoke node-gyp for packages containing `binding.gyp`.
 
@@ -156,9 +181,13 @@ the newly installed tree and lockfile, as scripts may already have side effects.
 
 Tarballs must contain one top-level directory with a `package.json`, typically
 `package/` or a DefinitelyTyped package name. That directory is stripped during
-extraction. Mixed roots, traversal paths, escaping binary paths,
+extraction. Harmless `.` path components are normalized, and duplicate entries
+with identical contents and permissions are coalesced. Mixed roots, conflicting
+normalized paths, traversal paths, escaping binary paths,
 archive links, and special files are rejected. Archive and response sizes are
-bounded. The strongest recognized integrity algorithm must match. Registry tokens
+bounded. Published manifests may use legacy array-form `engines` or a semver `v`
+prefix; version identity is compared after normalization and package bytes stay
+unchanged. The strongest recognized integrity algorithm must match. Registry tokens
 are scoped to the configured host/path on each request, including redirects;
 HTTPS-to-HTTP redirects are rejected. Installation has a workspace lock to prevent
 two Swiz installations from replacing the same tree concurrently. After an
@@ -174,7 +203,7 @@ unsafe paths, unsupported peer contexts, hook checksum drift, fresh hook process
 hook failures, and cancellation cleanup:
 
 ```sh
-bun test src/commands/pm/pm.test.ts src/commands/pm/overrides.test.ts --reporter=dots --parallel=2
+bun test src/commands/pm/pm.test.ts src/commands/pm/overrides.test.ts src/commands/pm/configuration.test.ts src/commands/pm/store.test.ts --reporter=dots --parallel=2
 ```
 
 An optional interoperability test uses an already installed pnpm executable as a

@@ -11,7 +11,11 @@ import {
 import { mkdir } from "node:fs/promises"
 import { dirname, join, relative, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
+import { valid } from "semver"
 import { z } from "zod"
+import { buildAllowed } from "./build-policy.ts"
+import { PackageExtensions } from "./extensions.ts"
+import { copyLocalPackage, lockedLocalProject } from "./local-package.ts"
 import { lockfileMatches, parseLockfile, readLockfile, serializeLockfile } from "./lockfile.ts"
 import {
   dependencyGroups,
@@ -19,12 +23,14 @@ import {
   type LockedPackage,
   type Lockfile,
   type Manifest,
+  manifestSchema,
   type PmOptions,
   type Project,
   packageIdentity,
   validateName,
   type Workspace,
 } from "./model.ts"
+import { Patches } from "./patches.ts"
 import { Pnpmfile } from "./pnpmfile.ts"
 import {
   inside,
@@ -43,6 +49,7 @@ interface PackageNode {
   pkg: LockedPackage
   required: boolean
   manifest?: Manifest
+  local?: Project
 }
 interface Graph {
   nodes: Map<string, PackageNode>
@@ -88,19 +95,21 @@ function collectGraph(workspace: Workspace, lock: Lockfile, options: PmOptions):
     }
     const key = dependencyKey(name, ref)
     const pkg = lockedPackage(lock, key)
+    const local = lockedLocalProject(workspace, key, pkg)
     const snapshot = lock.snapshots[key]!
     const existing = nodes.get(key)
     if (alreadyVisited(existing, required)) return
-    nodes.set(key, { key, pkg, required })
+    nodes.set(key, { key, pkg, required, local })
     if (skipPlatform(key, pkg, required, options.lockfileOnly)) {
       skipped.add(key)
       return
     }
+    const linkBase = local ? workspace.projects.find((entry) => entry.id === ".")! : project
     for (const [child, version] of Object.entries(snapshot.dependencies ?? {}))
-      visit(child, version, required, project)
+      visit(child, version, required, linkBase)
     if (options.optional)
       for (const [child, version] of Object.entries(snapshot.optionalDependencies ?? {}))
-        visit(child, version, false, project)
+        visit(child, version, false, linkBase)
   }
   for (const project of workspace.projects)
     for (const [name, ref, required] of dependencyEntries(project, lock, options))
@@ -115,8 +124,6 @@ function alreadyVisited(existing: PackageNode | undefined, required: boolean): b
 function lockedPackage(lock: Lockfile, key: string): LockedPackage {
   const pkg = lock.packages[packageIdentity(key).id]
   if (!pkg || !lock.snapshots[key]) throw new Error(`Incomplete pnpm lockfile: missing ${key}`)
-  if (pkg.resolution.type || pkg.resolution.directory || key.includes("patch_hash="))
-    throw new Error(`Unsupported package resolution: ${key}`)
   return pkg
 }
 
@@ -190,19 +197,38 @@ async function materialize(
   graph: Graph,
   stage: string,
   config: RegistryConfig,
-  options: PmOptions
+  options: PmOptions,
+  patches: Patches
 ): Promise<void> {
   for (const [key, node] of graph.nodes) {
     if (graph.skipped.has(key)) continue
+    if (node.local) {
+      await copyLocalPackage(node.local, storePath(stage, key))
+      node.manifest = node.local.manifest
+      continue
+    }
     const bytes = await fetchPackage(key, node.pkg, config, options.offline)
     node.manifest = await extractPackage(bytes, storePath(stage, key))
     const identity = packageIdentity(key)
-    if (node.manifest.name !== identity.name || node.manifest.version !== identity.version)
+    if (
+      node.manifest.name !== identity.name ||
+      valid(node.manifest.version ?? "") !== identity.version
+    )
       throw new Error(`Tarball identity does not match ${key}`)
+    await patches.apply(key, storePath(stage, key))
+    node.manifest = manifestSchema.parse(
+      await Bun.file(join(storePath(stage, key), "package.json")).json()
+    )
+    if (
+      node.manifest.name !== identity.name ||
+      valid(node.manifest.version ?? "") !== identity.version
+    )
+      throw new Error(`Patch changed package identity: ${key}`)
   }
 }
 
 async function linkSnapshots(
+  workspace: Workspace,
   lock: Lockfile,
   graph: Graph,
   stage: string,
@@ -217,8 +243,16 @@ async function linkSnapshots(
       ...(options.optional ? snapshot.optionalDependencies : {}),
     }
     for (const [name, ref] of Object.entries(edges)) {
-      if (ref.startsWith("link:"))
-        throw new Error(`Workspace links inside registry snapshots are not yet supported: ${key}`)
+      if (ref.startsWith("link:")) {
+        if (!node.local)
+          throw new Error(`Workspace links inside registry snapshots are not yet supported: ${key}`)
+        const root = workspace.projects.find((entry) => entry.id === ".")!
+        const local = linkedProject(workspace, root, ref)
+        const finalModules = packageModules(workspace.root, key)
+        await linkDirectory(local.dir, join(modules, name), join(finalModules, name))
+        await linkBins(local.manifest, local.dir, modules, finalModules)
+        continue
+      }
       const dependency = dependencyKey(name, ref)
       if (graph.skipped.has(dependency)) continue
       const child = graph.nodes.get(dependency)
@@ -240,14 +274,14 @@ function packagePattern(pattern: string): RegExp {
 
 function privateHoistMatcher(
   workspace: Workspace,
-  config: RegistryConfig
+  config: RegistryConfig,
+  publicHoist = false
 ): (name: string) => boolean {
   const root = workspace.projects.find((project) => project.id === ".")!
   const enabled =
     workspace.config.hoist ?? root.manifest.pnpm?.hoist ?? config.values.hoist !== "false"
-  const patterns = z
-    .array(z.string())
-    .parse(workspace.config.hoistPattern ?? root.manifest.pnpm?.hoistPattern ?? ["*"])
+  const key = publicHoist ? "publicHoistPattern" : "hoistPattern"
+  const patterns = hoistPatterns(workspace, key)
   const included = patterns.filter((pattern) => !pattern.startsWith("!")).map(packagePattern)
   const excluded = patterns
     .filter((pattern) => pattern.startsWith("!"))
@@ -256,6 +290,25 @@ function privateHoistMatcher(
     !!enabled &&
     included.some((pattern) => pattern.test(name)) &&
     !excluded.some((pattern) => pattern.test(name))
+}
+
+function hoistPatterns(workspace: Workspace, key: "publicHoistPattern" | "hoistPattern"): string[] {
+  const root = workspace.projects.find((project) => project.id === ".")!
+  return z
+    .array(z.string())
+    .parse(
+      workspace.config[key] ?? root.manifest.pnpm?.[key] ?? (key === "hoistPattern" ? ["*"] : [])
+    )
+}
+
+function hoistLocation(
+  name: string,
+  privateMatch: (name: string) => boolean,
+  publicMatch: (name: string) => boolean
+): "public" | "private" | undefined {
+  if (publicMatch(name)) return "public"
+  if (privateMatch(name)) return "private"
+  return undefined
 }
 
 async function linkPrivateHoists(context: {
@@ -268,7 +321,7 @@ async function linkPrivateHoists(context: {
 }): Promise<void> {
   const { workspace, lock, graph, stage, config, options } = context
   const matches = privateHoistMatcher(workspace, config)
-  const modules = join(stage, "node_modules", ".pnpm", "node_modules")
+  const matchesPublic = privateHoistMatcher(workspace, config, true)
   const queue = workspace.projects.flatMap((project) =>
     dependencyEntries(project, lock, options).map(([name, ref]) => [name, ref] as const)
   )
@@ -282,8 +335,13 @@ async function linkPrivateHoists(context: {
     const key = dependencyKey(name, ref)
     const node = graph.nodes.get(key)
     if (!node?.manifest) continue
-    if (matches(name) && !hoisted.has(name)) {
+    const location = hoistLocation(name, matches, matchesPublic)
+    if (location && !hoisted.has(name)) {
       hoisted.add(name)
+      const modules =
+        location === "public"
+          ? join(stage, "node_modules")
+          : join(stage, "node_modules", ".pnpm", "node_modules")
       const source = storePath(stage, key)
       await linkDirectory(source, join(modules, name))
       await linkBins(node.manifest, source, modules)
@@ -395,12 +453,7 @@ async function lifecycle(
   options: PmOptions
 ): Promise<void> {
   if (options.ignoreScripts) return
-  const root = workspace.projects.find((p) => p.id === ".")!
-  const allowed = z
-    .array(z.string())
-    .parse(
-      workspace.config.onlyBuiltDependencies ?? root.manifest.pnpm?.onlyBuiltDependencies ?? []
-    )
+  const allowed = buildAllowed(workspace)
   const visited = new Set<string>()
   const runNode = async (key: string): Promise<void> => {
     if (visited.has(key)) return
@@ -409,7 +462,7 @@ async function lifecycle(
     for (const [name, ref] of Object.entries(snapshotEdges(lock, key))) {
       if (!ref.startsWith("link:")) await runNode(dependencyKey(name, ref))
     }
-    if (!node?.manifest || !allowed.includes(node.manifest.name ?? "")) return
+    if (!node?.manifest || !allowed(node.manifest)) return
     await runLifecycle(
       { dir: storePath(workspace.root, key), manifest: node.manifest },
       workspace.root,
@@ -467,16 +520,19 @@ async function resolveLock(
   workspace: Workspace,
   config: RegistryConfig,
   options: PmOptions,
+  patches: Patches,
   pnpmfile?: Pnpmfile
 ): Promise<{ lock: Lockfile; original: string | null }> {
   const previous = await readLockfile(workspace.root)
   const checksum = pnpmfile?.checksum
   const frozen = frozenInstall(options, previous.lock, checksum)
-  const effectiveWorkspace = pnpmfile ? await pnpmfile.workspace(workspace) : workspace
-  const matches =
-    previous.lock !== null &&
-    previous.lock.pnpmfileChecksum === checksum &&
-    lockfileMatches(previous.lock, effectiveWorkspace)
+  const extensions = PackageExtensions.forWorkspace(workspace)
+  const extendedWorkspace = extensions.workspace(workspace)
+  const effectiveWorkspace = pnpmfile
+    ? await pnpmfile.workspace(extendedWorkspace)
+    : extendedWorkspace
+  validateFrozenSettings(previous.lock, frozen, extensions, patches)
+  const matches = matchesLock(previous.lock, effectiveWorkspace, { checksum, extensions, patches })
   if (frozen && (!matches || options.command === "update"))
     throw new Error(
       "Frozen lockfile is missing or out of date with package.json or workspace settings; run swiz pm install --no-frozen-lockfile"
@@ -489,9 +545,36 @@ async function resolveLock(
           new Registry(config, options.offline),
           previous.lock,
           options.command === "update",
-          pnpmfile
+          { pnpmfile, patchHashes: patches.hashes }
         ).resolve()
   return { lock, original: previous.original }
+}
+
+function validateFrozenSettings(
+  previous: Lockfile | null,
+  frozen: boolean,
+  extensions: PackageExtensions,
+  patches: Patches
+): void {
+  if (!frozen) return
+  if (previous?.packageExtensionsChecksum !== extensions.checksum)
+    throw new Error("Frozen lockfile packageExtensionsChecksum does not match packageExtensions")
+  if (previous && !patches.matches(previous))
+    throw new Error("Frozen lockfile patchedDependencies do not match the current patch files")
+}
+
+function matchesLock(
+  previous: Lockfile | null,
+  workspace: Workspace,
+  transforms: { checksum?: string; extensions: PackageExtensions; patches: Patches }
+): boolean {
+  return (
+    previous !== null &&
+    previous.pnpmfileChecksum === transforms.checksum &&
+    previous.packageExtensionsChecksum === transforms.extensions.checksum &&
+    transforms.patches.matches(previous) &&
+    lockfileMatches(previous, workspace)
+  )
 }
 
 function ignoreLifecycleScripts(
@@ -531,15 +614,17 @@ export async function install(workspace: Workspace, options: PmOptions): Promise
     const config = await loadRegistryConfig(workspace, options)
     options.ignoreScripts = ignoreLifecycleScripts(workspace, config, options)
     pnpmfile = await Pnpmfile.load(workspace.root)
-    const { lock, original } = await resolveLock(workspace, config, options, pnpmfile)
+    const patches = await Patches.load(workspace)
+    const { lock, original } = await resolveLock(workspace, config, options, patches, pnpmfile)
+    for (const key of Object.keys(lock.snapshots)) patches.validateKey(key)
     const graph = collectGraph(workspace, lock, options)
     stage = mkdtempSync(join(workspace.root, ".swiz-pm-stage-"))
     const replacements = await stagedFiles(workspace, lock, original, stage)
     if (!options.lockfileOnly) {
-      await materialize(graph, stage, config, options)
-      await linkSnapshots(lock, graph, stage, options)
-      await linkPrivateHoists({ workspace, lock, graph, stage, config, options })
+      await materialize(graph, stage, config, options, patches)
+      await linkSnapshots(workspace, lock, graph, stage, options)
       await linkProjects(workspace, lock, graph, stage, options)
+      await linkPrivateHoists({ workspace, lock, graph, stage, config, options })
       for (const project of workspace.projects)
         replacements.unshift({
           target: join(project.dir, "node_modules"),
@@ -548,6 +633,7 @@ export async function install(workspace: Workspace, options: PmOptions): Promise
     }
     await assertInputsUnchanged(workspace, original)
     await Pnpmfile.assertUnchanged(workspace.root, pnpmfile)
+    await patches.assertUnchanged()
     pmRuntime().signal.throwIfAborted()
     commitReplacements(replacements, stage)
     if (!options.lockfileOnly) await lifecycle(workspace, graph, lock, options)

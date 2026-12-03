@@ -2,6 +2,8 @@ import { realpathSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { parse } from "yaml"
 import { z } from "zod"
+import { readBuildPolicy } from "./build-policy.ts"
+import { readExtensions } from "./extensions.ts"
 import {
   manifestSchema,
   meaningful,
@@ -11,6 +13,7 @@ import {
   type Workspace,
 } from "./model.ts"
 import { readOverrides } from "./overrides.ts"
+import { readPatchSettings } from "./patches.ts"
 import { pmHome, pmRuntime } from "./runtime.ts"
 
 async function readProject(dir: string, root: string): Promise<Project> {
@@ -76,8 +79,6 @@ async function workspaceDirectories(
 
 const unsupportedSettings = [
   "configDependencies",
-  "patchedDependencies",
-  "packageExtensions",
   "catalog",
   "catalogs",
   "injectWorkspacePackages",
@@ -89,17 +90,19 @@ const unsupportedSettings = [
   "useNodeVersion",
   "supportedArchitectures",
   "onlyBuiltDependenciesFile",
-  "allowBuilds",
   "dangerouslyAllowAllBuilds",
   "engineStrict",
-  "publicHoistPattern",
   "shamefullyHoist",
 ]
 
 export function checkResolutionSettings(config: Record<string, unknown>): void {
   readOverrides(config.overrides)
+  readExtensions(config.packageExtensions)
+  readPatchSettings(config.patchedDependencies)
+  readBuildPolicy(config.allowBuilds)
   z.boolean().optional().parse(config.hoist)
   z.array(z.string()).optional().parse(config.hoistPattern)
+  z.array(z.string()).optional().parse(config.publicHoistPattern)
   if (config.minimumReleaseAge !== undefined && config.minimumReleaseAge !== 0)
     throw new Error("swiz pm does not yet enforce minimumReleaseAge")
   if (config.nodeLinker && config.nodeLinker !== "isolated")
@@ -224,6 +227,7 @@ export async function loadRegistryConfig(
     join(workspace.current.dir, ".npmrc"),
   ])
   for (const path of paths) await mergeNpmrc(path, values)
+  filterLegacyNpmrc(workspace, values)
   validateNpmrc(values)
   const registry = expandEnv(
     options.registry ??
@@ -238,6 +242,17 @@ export async function loadRegistryConfig(
     options.storeDir ?? values["store-dir"] ?? join(pmHome(), ".cache", "swiz", "pm", "v1")
   )
   return { registry, values, storeDir }
+}
+
+function filterLegacyNpmrc(workspace: Workspace, values: Record<string, string>): void {
+  const root = workspace.projects.find((project) => project.id === ".")!
+  const pnpmMajor = /^pnpm@(\d+)\./.exec(String(root.manifest.packageManager ?? ""))?.[1]
+  // pnpm 11+ keeps package-manager settings in workspace YAML. Its .npmrc
+  // remains a registry/authentication source, not a legacy linker override.
+  if (!pnpmMajor || Number(pnpmMajor) < 11) return
+  for (const key of Object.keys(values))
+    if (key !== "registry" && !key.endsWith(":registry") && !key.startsWith("//"))
+      delete values[key]
 }
 
 async function mergeNpmrc(path: string, values: Record<string, string>): Promise<void> {

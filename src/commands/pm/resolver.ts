@@ -1,4 +1,5 @@
 import { relative, sep } from "node:path"
+import { PackageExtensions } from "./extensions.ts"
 import {
   dependencyGroups,
   dependencyKey,
@@ -12,6 +13,7 @@ import {
   type Snapshot,
   validateName,
   type Workspace,
+  withAutoInstalledPeers,
 } from "./model.ts"
 import { Overrides, workspaceOverrides } from "./overrides.ts"
 import type { Pnpmfile } from "./pnpmfile.ts"
@@ -23,6 +25,11 @@ interface Resolved {
   version: string
   pkg?: RegistryPackage
   link?: Project
+}
+
+interface ResolutionTransforms {
+  pnpmfile?: Pnpmfile
+  patchHashes?: Record<string, string>
 }
 
 function lockedMetadata(pkg: RegistryPackage): LockedPackage {
@@ -54,6 +61,9 @@ export class Resolver {
   private readonly peerVersions = new Map<string, string>()
   private readonly contexts: Map<string, Resolved>[] = []
   private readonly overrides: Overrides
+  private readonly extensions: PackageExtensions
+  private readonly pnpmfile?: Pnpmfile
+  private readonly patchHashes: Record<string, string>
   private readonly hookedPackages = new Map<string, Promise<RegistryPackage>>()
 
   constructor(
@@ -61,9 +71,15 @@ export class Resolver {
     private readonly registry: Registry,
     private readonly previous: Lockfile | null,
     private readonly update: boolean,
-    private readonly pnpmfile?: Pnpmfile
+    transforms: ResolutionTransforms = {}
   ) {
+    const { pnpmfile, patchHashes = {} } = transforms
+    this.pnpmfile = pnpmfile
+    this.patchHashes = patchHashes
     this.overrides = new Overrides(workspaceOverrides(workspace))
+    this.extensions = PackageExtensions.forWorkspace(workspace)
+    if (this.extensions.checksum) this.lock.packageExtensionsChecksum = this.extensions.checksum
+    if (Object.keys(patchHashes).length) this.lock.patchedDependencies = patchHashes
     if (Object.keys(this.overrides.values).length) this.lock.overrides = this.overrides.values
     if (pnpmfile?.checksum) this.lock.pnpmfileChecksum = pnpmfile.checksum
   }
@@ -102,7 +118,10 @@ export class Resolver {
     if (!this.hookedPackages.has(key))
       this.hookedPackages.set(
         key,
-        (this.pnpmfile?.readPackage(pkg) ?? Promise.resolve(pkg)).then((manifest) => ({
+        (
+          this.pnpmfile?.readPackage(this.extensions.apply(pkg)) ??
+          Promise.resolve(this.extensions.apply(pkg))
+        ).then((manifest) => ({
           ...this.overrides.apply(manifest),
           name: pkg.name,
           version: pkg.version,
@@ -167,7 +186,8 @@ export class Resolver {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([name, peer]) => `(${name}@${peer.version})`)
       .join("")
-    const key = `${id}${suffix}`
+    const patch = this.patchSuffix(id)
+    const key = `${id}${patch}${suffix}`
     if (this.lock.snapshots[key]) return key
     this.lock.packages[id] = lockedMetadata(pkg)
     const snapshot: Snapshot = {}
@@ -185,8 +205,13 @@ export class Resolver {
     return key
   }
 
+  private patchSuffix(id: string): string {
+    const hash = this.patchHashes[id]
+    return hash ? `(patch_hash=${hash})` : ""
+  }
+
   private async importer(project: Project): Promise<Importer> {
-    const manifest = this.overrides.apply(project.manifest)
+    const manifest = withAutoInstalledPeers(this.overrides.apply(project.manifest))
     const specs = Object.assign({}, ...dependencyGroups.map((group) => manifest[group])) as Record<
       string,
       string

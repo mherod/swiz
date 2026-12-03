@@ -19,11 +19,22 @@ export const manifestSchema = z
     os: z.array(z.string()).optional(),
     cpu: z.array(z.string()).optional(),
     libc: z.array(z.string()).optional(),
-    engines: strings.optional(),
+    engines: z.union([strings, z.array(z.string())]).optional(),
     pnpm: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough()
 export type Manifest = z.infer<typeof manifestSchema>
+
+export function withAutoInstalledPeers(manifest: Manifest): Manifest {
+  const result = structuredClone(manifest)
+  for (const [name, range] of Object.entries(result.peerDependencies ?? {})) {
+    if (dependencyGroups.some((group) => result[group]?.[name] !== undefined)) continue
+    result.dependencies ??= {}
+    result.dependencies[name] = range
+  }
+  return result
+}
+
 export const lockedPackageSchema = manifestSchema.extend({
   resolution: z
     .object({ integrity: z.string().optional(), tarball: z.string().optional() })
@@ -56,6 +67,10 @@ export const lockfileSchema = z
     settings: z.record(z.string(), z.unknown()).optional(),
     overrides: strings.optional(),
     pnpmfileChecksum: z.string().optional(),
+    packageExtensionsChecksum: z.string().optional(),
+    patchedDependencies: z
+      .record(z.string(), z.union([z.string(), z.object({ hash: z.string(), path: z.string() })]))
+      .optional(),
     importers: z.record(z.string(), importerSchema),
     packages: z.record(z.string(), lockedPackageSchema).default({}),
     snapshots: z.record(z.string(), snapshotSchema).default({}),
@@ -117,7 +132,8 @@ export function parsePackageSpec(input: string): { name: string; range: string }
 export function packageIdentity(key: string): { name: string; version: string; id: string } {
   const id = key.split("(")[0]!
   const { name, range: version } = parsePackageSpec(id)
-  if (!/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version)) {
+  const local = /^file:[^\\:\0]+$/.test(version) && !version.slice(5).split("/").includes("..")
+  if (!local && !/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version)) {
     throw new Error(`Unsupported pnpm package reference: ${key}`)
   }
   return { name, version, id }
@@ -125,7 +141,7 @@ export function packageIdentity(key: string): { name: string; version: string; i
 
 export function dependencyKey(name: string, reference: string): string {
   validateName(name)
-  return /^\d/.test(reference) ? `${name}@${reference}` : reference
+  return /^\d/.test(reference) || reference.startsWith("file:") ? `${name}@${reference}` : reference
 }
 
 export function packageReference(name: string, key: string): string {

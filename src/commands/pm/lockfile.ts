@@ -1,12 +1,16 @@
-import { join, relative, sep } from "node:path"
+import { join, relative, resolve, sep } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { parseAllDocuments, stringify } from "yaml"
 import {
   dependencyGroups,
+  dependencyKey,
   type Lockfile,
   lockfileSchema,
   meaningful,
+  type Project,
+  packageIdentity,
   type Workspace,
+  withAutoInstalledPeers,
 } from "./model.ts"
 import { Overrides, workspaceOverrides } from "./overrides.ts"
 import { checkResolutionSettings, workspaceDependency } from "./project.ts"
@@ -26,8 +30,8 @@ function validatedLock(value: unknown): Lockfile {
     throw new Error(
       `Unsupported pnpm lockfileVersion ${lock.lockfileVersion}; swiz pm currently supports 9.0`
     )
-  checkResolutionSettings(lock)
-  for (const key of ["packageExtensionsChecksum", "untrackedPnpmfileReadPackageHook"]) {
+  checkResolutionSettings({ ...lock, patchedDependencies: undefined })
+  for (const key of ["untrackedPnpmfileReadPackageHook"]) {
     if (meaningful(lock[key])) throw new Error(`Unsupported pnpm lockfile feature: ${key}`)
   }
   if (lock.settings?.excludeLinksFromLockfile === true)
@@ -80,7 +84,7 @@ export function lockfileMatches(lock: Lockfile, workspace: Workspace): boolean {
   return workspace.projects.every((project) => {
     const importer = lock.importers[project.id]
     if (!importer) return false
-    const manifest = overrider.apply(project.manifest)
+    const manifest = withAutoInstalledPeers(overrider.apply(project.manifest))
     return dependencyGroups.every((group) => {
       const expected = manifest[group] ?? {}
       const actual = importer[group] ?? {}
@@ -89,6 +93,8 @@ export function lockfileMatches(lock: Lockfile, workspace: Workspace): boolean {
         Object.entries(expected).every(([name, specifier]) => actual[name]?.specifier === specifier)
       if (!specsMatch) return false
       return Object.entries(expected).every(([name, specifier]) => {
+        if (specifier.startsWith("file:"))
+          return localReferenceMatches(workspace, project, name, specifier, actual[name]!.version)
         if (!specifier.startsWith("workspace:")) return !actual[name]!.version.startsWith("link:")
         const target = workspaceDependency(workspace, project, name, specifier)
         const link = relative(project.dir, target.dir).split(sep).join("/") || "."
@@ -96,6 +102,26 @@ export function lockfileMatches(lock: Lockfile, workspace: Workspace): boolean {
       })
     })
   })
+}
+
+function localReferenceMatches(
+  workspace: Workspace,
+  project: Project,
+  name: string,
+  specifier: string,
+  reference: string
+): boolean {
+  const target = workspace.projects.find(
+    (entry) => entry.dir === resolve(project.dir, specifier.slice(5))
+  )
+  if (!target) return false
+  if (reference.startsWith("link:")) return resolve(project.dir, reference.slice(5)) === target.dir
+  const identity = packageIdentity(dependencyKey(name, reference))
+  return (
+    identity.name === target.manifest.name &&
+    identity.version.startsWith("file:") &&
+    resolve(workspace.root, identity.version.slice(5)) === target.dir
+  )
 }
 
 export function serializeLockfile(lock: Lockfile, original?: string | null): string {

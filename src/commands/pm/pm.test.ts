@@ -247,6 +247,39 @@ describe("native swiz pm", () => {
     expect(existsSync(destination)).toBe(false)
   })
 
+  it("accepts legacy array-form engines in published tarballs", async () => {
+    const archived = { name: "leaf", version: "1.0.0", engines: ["node >= 0.2.0"] }
+    await publish({
+      manifest: { name: "leaf", version: "1.0.0" },
+      files: { "package.json": JSON.stringify(archived) },
+    })
+    await manifest({ name: "app", dependencies: { leaf: "1.0.0" } })
+    await pm(["install"])
+    expect(await Bun.file(join(root, "node_modules/leaf/package.json")).json()).toEqual(archived)
+  })
+
+  it("accepts semver-normalized tarball versions without rewriting package manifests", async () => {
+    const archived = { name: "leaf", version: "v1.0.0" }
+    await publish({
+      manifest: { name: "leaf", version: "1.0.0" },
+      files: { "package.json": JSON.stringify(archived) },
+    })
+    await manifest({ name: "app", dependencies: { leaf: "1.0.0" } })
+    await pm(["install"])
+    expect(await Bun.file(join(root, "node_modules/leaf/package.json")).json()).toEqual(archived)
+    expect((await lockfile()).importers["."]!.dependencies!.leaf!.version).toBe("1.0.0")
+  })
+
+  it("rejects tarball version mismatches after semver normalization", async () => {
+    await publish({
+      manifest: { name: "leaf", version: "1.0.0" },
+      files: { "package.json": '{"name":"leaf","version":"v2.0.0"}' },
+    })
+    await manifest({ name: "app", dependencies: { leaf: "1.0.0" } })
+    await expect(pm(["install"])).rejects.toThrow("Tarball identity")
+    expect(existsSync(join(root, "node_modules"))).toBe(false)
+  })
+
   it("installs transitive scoped dependencies with isolated links and usable binaries", async () => {
     await publish({ manifest: { name: "@demo/leaf", version: "1.2.0" } })
     await publish({
@@ -549,7 +582,8 @@ describe("native swiz pm", () => {
       expect(await Bun.file(join(root, "pnpm-lock.yaml")).text()).toBe(locked)
       expect(await evaluate("process.stdout.write(require('plugin'))")).toBe("api@2.0.0")
       expect(await evaluate("process.stdout.write(require('direct'))")).toBe("api@2.0.0")
-    }
+    },
+    30_000
   )
 
   it("preserves pnpm's package-manager document through frozen installs and dependency edits", async () => {
@@ -767,6 +801,83 @@ describe("native swiz pm", () => {
     expect(requests).toEqual([])
   })
 
+  it("installs locked local workspace packages with copied files and root-relative snapshot links", async () => {
+    await publish({ manifest: { name: "leaf", version: "1.0.0" } })
+    await manifest({ name: "app", dependencies: { lib: "file:packages/lib" } })
+    await manifest(
+      {
+        name: "lib",
+        version: "1.0.0",
+        main: "dist/index.js",
+        files: ["dist"],
+        dependencies: { helper: "workspace:*", leaf: "1.0.0" },
+      },
+      join(root, "packages/lib")
+    )
+    await manifest(
+      { name: "helper", version: "1.0.0", main: "index.js" },
+      join(root, "packages/helper")
+    )
+    await Bun.write(join(root, "packages/helper/index.js"), "module.exports = 'helper'")
+    await Bun.write(
+      join(root, "packages/lib/dist/index.js"),
+      "module.exports = require('helper') + ':' + require('leaf')"
+    )
+    await Bun.write(join(root, "packages/lib/src/private.ts"), "not packed")
+    await Bun.write(join(root, "packages/lib/README.md"), "readme")
+    await Bun.write(join(root, "pnpm-workspace.yaml"), "packages: ['packages/*']\n")
+    const bytes = tarballs.get("leaf@1.0.0")!
+    const fixture: Lockfile = {
+      lockfileVersion: "9.0",
+      importers: {
+        ".": {
+          dependencies: { lib: { specifier: "file:packages/lib", version: "file:packages/lib" } },
+        },
+        "packages/lib": {
+          dependencies: {
+            helper: { specifier: "workspace:*", version: "link:../helper" },
+            leaf: { specifier: "1.0.0", version: "1.0.0" },
+          },
+        },
+        "packages/helper": {},
+      },
+      packages: {
+        "lib@file:packages/lib": { resolution: { type: "directory", directory: "packages/lib" } },
+        "leaf@1.0.0": {
+          resolution: { integrity: integrity(bytes), tarball: `${registry}tarballs/leaf%401.0.0` },
+        },
+      },
+      snapshots: {
+        "lib@file:packages/lib": {
+          dependencies: { helper: "link:packages/helper", leaf: "1.0.0" },
+        },
+        "leaf@1.0.0": {},
+      },
+    }
+    await Bun.write(join(root, "pnpm-lock.yaml"), stringify(fixture))
+    if (process.env.SWIZ_PM_PNPM_ORACLE) {
+      const native = await pnpmOracle(false)
+      expect(native.exitCode, native.output).toBe(0)
+    }
+    const original = await Bun.file(join(root, "pnpm-lock.yaml")).text()
+    await pm(["install", "--frozen-lockfile"])
+    expect(await evaluate("console.log(require('lib'))")).toBe("helper:leaf@1.0.0")
+    expect(existsSync(join(root, "node_modules/lib/README.md"))).toBe(true)
+    expect(existsSync(join(root, "node_modules/lib/src/private.ts"))).toBe(false)
+    await Bun.write(join(root, "node_modules/lib/dist/index.js"), "changed copy")
+    expect(await Bun.file(join(root, "packages/lib/dist/index.js")).text()).toContain(
+      "require('helper')"
+    )
+    await pm(["install", "--frozen-lockfile", "--offline"])
+    expect(await evaluate("console.log(require('lib'))")).toBe("helper:leaf@1.0.0")
+    expect(await Bun.file(join(root, "pnpm-lock.yaml")).text()).toBe(original)
+    const invalid = await lockfile()
+    invalid.packages["lib@file:packages/lib"]!.resolution.directory = "../outside"
+    await Bun.write(join(root, "pnpm-lock.yaml"), stringify(invalid))
+    await expect(pm(["install", "--frozen-lockfile"])).rejects.toThrow("local package resolution")
+    expect(await evaluate("console.log(require('lib'))")).toBe("helper:leaf@1.0.0")
+  })
+
   it("adds dev dependencies then removes their links and binaries", async () => {
     await publish({
       manifest: { name: "tool", version: "1.0.0", bin: { tool: "cli.js" } },
@@ -838,6 +949,33 @@ describe("native swiz pm", () => {
     expect((await lockfile()).importers["."]?.dependencies?.alias?.version).toBe(
       "plugin@1.0.0(peer@1.0.0)"
     )
+  })
+
+  it("records auto-installed workspace peers while preserving declared providers", async () => {
+    await publish({ manifest: { name: "peer", version: "1.0.0" } })
+    await publish({ manifest: { name: "provided", version: "1.0.0" } })
+    await publish({ manifest: { name: "absent", version: "1.0.0" } })
+    await manifest({
+      name: "app",
+      peerDependencies: { peer: "^1", provided: "*", absent: "*" },
+      peerDependenciesMeta: { absent: { optional: true } },
+      devDependencies: { provided: "1.0.0" },
+    })
+    await pm(["install"])
+    const expected = await lockfile()
+    expect(expected.importers["."]!.dependencies!.peer!.specifier).toBe("^1")
+    expect(expected.importers["."]!.dependencies!.provided).toBeUndefined()
+    expect(expected.importers["."]!.dependencies!.absent!.specifier).toBe("*")
+    if (process.env.SWIZ_PM_PNPM_ORACLE) {
+      const frozen = await pnpmOracle(true)
+      expect(frozen.exitCode, frozen.output).toBe(0)
+      rmSync(join(root, "pnpm-lock.yaml"))
+      const fresh = await pnpmOracle(false)
+      expect(fresh.exitCode, fresh.output).toBe(0)
+      expect((await lockfile()).importers).toEqual(expected.importers)
+    }
+    await pm(["install", "--offline", "--frozen-lockfile"])
+    expect(await evaluate("console.log(require('peer'))")).toBe("peer@1.0.0")
   })
 
   it("consumes pnpm peer snapshots without registry metadata resolution", async () => {
@@ -933,6 +1071,70 @@ describe("native swiz pm", () => {
     })
     await pm(["install", "--frozen-lockfile"])
     expect(await Bun.file(join(root, "node_modules/buildable/built.txt")).text()).toBe("yes")
+  })
+
+  it("interchanges patched extension graphs with pnpm and honors public hoists and build policies", async () => {
+    await publish({ manifest: { name: "extra", version: "1.0.0" } })
+    await publish({
+      manifest: {
+        name: "leaf",
+        version: "1.0.0",
+        scripts: { postinstall: "bun -e \"await Bun.write('built.txt', 'yes')\"" },
+      },
+      files: { "index.js": "module.exports = 'before'\n" },
+    })
+    await publish({
+      manifest: { name: "parent", version: "1.0.0", dependencies: { leaf: "1.0.0" } },
+    })
+    await manifest({
+      name: "app",
+      dependencies: { parent: "1.0.0" },
+    })
+    const patch =
+      "--- a/index.js\n+++ b/index.js\n@@ -1 +1 @@\n-module.exports = 'before'\n+module.exports = 'patched:' + require('extra')\n"
+    const config = {
+      packages: [],
+      patchedDependencies: { "leaf@1.0.0": "patches/leaf.patch" },
+      packageExtensions: { "leaf@^1": { dependencies: { extra: "1.0.0" } } },
+      publicHoistPattern: ["leaf"],
+      onlyBuiltDependencies: [],
+      allowBuilds: { leaf: true },
+    }
+    await Bun.write(join(root, "patches/leaf.patch"), patch)
+    await Bun.write(join(root, "pnpm-workspace.yaml"), stringify(config))
+    await pm(["install"])
+    expect(await evaluate("console.log(require('leaf'))")).toBe("patched:extra@1.0.0")
+    expect(await Bun.file(join(root, "node_modules/leaf/built.txt")).text()).toBe("yes")
+    expect(existsSync(join(root, "node_modules/extra"))).toBe(false)
+    const swizLock = await lockfile()
+    if (process.env.SWIZ_PM_PNPM_ORACLE) {
+      const accepted = await pnpmOracle(true)
+      expect(accepted.exitCode, accepted.output).toBe(0)
+      rmSync(join(root, "pnpm-lock.yaml"))
+      const resolved = await pnpmOracle(false)
+      expect(resolved.exitCode, resolved.output).toBe(0)
+      const nativeLock = await lockfile()
+      expect(nativeLock.packageExtensionsChecksum).toBe(swizLock.packageExtensionsChecksum)
+      expect(nativeLock.patchedDependencies).toEqual(swizLock.patchedDependencies)
+      expect(nativeLock.snapshots).toEqual(swizLock.snapshots)
+      expect(nativeLock.importers).toEqual(swizLock.importers)
+    }
+    const original = await Bun.file(join(root, "pnpm-lock.yaml")).text()
+    await pm(["install", "--frozen-lockfile", "--offline"])
+    expect(await evaluate("console.log(require('leaf'))")).toBe("patched:extra@1.0.0")
+    expect(await Bun.file(join(root, "pnpm-lock.yaml")).text()).toBe(original)
+    await Bun.write(join(root, "patches/leaf.patch"), patch.replace(/\n/g, "\r\n"))
+    await pm(["install", "--frozen-lockfile", "--offline"])
+    await Bun.write(join(root, "patches/leaf.patch"), patch.replace("patched:", "changed:"))
+    const before = requests.length
+    await expect(pm(["install", "--frozen-lockfile"])).rejects.toThrow("patchedDependencies")
+    expect(requests.length).toBe(before)
+    expect(await evaluate("console.log(require('leaf'))")).toBe("patched:extra@1.0.0")
+    await Bun.write(join(root, "patches/leaf.patch"), patch)
+    config.packageExtensions["leaf@^1"].dependencies.extra = "2.0.0"
+    await Bun.write(join(root, "pnpm-workspace.yaml"), stringify(config))
+    await expect(pm(["install", "--frozen-lockfile"])).rejects.toThrow("packageExtensionsChecksum")
+    expect(requests.length).toBe(before)
   })
 
   it("filters workspace adds without touching sibling manifests", async () => {
