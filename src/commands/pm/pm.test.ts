@@ -15,6 +15,7 @@ import { extractPackage, verifyIntegrity } from "./store.ts"
 interface FixturePackage {
   manifest: Manifest & { name: string; version: string }
   files?: Record<string, string>
+  archiveRoot?: string
 }
 let root: string
 let server: ReturnType<typeof Bun.serve> | undefined
@@ -89,15 +90,16 @@ function integrity(bytes: Uint8Array): string {
 
 async function publish(pkg: FixturePackage): Promise<void> {
   const key = `${pkg.manifest.name}@${pkg.manifest.version}`
+  const archiveRoot = pkg.archiveRoot ?? "package"
   packages.set(key, pkg)
   tarballs.set(
     key,
     await new Bun.Archive(
       {
-        "package/package.json": JSON.stringify(pkg.manifest),
-        "package/index.js": `module.exports = ${JSON.stringify(key)}`,
+        [`${archiveRoot}/package.json`]: JSON.stringify(pkg.manifest),
+        [`${archiveRoot}/index.js`]: `module.exports = ${JSON.stringify(key)}`,
         ...Object.fromEntries(
-          Object.entries(pkg.files ?? {}).map(([name, value]) => [`package/${name}`, value])
+          Object.entries(pkg.files ?? {}).map(([name, value]) => [`${archiveRoot}/${name}`, value])
         ),
       },
       { compress: "gzip" }
@@ -136,6 +138,72 @@ async function evaluate(source: string, cwd = root): Promise<string> {
 }
 
 describe("native swiz pm", () => {
+  it("privately hoists undeclared transitive imports without exposing them to the project", async () => {
+    await publish({ manifest: { name: "leaf", version: "1.0.0" } })
+    await publish({
+      manifest: { name: "child", version: "1.0.0", dependencies: { leaf: "1.0.0" } },
+    })
+    await publish({
+      manifest: { name: "parent", version: "1.0.0", dependencies: { child: "1.0.0" } },
+      files: { "index.js": "module.exports = require('leaf')" },
+    })
+    await manifest({ name: "app", dependencies: { parent: "1.0.0" } })
+    await pm(["install"])
+    expect(await evaluate("process.stdout.write(require('parent'))")).toBe("leaf@1.0.0")
+    expect(existsSync(join(root, "node_modules/leaf"))).toBe(false)
+    expect(existsSync(join(root, "node_modules/.pnpm/node_modules/leaf"))).toBe(true)
+    await Bun.write(join(root, "pnpm-workspace.yaml"), "hoistPattern: ['*', '!leaf']\n")
+    await pm(["install", "--frozen-lockfile", "--offline"])
+    expect(existsSync(join(root, "node_modules/.pnpm/node_modules/leaf"))).toBe(false)
+    expect(existsSync(join(root, "node_modules/.pnpm/node_modules/child"))).toBe(true)
+    await Bun.write(join(root, "pnpm-workspace.yaml"), "hoist: false\n")
+    await pm(["install", "--frozen-lockfile", "--offline"])
+    expect(existsSync(join(root, "node_modules/.pnpm/node_modules/leaf"))).toBe(false)
+  })
+
+  it("keeps declared versions isolated while privately hoisting the nearest version", async () => {
+    for (const version of ["1.0.0", "2.0.0"]) await publish({ manifest: { name: "leaf", version } })
+    await publish({
+      manifest: { name: "child", version: "1.0.0", dependencies: { leaf: "1.0.0" } },
+      files: { "index.js": "module.exports = require('leaf')" },
+    })
+    await publish({
+      manifest: { name: "parent", version: "1.0.0", dependencies: { child: "1.0.0" } },
+      files: { "index.js": "module.exports = [require('leaf'), require('child')].join(',')" },
+    })
+    await manifest({ name: "app", dependencies: { parent: "1.0.0", leaf: "2.0.0" } })
+    await pm(["install"])
+    expect(await evaluate("process.stdout.write(require('parent'))")).toBe("leaf@2.0.0,leaf@1.0.0")
+  })
+
+  it("installs registry tarballs with a single named root such as DefinitelyTyped packages", async () => {
+    await publish({ manifest: { name: "@types/demo", version: "1.0.0" }, archiveRoot: "demo" })
+    await manifest({ name: "app", dependencies: { "@types/demo": "1.0.0" } })
+    await pm(["install"])
+    expect(await evaluate("process.stdout.write(require('@types/demo'))")).toBe("@types/demo@1.0.0")
+    await pm(["install", "--frozen-lockfile", "--offline"])
+    expect((await Bun.file(join(root, "node_modules/@types/demo/package.json")).json()).name).toBe(
+      "@types/demo"
+    )
+    expect(existsSync(join(root, "node_modules/.pnpm/node_modules/@types/demo"))).toBe(true)
+    await Bun.write(join(root, "pnpm-workspace.yaml"), "hoistPattern: ['*types*']\n")
+    await pm(["install", "--frozen-lockfile", "--offline"])
+    expect(existsSync(join(root, "node_modules/.pnpm/node_modules/@types/demo"))).toBe(true)
+    await Bun.write(join(root, "pnpm-workspace.yaml"), "hoistPattern: ['*', '!@types/*']\n")
+    await pm(["install", "--frozen-lockfile", "--offline"])
+    expect(existsSync(join(root, "node_modules/.pnpm/node_modules/@types/demo"))).toBe(false)
+  })
+
+  it("rejects mixed tarball roots before extracting any files", async () => {
+    const bytes = await new Bun.Archive({
+      "demo/package.json": JSON.stringify({ name: "@types/demo", version: "1.0.0" }),
+      "other/injected.js": "bad",
+    }).bytes()
+    const destination = join(root, "unpack")
+    await expect(extractPackage(bytes, destination)).rejects.toThrow("archive path")
+    expect(existsSync(destination)).toBe(false)
+  })
+
   it("installs transitive scoped dependencies with isolated links and usable binaries", async () => {
     await publish({ manifest: { name: "@demo/leaf", version: "1.2.0" } })
     await publish({

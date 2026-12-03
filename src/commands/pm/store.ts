@@ -55,10 +55,10 @@ function validateTarType(type: string): void {
     )
 }
 
-function archivePath(path: string): string {
+function archivePath(path: string, root: string): string {
   const parts = path.split("/")
   if (
-    parts[0] !== "package" ||
+    parts[0] !== root ||
     parts.length < 2 ||
     parts.some((part) => part === ".." || part === "." || !part) ||
     /[\\:\0]/.test(path)
@@ -73,9 +73,13 @@ export async function extractPackage(
 ): Promise<Manifest> {
   const modes = tarModes(bytes)
   const files = await new Bun.Archive(bytes).files()
-  const paths = [...files.keys()].map((path) => ({ path, relative: archivePath(path) }))
-  const manifest = files.get("package/package.json")
-  if (!manifest) throw new Error("Package archive is missing package/package.json")
+  const names = [...files.keys()]
+  // npm tarballs strip one directory component; DefinitelyTyped uses the package
+  // name instead of "package". Validate every path before writing any contents.
+  const root = names[0]?.split("/")[0] ?? ""
+  const paths = names.map((path) => ({ path, relative: archivePath(path, root) }))
+  const manifest = files.get(`${root}/package.json`)
+  if (!manifest) throw new Error("Package archive is missing its root package.json")
   const parsed = manifestSchema.parse(JSON.parse(await manifest.text()))
   for (const entry of paths) {
     pmRuntime().signal.throwIfAborted()

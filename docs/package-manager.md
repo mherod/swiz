@@ -55,7 +55,7 @@ format; it is not a complete replacement for every pnpm feature.
 | Reproducible installs | A matching lock skips registry metadata resolution; frozen installs reject manifest/workspace/override drift; an unchanged lock retains its original bytes |
 | Overrides | Root `overrides` keyed by exact package names, with registry versions/ranges/tags or `npm:` replacements, applied to direct and transitive dependencies |
 | Workspaces | `pnpm-workspace.yaml` package globs and exclusions, root importer, `workspace:*`, `workspace:^`, `workspace:~`, version ranges, aliases, relative workspace references |
-| Package layout | Isolated `.pnpm/<snapshot>/node_modules/<package>` directories, direct dependency symlinks, transitive links, executable links |
+| Package layout | Isolated `.pnpm/<snapshot>/node_modules/<package>` directories, direct dependency symlinks, transitive links, executable links, private hoists under `.pnpm/node_modules` |
 | Dependency edits | `add`, `remove`, dependency group flags `-D`/`-O`/`-P`, `-E`, workspace-root `-w`, filtered edits, workspace-wide updates within manifest ranges |
 | Install options | `--frozen-lockfile`, `--no-frozen-lockfile`, `--lockfile-only`, `--offline`, `--prod`, `--no-optional`, `--ignore-scripts` |
 | Selection | `-C`/`--dir`, `-r`/`--recursive` for scripts/edits, `--filter` package-name globs or relative paths |
@@ -66,6 +66,14 @@ Filtered installs and filtered updates are rejected; filters select packages for
 add/remove/run/exec/list. Adding to a workspace root requires `-w` or an explicit
 filter. Recursive script execution orders selected workspace dependencies first;
 cycles are reported. The root is excluded from recursive scripts by default.
+
+Installed registry dependencies are privately hoisted by default, as in pnpm, so
+packages with undeclared transitive imports can resolve them. These links are not
+exposed in the project's top-level `node_modules`. Declared dependencies retain
+their own isolated versions; private-hoist conflicts prefer the closest dependency
+in breadth-first order. `hoist: false` disables this, and `hoistPattern` supports
+package-name `*` wildcards (including scoped names) and `!` exclusions in workspace
+configuration. Public hoisting and hoisted linkers remain unsupported.
 
 Fresh resolution supports ordinary peer dependencies with automatic peer
 installation. A single fresh resolution cannot select multiple versions of the
@@ -118,7 +126,9 @@ have rollback handling; if rollback itself fails, the error identifies preserved
 recovery files. A lifecycle-script failure returns a failure status while keeping
 the newly installed tree and lockfile, as scripts may already have side effects.
 
-Tarballs must contain a `package/` root. Traversal paths, escaping binary paths,
+Tarballs must contain one top-level directory with a `package.json`, typically
+`package/` or a DefinitelyTyped package name. That directory is stripped during
+extraction. Mixed roots, traversal paths, escaping binary paths,
 archive links, and special files are rejected. Archive and response sizes are
 bounded. The strongest recognized integrity algorithm must match. Registry tokens
 are scoped to the configured host/path on each request, including redirects;
@@ -150,6 +160,16 @@ The reference check was exercised with pnpm 12.16.1: pnpm accepted Swiz's v9 loc
 with frozen validation, including direct and transitive dependency overrides,
 then Swiz consumed pnpm's regenerated lock offline and loaded the overridden
 transitive dependency. The native suite also passes on Bun 1.3.14.
+
+Real-project acceptance used an isolated committed snapshot of
+`@mherod/resect@1.9.0` (`93f80c4a8495f0c9d8532f823a63765265d4c32f`). Through the
+shared LaunchAgent daemon, Swiz installed 221 of its 228 locked snapshots on
+macOS arm64, skipping incompatible optional packages. TypeScript checking,
+50 tests across four focused files, the CLI version command, the Biome executable,
+and an MCP `initialize` handshake passed. An offline frozen reinstall retained
+the exact original manifest, workspace configuration, and two-document lockfile.
+The child-process parent PID matched the LaunchAgent daemon. This trial used
+`--ignore-scripts`; it did not exercise lifecycle builds or Resect's full test suite.
 
 Format references: [pnpm v9 lockfile specification](https://github.com/pnpm/spec/blob/master/lockfile/9.0.md),
 [pnpm workspace protocol](https://pnpm.io/10.x/workspaces), and

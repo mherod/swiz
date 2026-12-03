@@ -229,6 +229,75 @@ async function linkSnapshots(
   }
 }
 
+function packagePattern(pattern: string): RegExp {
+  const source = pattern
+    .split("*")
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join(".*")
+  return new RegExp(`^${source}$`)
+}
+
+function privateHoistMatcher(
+  workspace: Workspace,
+  config: RegistryConfig
+): (name: string) => boolean {
+  const root = workspace.projects.find((project) => project.id === ".")!
+  const enabled =
+    workspace.config.hoist ?? root.manifest.pnpm?.hoist ?? config.values.hoist !== "false"
+  const patterns = z
+    .array(z.string())
+    .parse(workspace.config.hoistPattern ?? root.manifest.pnpm?.hoistPattern ?? ["*"])
+  const included = patterns.filter((pattern) => !pattern.startsWith("!")).map(packagePattern)
+  const excluded = patterns
+    .filter((pattern) => pattern.startsWith("!"))
+    .map((pattern) => packagePattern(pattern.slice(1)))
+  return (name) =>
+    !!enabled &&
+    included.some((pattern) => pattern.test(name)) &&
+    !excluded.some((pattern) => pattern.test(name))
+}
+
+async function linkPrivateHoists(context: {
+  workspace: Workspace
+  lock: Lockfile
+  graph: Graph
+  stage: string
+  config: RegistryConfig
+  options: PmOptions
+}): Promise<void> {
+  const { workspace, lock, graph, stage, config, options } = context
+  const matches = privateHoistMatcher(workspace, config)
+  const modules = join(stage, "node_modules", ".pnpm", "node_modules")
+  const queue = workspace.projects.flatMap((project) =>
+    dependencyEntries(project, lock, options).map(([name, ref]) => [name, ref] as const)
+  )
+  const visited = new Set<string>()
+  const hoisted = new Set<string>()
+  // Breadth-first traversal prefers the closest installed version for each
+  // undeclared import. Explicit dependency links always take precedence.
+  for (let index = 0; index < queue.length; index++) {
+    const [name, ref] = queue[index]!
+    if (ref.startsWith("link:")) continue
+    const key = dependencyKey(name, ref)
+    const node = graph.nodes.get(key)
+    if (!node?.manifest) continue
+    if (matches(name) && !hoisted.has(name)) {
+      hoisted.add(name)
+      const source = storePath(stage, key)
+      await linkDirectory(source, join(modules, name))
+      await linkBins(node.manifest, source, modules)
+    }
+    if (visited.has(key)) continue
+    visited.add(key)
+    const snapshot = lock.snapshots[key]!
+    const edges = {
+      ...snapshot.dependencies,
+      ...(options.optional ? snapshot.optionalDependencies : {}),
+    }
+    queue.push(...Object.entries(edges))
+  }
+}
+
 async function linkProjects(
   workspace: Workspace,
   lock: Lockfile,
@@ -440,6 +509,7 @@ export async function install(workspace: Workspace, options: PmOptions): Promise
     if (!options.lockfileOnly) {
       await materialize(graph, stage, config, options)
       await linkSnapshots(lock, graph, stage, options)
+      await linkPrivateHoists({ workspace, lock, graph, stage, config, options })
       await linkProjects(workspace, lock, graph, stage, options)
       for (const project of workspace.projects)
         replacements.unshift({

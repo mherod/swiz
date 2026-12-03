@@ -90,10 +90,14 @@ const unsupportedSettings = [
   "allowBuilds",
   "dangerouslyAllowAllBuilds",
   "engineStrict",
+  "publicHoistPattern",
+  "shamefullyHoist",
 ]
 
 export function checkResolutionSettings(config: Record<string, unknown>): void {
   readOverrides(config.overrides)
+  z.boolean().optional().parse(config.hoist)
+  z.array(z.string()).optional().parse(config.hoistPattern)
   if (config.minimumReleaseAge !== undefined && config.minimumReleaseAge !== 0)
     throw new Error("swiz pm does not yet enforce minimumReleaseAge")
   if (config.nodeLinker && config.nodeLinker !== "isolated")
@@ -247,6 +251,10 @@ async function mergeNpmrc(path: string, values: Record<string, string>): Promise
 }
 
 function validateNpmrc(values: Record<string, string>): void {
+  if (values.hoist && !["true", "false"].includes(values.hoist))
+    throw new Error(`Unsupported .npmrc setting: hoist=${values.hoist}`)
+  if (values["hoist-pattern"] || values["hoist-pattern[]"])
+    throw new Error("Configure hoistPattern in pnpm-workspace.yaml instead of .npmrc")
   const supported: Record<string, string> = {
     "node-linker": "isolated",
     "shamefully-hoist": "false",
