@@ -42,6 +42,8 @@ install locks still serialize mutations within one workspace. Client disconnects
 and interrupts cancel downloads and terminate script process groups. Daemon
 shutdown cancels active jobs and waits for installation cleanup. The CLI never
 automatically retries a disconnected mutation.
+Quiet jobs remain connected beyond Bun's default HTTP idle timeout. The client
+still bounds the initial daemon response and honors interrupts and cancellation.
 
 ## Compatibility contract
 

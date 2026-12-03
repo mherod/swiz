@@ -103,16 +103,19 @@ async function startRequest(
     3000
   )
   try {
-    const response = await fetch(`${origin}/pm/run`, {
+    const request = {
       method: "POST",
       headers: pmHeaders(),
       signal: controller.signal,
+      // Quiet installs can exceed Bun's socket idle deadline; cancellation still owns their lifetime.
+      timeout: false,
       body: JSON.stringify({
         args,
         cwd: options.cwd ?? process.cwd(),
         env: options.env ?? process.env,
       }),
-    })
+    }
+    const response = await fetch(`${origin}/pm/run`, request)
     if (!response.ok) {
       await response.body?.cancel()
       throw new Error(`Package-manager daemon returned HTTP ${response.status}`)

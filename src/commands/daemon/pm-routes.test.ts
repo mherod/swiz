@@ -80,6 +80,29 @@ describe("daemon package-manager IO", () => {
     expect(result.stderr.toString()).toContain("failure detail")
   })
 
+  it("keeps quiet jobs alive beyond Bun's configured HTTP idle timeout", async () => {
+    const script = `
+      import { runPmViaDaemon } from ${JSON.stringify(join(import.meta.dir, "../pm/client.ts"))};
+      process.exitCode = await runPmViaDaemon(
+        ["exec", process.execPath, "-e", "await Bun.sleep(9000); process.stdout.write('finished')"],
+        { origin: ${JSON.stringify(origin)}, cwd: ${JSON.stringify(root)}, stdin: null }
+      );
+    `
+    const child = Bun.spawn([process.execPath, "-e", script], {
+      cwd: root,
+      env: { ...process.env, BUN_CONFIG_HTTP_IDLE_TIMEOUT: "1" },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    expect(code, stderr).toBe(0)
+    expect(stdout).toBe("finished")
+  }, 20_000)
+
   it("streams large binary input without buffering the full output", async () => {
     const bytes = new Uint8Array(2 * 1024 * 1024).fill(201)
     const result = await invoke(["exec", "cat"], { stdin: new Blob([bytes]).stream() })
