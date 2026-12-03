@@ -54,7 +54,7 @@ format; it is not a complete replacement for every pnpm feature.
 | Lockfiles | v9 `pnpm-lock.yaml` project documents, optionally preceded by pnpm's package-manager environment document; importers, packages, snapshots, and existing peer-context snapshots |
 | Reproducible installs | A matching lock skips registry metadata resolution; frozen installs reject manifest/workspace/override/pnpmfile checksum drift; an unchanged lock retains its original bytes |
 | Resolution hooks | Root `.pnpmfile.mjs` or `.pnpmfile.cjs` with synchronous or asynchronous `hooks.readPackage`; pnpm-compatible `pnpmfileChecksum` |
-| Overrides | Root `overrides` keyed by exact package names, with registry versions/ranges/tags or `npm:` replacements, applied to direct and transitive dependencies |
+| Overrides | Root `overrides` with exact/scoped package names, target version ranges, immediate-parent selectors, registry versions/ranges/tags, `npm:` replacements, and `-` removals |
 | Workspaces | `pnpm-workspace.yaml` package globs and exclusions, root importer, `workspace:*`, `workspace:^`, `workspace:~`, version ranges, aliases, relative workspace references |
 | Package layout | Isolated `.pnpm/<snapshot>/node_modules/<package>` directories, direct dependency symlinks, transitive links, executable links, private hoists under `.pnpm/node_modules` |
 | Dependency edits | `add`, `remove`, dependency group flags `-D`/`-O`/`-P`, `-E`, workspace-root `-w`, filtered edits, workspace-wide updates within manifest ranges |
@@ -90,6 +90,12 @@ Environment documents with config dependencies are rejected because those packag
 can change dependency resolution. Overrides come from `pnpm-workspace.yaml` or,
 when absent there, the root `package.json#pnpm.overrides`; importer specifiers
 record the effective override without changing the manifest's declared range.
+Selectors such as `brace-expansion@1` match intersecting declared dependency
+ranges. `parent@^2>child@<3` additionally matches the immediate parent's name and
+version; a matching parent rule takes precedence over a generic rule. Overrides
+apply once to each manifest after `readPackage`, including workspace importers,
+so a global rule cannot overwrite a parent-specific alias. Removal rules delete
+matching dependency entries and associated peer metadata.
 
 Install commands discover `.pnpmfile.mjs` before `.pnpmfile.cjs`, alongside the
 root lockfile. `readPackage` may change workspace and registry dependency
@@ -112,8 +118,8 @@ resolves again and records the new checksum. Hook-file changes detected during
 installation abort before replacing project files.
 
 The following are not yet supported: older/newer lockfile versions, other
-multi-document layouts, config dependencies, catalogs, advanced override selectors
-(parent/version/group/wildcards), override removals or `$` references, patches,
+multi-document layouts, config dependencies, catalogs, override group/wildcard or
+convergence selectors, override `$` references, patches,
 package extensions, custom/global pnpmfile paths, `ignorePnpmfile`, pnpmfile hooks
 other than `readPackage`, custom hook resolvers/fetchers,
 injected workspaces, hoisted linkers, `file:`/Git/URL dependency specifiers,
@@ -168,7 +174,7 @@ unsafe paths, unsupported peer contexts, hook checksum drift, fresh hook process
 hook failures, and cancellation cleanup:
 
 ```sh
-bun test src/commands/pm/pm.test.ts --reporter=dots
+bun test src/commands/pm/pm.test.ts src/commands/pm/overrides.test.ts --reporter=dots --parallel=2
 ```
 
 An optional interoperability test uses an already installed pnpm executable as a
@@ -190,6 +196,9 @@ with an npm alias. Live LaunchAgent acceptance kept a project's TypeScript 7
 dependency while a parser plugin resolved the TypeScript 6 API alias; hook-worker
 and executable parent PIDs matched the service. Both managers rejected checksum
 drift before registry requests, and Swiz refreshed it from its offline cache.
+Parent/version/alias override interoperability was also checked against native
+pnpm 12.10.1 and 12.13.0: fresh resolution produced matching importer and snapshot graphs,
+and each manager accepted the other's frozen lockfile.
 
 Real-project acceptance used an isolated committed snapshot of
 `@mherod/resect@1.9.0` (`93f80c4a8495f0c9d8532f823a63765265d4c32f`). Through the

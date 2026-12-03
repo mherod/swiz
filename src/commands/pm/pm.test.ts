@@ -657,6 +657,54 @@ describe("native swiz pm", () => {
     expect(await evaluate("process.stdout.write(require('leaf'))")).toBe("leaf@2.0.0")
   })
 
+  it("applies parent and version overrides once without leaking them to other consumers", async () => {
+    for (const version of ["1.0.0", "2.0.0", "3.0.0"])
+      await publish({ manifest: { name: "leaf", version } })
+    await publish({ manifest: { name: "@demo/fork", version: "1.0.0" } })
+    for (const version of ["1.0.0", "2.0.0"])
+      await publish({
+        manifest: { name: "parent", version, dependencies: { leaf: `^${version}` } },
+        files: { "index.js": "module.exports = require('leaf')" },
+      })
+    await manifest({
+      name: "app",
+      version: "1.0.0",
+      dependencies: { leaf: "^1.0.0", parent: "1.0.0", newer: "npm:parent@2.0.0" },
+    })
+    await Bun.write(
+      join(root, "pnpm-workspace.yaml"),
+      stringify({
+        minimumReleaseAge: 0,
+        overrides: {
+          leaf: "3.0.0",
+          "parent@^1>leaf@>=1 <2": "2.0.0",
+          "parent@>=2>leaf": "npm:@demo/fork@1.0.0",
+        },
+      })
+    )
+    const originalManifest = await Bun.file(join(root, "package.json")).text()
+    await pm(["install"])
+    expect(await evaluate("process.stdout.write(require('leaf'))")).toBe("leaf@3.0.0")
+    expect(await evaluate("process.stdout.write(require('parent'))")).toBe("leaf@2.0.0")
+    expect(await evaluate("process.stdout.write(require('newer'))")).toBe("@demo/fork@1.0.0")
+    expect(await Bun.file(join(root, "package.json")).text()).toBe(originalManifest)
+    await pm(["install", "--frozen-lockfile", "--offline"])
+    if (process.env.SWIZ_PM_PNPM_ORACLE) {
+      const swizLock = await lockfile()
+      let oracle = await pnpmOracle(true)
+      expect(oracle.exitCode, oracle.output).toBe(0)
+      rmSync(join(root, "pnpm-lock.yaml"))
+      oracle = await pnpmOracle(false)
+      expect(oracle.exitCode, oracle.output).toBe(0)
+      const nativeLock = await lockfile()
+      expect(swizLock.importers).toEqual(nativeLock.importers)
+      expect(swizLock.snapshots).toEqual(nativeLock.snapshots)
+      const originalLock = await Bun.file(join(root, "pnpm-lock.yaml")).text()
+      await pm(["install", "--frozen-lockfile", "--offline"])
+      expect(await Bun.file(join(root, "pnpm-lock.yaml")).text()).toBe(originalLock)
+    }
+  })
+
   it("supports scoped replacement overrides from the root manifest", async () => {
     await publish({ manifest: { name: "@demo/fork", version: "2.0.0" } })
     await manifest({
@@ -674,7 +722,7 @@ describe("native swiz pm", () => {
   })
 
   it("rejects unsupported override values and workspace configuration dependencies", async () => {
-    for (const spec of ["-", "$leaf", "file:../leaf", "workspace:*", ""]) {
+    for (const spec of ["$leaf", "file:../leaf", "workspace:*", ""]) {
       await Bun.write(join(root, "pnpm-workspace.yaml"), stringify({ overrides: { leaf: spec } }))
       await expect(pm(["install"])).rejects.toThrow("Unsupported pnpm override")
     }
@@ -903,7 +951,7 @@ describe("native swiz pm", () => {
   it("rejects unsupported settings and malicious archive paths", async () => {
     await Bun.write(
       join(root, "pnpm-workspace.yaml"),
-      "packages: []\noverrides: {'parent>leaf': '1.0.0'}\n"
+      "packages: []\noverrides: {'parent>middle>leaf': '1.0.0'}\n"
     )
     await expect(pm(["install"])).rejects.toThrow("Unsupported pnpm override selector")
     const bytes = await new Bun.Archive({

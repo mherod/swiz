@@ -13,7 +13,7 @@ import {
   validateName,
   type Workspace,
 } from "./model.ts"
-import { workspaceOverrides } from "./overrides.ts"
+import { Overrides, workspaceOverrides } from "./overrides.ts"
 import type { Pnpmfile } from "./pnpmfile.ts"
 import { workspaceDependency } from "./project.ts"
 import { packageIntegrity, type Registry, type RegistryPackage } from "./registry.ts"
@@ -53,7 +53,7 @@ export class Resolver {
   }
   private readonly peerVersions = new Map<string, string>()
   private readonly contexts: Map<string, Resolved>[] = []
-  private readonly overrides: Record<string, string>
+  private readonly overrides: Overrides
   private readonly hookedPackages = new Map<string, Promise<RegistryPackage>>()
 
   constructor(
@@ -63,13 +63,9 @@ export class Resolver {
     private readonly update: boolean,
     private readonly pnpmfile?: Pnpmfile
   ) {
-    this.overrides = workspaceOverrides(workspace)
-    if (Object.keys(this.overrides).length) this.lock.overrides = this.overrides
+    this.overrides = new Overrides(workspaceOverrides(workspace))
+    if (Object.keys(this.overrides.values).length) this.lock.overrides = this.overrides.values
     if (pnpmfile?.checksum) this.lock.pnpmfileChecksum = pnpmfile.checksum
-  }
-
-  private overriddenSpec(name: string, spec: string): string {
-    return this.overrides[name] ?? spec
   }
 
   private async select(
@@ -79,7 +75,6 @@ export class Resolver {
     preferred?: string
   ): Promise<Resolved> {
     validateName(name)
-    spec = this.overriddenSpec(name, spec)
     if (spec.startsWith("workspace:")) {
       const link = workspaceDependency(this.workspace, project, name, spec)
       return { name: link.manifest.name ?? name, version: link.manifest.version ?? "0.0.0", link }
@@ -103,13 +98,12 @@ export class Resolver {
   }
 
   private async readPackage(pkg: RegistryPackage): Promise<RegistryPackage> {
-    if (!this.pnpmfile) return pkg
     const key = `${pkg.name}@${pkg.version}`
     if (!this.hookedPackages.has(key))
       this.hookedPackages.set(
         key,
-        this.pnpmfile.readPackage(pkg).then((manifest) => ({
-          ...manifest,
+        (this.pnpmfile?.readPackage(pkg) ?? Promise.resolve(pkg)).then((manifest) => ({
+          ...this.overrides.apply(manifest),
           name: pkg.name,
           version: pkg.version,
           dist: pkg.dist,
@@ -135,8 +129,7 @@ export class Resolver {
     project: Project
   ): Promise<Map<string, Resolved>> {
     const peers = new Map<string, Resolved>()
-    for (const [name, originalRange] of Object.entries(selected.pkg?.peerDependencies ?? {})) {
-      const range = this.overriddenSpec(name, originalRange)
+    for (const [name, range] of Object.entries(selected.pkg?.peerDependencies ?? {})) {
       const existing = context.get(name)
       if (!existing && selected.pkg?.peerDependenciesMeta?.[name]?.optional) continue
       const provider = existing ?? (await this.select(name, range, project))
@@ -193,10 +186,11 @@ export class Resolver {
   }
 
   private async importer(project: Project): Promise<Importer> {
-    const specs = Object.assign(
-      {},
-      ...dependencyGroups.map((group) => project.manifest[group])
-    ) as Record<string, string>
+    const manifest = this.overrides.apply(project.manifest)
+    const specs = Object.assign({}, ...dependencyGroups.map((group) => manifest[group])) as Record<
+      string,
+      string
+    >
     const old = this.previous?.importers[project.id]
     const preferred: Record<string, string> = {}
     for (const group of dependencyGroups)
@@ -205,11 +199,11 @@ export class Resolver {
     const selected = await this.selectSet(specs, project, preferred)
     const importer: Importer = {}
     for (const group of dependencyGroups) {
-      for (const [name, specifier] of Object.entries(project.manifest[group] ?? {})) {
+      for (const [name, specifier] of Object.entries(manifest[group] ?? {})) {
         const ref = await this.snapshot(selected.get(name)!, selected, project)
         importer[group] ??= {}
         importer[group][name] = {
-          specifier: this.overriddenSpec(name, specifier),
+          specifier,
           version: packageReference(name, ref),
         }
       }

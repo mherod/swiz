@@ -8,7 +8,7 @@ import {
   meaningful,
   type Workspace,
 } from "./model.ts"
-import { workspaceOverrides } from "./overrides.ts"
+import { Overrides, workspaceOverrides } from "./overrides.ts"
 import { checkResolutionSettings, workspaceDependency } from "./project.ts"
 
 export async function readLockfile(
@@ -75,21 +75,20 @@ export function parseLockfile(original: string): { lock: Lockfile; prefix: strin
 export function lockfileMatches(lock: Lockfile, workspace: Workspace): boolean {
   const overrides = workspaceOverrides(workspace)
   if (!isDeepStrictEqual(lock.overrides ?? {}, overrides)) return false
+  const overrider = new Overrides(overrides)
   if (Object.keys(lock.importers).length !== workspace.projects.length) return false
   return workspace.projects.every((project) => {
     const importer = lock.importers[project.id]
     if (!importer) return false
+    const manifest = overrider.apply(project.manifest)
     return dependencyGroups.every((group) => {
-      const expected = project.manifest[group] ?? {}
+      const expected = manifest[group] ?? {}
       const actual = importer[group] ?? {}
       const specsMatch =
         Object.keys(expected).length === Object.keys(actual).length &&
-        Object.entries(expected).every(
-          ([name, specifier]) => actual[name]?.specifier === (overrides[name] ?? specifier)
-        )
+        Object.entries(expected).every(([name, specifier]) => actual[name]?.specifier === specifier)
       if (!specsMatch) return false
-      return Object.entries(expected).every(([name, originalSpecifier]) => {
-        const specifier = overrides[name] ?? originalSpecifier
+      return Object.entries(expected).every(([name, specifier]) => {
         if (!specifier.startsWith("workspace:")) return !actual[name]!.version.startsWith("link:")
         const target = workspaceDependency(workspace, project, name, specifier)
         const link = relative(project.dir, target.dir).split(sep).join("/") || "."
