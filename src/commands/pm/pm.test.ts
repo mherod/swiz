@@ -138,7 +138,10 @@ async function evaluate(source: string, cwd = root): Promise<string> {
   return stdout.trim()
 }
 
-async function pnpmOracle(frozen: boolean): Promise<{ exitCode: number; output: string }> {
+async function pnpmOracle(
+  frozen: boolean,
+  installFiles = false
+): Promise<{ exitCode: number; output: string }> {
   const child = Bun.spawn(
     [
       process.env.SWIZ_PM_PNPM_ORACLE!,
@@ -151,7 +154,7 @@ async function pnpmOracle(frozen: boolean): Promise<{ exitCode: number; output: 
       "--state-dir",
       join(root, "pnpm-state"),
       "install",
-      "--lockfile-only",
+      ...(installFiles ? [] : ["--lockfile-only"]),
       frozen ? "--frozen-lockfile" : "--no-frozen-lockfile",
       "--ignore-scripts",
     ],
@@ -825,6 +828,8 @@ describe("native swiz pm", () => {
     )
     await Bun.write(join(root, "packages/lib/src/private.ts"), "not packed")
     await Bun.write(join(root, "packages/lib/README.md"), "readme")
+    await Bun.write(join(root, "packages/lib/.gitignore"), "dist\n")
+    await Bun.write(join(root, "packages/lib/.npmignore"), "dist\nREADME.md\n")
     await Bun.write(join(root, "pnpm-workspace.yaml"), "packages: ['packages/*']\n")
     const bytes = tarballs.get("leaf@1.0.0")!
     const fixture: Lockfile = {
@@ -858,6 +863,11 @@ describe("native swiz pm", () => {
     if (process.env.SWIZ_PM_PNPM_ORACLE) {
       const native = await pnpmOracle(false)
       expect(native.exitCode, native.output).toBe(0)
+      const installed = await pnpmOracle(true, true)
+      expect(installed.exitCode, installed.output).toBe(0)
+      expect(await evaluate("console.log(require('lib'))")).toBe("helper:leaf@1.0.0")
+      expect(existsSync(join(root, "node_modules/lib/README.md"))).toBe(true)
+      expect(existsSync(join(root, "node_modules/lib/src/private.ts"))).toBe(false)
     }
     const original = await Bun.file(join(root, "pnpm-lock.yaml")).text()
     await pm(["install", "--frozen-lockfile"])
@@ -876,7 +886,7 @@ describe("native swiz pm", () => {
     await Bun.write(join(root, "pnpm-lock.yaml"), stringify(invalid))
     await expect(pm(["install", "--frozen-lockfile"])).rejects.toThrow("local package resolution")
     expect(await evaluate("console.log(require('lib'))")).toBe("helper:leaf@1.0.0")
-  })
+  }, 30_000)
 
   it("adds dev dependencies then removes their links and binaries", async () => {
     await publish({

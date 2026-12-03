@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { stringify } from "yaml"
 import { buildAllowed, readBuildPolicy } from "./build-policy.ts"
 import { PackageExtensions, readExtensions } from "./extensions.ts"
+import { copyLocalPackage } from "./local-package.ts"
 import type { Manifest } from "./model.ts"
 import { Patches, readPatchSettings } from "./patches.ts"
 import { loadRegistryConfig, loadWorkspace } from "./project.ts"
@@ -28,6 +29,27 @@ async function configuredPatch(text: string): Promise<Patches> {
 }
 
 describe("pnpm installation configuration", () => {
+  it("does not bypass local ignore rules without a root files allowlist", async () => {
+    const project = (await loadWorkspace(root)).current
+    const destination = join(root, "node_modules/copied")
+    const runtime = {
+      cwd: root,
+      env: {},
+      signal: new AbortController().signal,
+      stdout: async () => {},
+      stderr: async () => {},
+    }
+    await Bun.write(join(root, ".gitignore"), "private\n")
+    await expect(
+      withPmRuntime(runtime, () => copyLocalPackage(project, destination))
+    ).rejects.toThrow("ignore files")
+    project.manifest.files = ["dist"]
+    await Bun.write(join(root, "dist/.npmignore"), "private\n")
+    await expect(
+      withPmRuntime(runtime, () => copyLocalPackage(project, destination))
+    ).rejects.toThrow("dist/.npmignore")
+  })
+
   it("keeps npmrc registry settings while using pnpm 11+ workspace linker settings", async () => {
     const workspace = await loadWorkspace(root)
     workspace.current.manifest.packageManager = "pnpm@12.10.1"

@@ -93,8 +93,9 @@ Workspace importer peers, including optional peers, are automatically installed
 when no dependency group already declares the package. Existing `file:` directory
 snapshots can reference included workspace projects. Their files are copied into
 the isolated store using `files` patterns, with package manifests, main entries,
-and README/license files retained. Local ignore files and selected symlinks fail
-explicitly. Fresh resolution of `file:` specifiers is not yet supported.
+and README/license files retained. An explicit `files` list takes precedence over
+root `.npmignore` and `.gitignore` files. Other local ignore rules and selected
+symlinks fail explicitly. Fresh resolution of `file:` specifiers is not yet supported.
 
 For two-document locks, Swiz installs the application graph from the second
 document and preserves the first document byte for byte, including when dependency

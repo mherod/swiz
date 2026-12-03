@@ -61,6 +61,16 @@ function selectedFile(path: string, project: Project, patterns: string[] | undef
   )
 }
 
+function checkIgnoreFile(
+  name: string,
+  source: string,
+  project: Project,
+  patterns?: string[]
+): void {
+  if ([".npmignore", ".gitignore"].includes(name) && !(source === project.dir && patterns))
+    throw new Error(`Local package ignore files are not yet supported: ${join(source, name)}`)
+}
+
 async function copyDirectory(
   project: Project,
   source: string,
@@ -69,10 +79,7 @@ async function copyDirectory(
 ): Promise<void> {
   for (const entry of await readdir(source, { withFileTypes: true })) {
     pmRuntime().signal.throwIfAborted()
-    if ([".npmignore", ".gitignore"].includes(entry.name))
-      throw new Error(
-        `Local package ignore files are not yet supported: ${join(source, entry.name)}`
-      )
+    checkIgnoreFile(entry.name, source, project, patterns)
     if (omitted.has(entry.name) || entry.name.startsWith(".swiz-pm-")) continue
     const path = join(source, entry.name)
     const local = relative(project.dir, path).split(sep).join("/")
@@ -87,11 +94,6 @@ async function copyDirectory(
 
 /** Frozen directory snapshots only; keep copies isolated from workspace edits and builds. */
 export async function copyLocalPackage(project: Project, destination: string): Promise<void> {
-  for (const path of [".npmignore", ".gitignore"])
-    if (await Bun.file(join(project.dir, path)).exists())
-      throw new Error(
-        `Local package ignore files are not yet supported: ${join(project.dir, path)}`
-      )
   const patterns = z.array(z.string()).optional().parse(project.manifest.files)
   await copyDirectory(project, project.dir, destination, patterns)
 }
