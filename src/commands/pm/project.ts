@@ -1,5 +1,4 @@
 import { realpathSync } from "node:fs"
-import { homedir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { parse } from "yaml"
 import { z } from "zod"
@@ -11,6 +10,7 @@ import {
   parsePackageSpec,
   type Workspace,
 } from "./model.ts"
+import { pmHome, pmRuntime } from "./runtime.ts"
 
 async function readProject(dir: string, root: string): Promise<Project> {
   const original = await Bun.file(join(dir, "package.json")).text()
@@ -200,7 +200,7 @@ export interface RegistryConfig {
 
 function expandEnv(value: string): string {
   return value.replace(/\$\{([^}]+)\}/g, (_match, key: string) => {
-    const result = process.env[key]
+    const result = pmRuntime().env[key]
     if (result === undefined)
       throw new Error(`Missing npm configuration environment variable: ${key}`)
     return result
@@ -213,7 +213,7 @@ export async function loadRegistryConfig(
 ): Promise<RegistryConfig> {
   const values: Record<string, string> = Object.create(null)
   const paths = new Set([
-    join(homedir(), ".npmrc"),
+    join(pmHome(), ".npmrc"),
     join(workspace.root, ".npmrc"),
     join(workspace.current.dir, ".npmrc"),
   ])
@@ -221,15 +221,15 @@ export async function loadRegistryConfig(
   validateNpmrc(values)
   const registry = expandEnv(
     options.registry ??
-      process.env.npm_config_registry ??
-      process.env.NPM_CONFIG_REGISTRY ??
-      process.env.BUN_CONFIG_REGISTRY ??
+      pmRuntime().env.npm_config_registry ??
+      pmRuntime().env.NPM_CONFIG_REGISTRY ??
+      pmRuntime().env.BUN_CONFIG_REGISTRY ??
       values.registry ??
       "https://registry.npmjs.org/"
   )
   const storeDir = resolve(
     options.cwd,
-    options.storeDir ?? values["store-dir"] ?? join(homedir(), ".cache", "swiz", "pm", "v1")
+    options.storeDir ?? values["store-dir"] ?? join(pmHome(), ".cache", "swiz", "pm", "v1")
   )
   return { registry, values, storeDir }
 }

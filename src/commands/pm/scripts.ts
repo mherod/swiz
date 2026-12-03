@@ -1,6 +1,7 @@
 import { delimiter, dirname, join } from "node:path"
 import type { Manifest, Project, Workspace } from "./model.ts"
 import { workspaceDependency } from "./project.ts"
+import { pmRuntime } from "./runtime.ts"
 
 export function scriptEnvironment(
   dir: string,
@@ -14,9 +15,9 @@ export function scriptEnvironment(
     if (parent === root || dirname(parent) === parent) break
   }
   return {
-    ...process.env,
-    PATH: [...bins, process.env.PATH ?? ""].join(delimiter),
-    INIT_CWD: process.cwd(),
+    ...pmRuntime().env,
+    PATH: [...bins, pmRuntime().env.PATH ?? ""].join(delimiter),
+    INIT_CWD: pmRuntime().cwd,
     npm_package_json: join(dir, "package.json"),
     npm_package_name: manifest.name ?? "",
     npm_package_version: manifest.version ?? "",
@@ -46,28 +47,65 @@ export async function runScript(
   if (command === undefined)
     throw new Error(`Missing script "${script}" in ${project.manifest.name ?? project.dir}`)
   const quoted = args.map((arg) => `'${arg.replace(/'/g, "'\\''")}'`).join(" ")
-  const child = Bun.spawn(["sh", "-c", `${command}${quoted ? ` ${quoted}` : ""}`], {
-    cwd: project.dir,
-    env: scriptEnvironment(project.dir, root, project.manifest, script),
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-  })
-  const code = await child.exited
-  if (code) throw new ScriptFailure(code, script)
+  await execute(["sh", "-c", `${command}${quoted ? ` ${quoted}` : ""}`], project, root, script)
 }
 
 export async function runExecutable(project: Project, root: string, args: string[]): Promise<void> {
   if (!args.length) throw new Error("Usage: swiz pm exec <command> [arguments]")
+  await execute(args, project, root)
+}
+
+async function relay(
+  stream: ReadableStream<Uint8Array>,
+  write: (data: Uint8Array) => Promise<void>
+): Promise<void> {
+  for await (const chunk of stream) await write(chunk)
+}
+
+function killGroup(child: Bun.Subprocess, signal: NodeJS.Signals): void {
+  try {
+    process.kill(-child.pid, signal)
+  } catch {
+    child.kill(signal)
+  }
+}
+
+async function execute(
+  args: string[],
+  project: Pick<Project, "dir" | "manifest">,
+  root: string,
+  event?: string
+): Promise<void> {
+  const runtime = pmRuntime()
+  runtime.signal.throwIfAborted()
   const child = Bun.spawn(args, {
     cwd: project.dir,
-    env: scriptEnvironment(project.dir, root, project.manifest),
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
+    env: scriptEnvironment(project.dir, root, project.manifest, event),
+    stdin: runtime.input ? "pipe" : "inherit",
+    stdout: "pipe",
+    stderr: "pipe",
+    detached: true,
   })
-  const code = await child.exited
-  if (code) throw new ScriptFailure(code, args[0]!)
+  const abort = () => {
+    killGroup(child, "SIGTERM")
+    setTimeout(() => killGroup(child, "SIGKILL"), 500).unref()
+  }
+  runtime.signal.addEventListener("abort", abort, { once: true })
+  try {
+    if (runtime.input && child.stdin) await runtime.input.attach(child.stdin)
+    await Promise.all([
+      relay(child.stdout, runtime.stdout),
+      relay(child.stderr, runtime.stderr),
+      child.exited,
+    ])
+    runtime.signal.throwIfAborted()
+    if (child.exitCode) throw new ScriptFailure(child.exitCode, event ?? args[0]!)
+  } finally {
+    runtime.signal.removeEventListener("abort", abort)
+    await runtime.input?.detach()
+    if (child.exitCode === null) killGroup(child, "SIGKILL")
+    await child.exited
+  }
 }
 
 export function orderProjects(workspace: Workspace, projects: Project[]): Project[] {

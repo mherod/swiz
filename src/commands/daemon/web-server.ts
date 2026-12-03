@@ -28,6 +28,7 @@ import {
   handleHookLogs,
   handleMetricsRoute,
 } from "./metrics-routes.ts"
+import { handlePmRoutes } from "./pm-routes.ts"
 import { handleProcessAgents, handleProcessKill, handleSessionDelete } from "./process-routes.ts"
 import { handleCpuProfileRoute, handleStartupProfileRoute } from "./runtime-telemetry.ts"
 import { handleSessionRoutes } from "./session-routes.ts"
@@ -270,6 +271,7 @@ const DELEGATE_HANDLERS: Array<
   (req: Request, url: URL, ctx: DaemonWebServerContext) => Promise<Response | null>
 > = [
   handleTopLevelRoutes,
+  (req, url) => handlePmRoutes(req, url),
   (req, url, ctx) => handleCacheRoutes(req, url, buildCacheRoutesContext(ctx)),
   (req, url, ctx) => handleCiRoutes(req, url, buildCiRoutesContext(ctx)),
   (req, url, ctx) => handleSettingsRoutes(req, url, buildSettingsRoutesContext(ctx)),
@@ -339,8 +341,9 @@ export function startDaemonWebServer(ctx: DaemonWebServerContext): DaemonWebServ
         return (await serveWebAsset("/web/favicon.ico")) ?? new Response(null, { status: 204 })
       },
     },
-    async fetch(req) {
+    async fetch(req, server) {
       const url = new URL(req.url)
+      if (url.pathname === "/pm/run") server.timeout(req, 0)
       const pressureResponse = memoryPressureResponse(url.pathname, ctx.globalMetrics)
       if (pressureResponse) return pressureResponse
       ctx.pruneTranscriptMemory()

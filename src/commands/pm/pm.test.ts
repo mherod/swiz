@@ -4,9 +4,10 @@ import { mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { parse, stringify } from "yaml"
-import { parsePmArgs, runPm } from "../pm.ts"
+import { PmService } from "../daemon/pm-routes.ts"
 import type { Lockfile, Manifest } from "./model.ts"
 import { authorization, type RegistryConfig } from "./project.ts"
+import { parsePmArgs, runPm } from "./runner.ts"
 import { ScriptFailure } from "./scripts.ts"
 import { extractPackage, verifyIntegrity } from "./store.ts"
 
@@ -16,6 +17,8 @@ interface FixturePackage {
 }
 let root: string
 let server: ReturnType<typeof Bun.serve> | undefined
+let daemonServer: ReturnType<typeof Bun.serve> | undefined
+let daemonService: PmService | undefined
 let registry: string
 let previousHome: string | undefined
 let requests: string[]
@@ -69,6 +72,10 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  await daemonService?.close()
+  await daemonServer?.stop(true)
+  daemonService = undefined
+  daemonServer = undefined
   await server?.stop(true)
   if (previousHome === undefined) delete process.env.HOME
   else process.env.HOME = previousHome
@@ -454,10 +461,24 @@ describe("native swiz pm", () => {
 
   it("registers the CLI command and preserves a script's exit status", async () => {
     await manifest({ name: "app", scripts: { failure: "exit 9" } })
+    daemonService = new PmService()
+    const service = daemonService
+    daemonServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      idleTimeout: 0,
+      fetch: (req) => service.handle(req),
+    })
     const index = resolve(import.meta.dir, "../../..", "index.ts")
     const child = Bun.spawn([process.execPath, index, "pm", "run", "failure"], {
       cwd: root,
-      env: { ...process.env, SWIZ_DIRECT: "1", HOME: join(root, "home"), AI_TEST_NO_BACKEND: "1" },
+      env: {
+        ...process.env,
+        SWIZ_DIRECT: "1",
+        HOME: join(root, "home"),
+        AI_TEST_NO_BACKEND: "1",
+        SWIZ_DAEMON_ORIGIN: `http://127.0.0.1:${daemonServer.port}`,
+      },
       stdout: "pipe",
       stderr: "pipe",
     })

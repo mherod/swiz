@@ -1,9 +1,15 @@
 # swiz pm
 
-`swiz pm` is Swiz's native npm package manager. Swiz resolves registry metadata,
-downloads and verifies tarballs, writes pnpm v9 lockfiles, and links dependencies
-itself using Bun APIs. Installation does not launch npm, pnpm, or Bun's package
-manager and does not depend on an installed pnpm executable.
+`swiz pm` is Swiz's native npm package manager. The Swiz daemon resolves registry
+metadata, downloads and verifies tarballs, reads and writes project files, and
+links dependencies itself using Bun APIs. Installation does not launch npm, pnpm,
+or Bun's package manager and does not depend on an installed pnpm executable.
+
+The CLI only transports requests, input, output, and exit status over loopback.
+All package filesystem and network IO, including script subprocesses, belongs to
+the daemon. There is no local execution fallback. On macOS, install the service
+with `swiz daemon install`, or load new code into the existing service with
+`swiz daemon restart`. On Linux, run `swiz daemon` under your process supervisor.
 
 ```sh
 swiz pm install
@@ -26,7 +32,16 @@ swiz pm help
 `swiz pm` without a command installs the project. `i`, `rm`, `uninstall`, `up`,
 and `ls` are aliases. A script name can replace `run <name>`. Script and executable
 arguments are forwarded literally, with local `node_modules/.bin` directories on
-`PATH`; their exit status is preserved. Commands run on macOS and Linux.
+`PATH`; their exit status is preserved. Binary stdin/stdout and stderr are relayed
+through the daemon. Scripts receive pipes, not a pseudo-terminal. Commands that
+require terminal raw mode are not supported. Commands run on macOS and Linux.
+
+Each daemon job receives the caller's working directory and environment without
+changing the daemon's global environment or cwd. Up to four jobs may run at once;
+install locks still serialize mutations within one workspace. Client disconnects
+and interrupts cancel downloads and terminate script process groups. Daemon
+shutdown cancels active jobs and waits for installation cleanup. The CLI never
+automatically retries a disconnected mutation.
 
 ## Compatibility contract
 

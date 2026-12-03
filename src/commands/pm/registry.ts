@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { z } from "zod"
 import { type Manifest, manifestSchema } from "./model.ts"
 import { authorization, type RegistryConfig, registryFor } from "./project.ts"
+import { pmRuntime } from "./runtime.ts"
 
 const versionSchema = manifestSchema.extend({
   name: z.string(),
@@ -70,7 +71,7 @@ export async function fetchBytes(
     const token = authorization(url, config)
     const response = await fetch(url, {
       headers: token ? { authorization: token } : {},
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.any([AbortSignal.timeout(30_000), pmRuntime().signal]),
       redirect: "manual",
     })
     if ([301, 302, 303, 307, 308].includes(response.status)) {

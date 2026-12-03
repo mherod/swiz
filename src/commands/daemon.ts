@@ -25,8 +25,8 @@ import type { SessionDivergenceState } from "./daemon/divergence.ts"
 import { LifecycleTaskRegistry } from "./daemon/lifecycle-task-registry.ts"
 import { memoryPressureConfig, readOsRss, startMemoryMonitoring } from "./daemon/memory-pressure.ts"
 import { applyDaemonMemoryPressure } from "./daemon/memory-relief.ts"
+import { packageManagerService } from "./daemon/pm-routes.ts"
 import { evictIdleProjects, setupWatchers, snapshotCacheKey } from "./daemon/project-lifecycle.ts"
-
 import {
   CappedMap,
   CooldownRegistry,
@@ -591,6 +591,7 @@ async function startDaemonProcess(_args: string[], port: number): Promise<void> 
   const cleanup = async (reason: string, exitCode = 0) => {
     if (isClosing) return
     isClosing = true
+    await packageManagerService.close()
     stopTranscriptMonitoring()
     stopUnseenSessionTaskSweep()
     memoryMonitoring.stop()

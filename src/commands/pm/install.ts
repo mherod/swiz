@@ -35,6 +35,7 @@ import {
 } from "./project.ts"
 import { platformMatches, Registry } from "./registry.ts"
 import { Resolver } from "./resolver.ts"
+import { pmRuntime } from "./runtime.ts"
 import { orderProjects, runScript } from "./scripts.ts"
 import { extractPackage, fetchPackage } from "./store.ts"
 
@@ -396,8 +397,8 @@ async function resolveLock(
 ): Promise<{ lock: Lockfile; original: string | null }> {
   const previous = await readLockfile(workspace.root)
   const matches = previous.lock !== null && lockfileMatches(previous.lock, workspace)
-  const frozen =
-    options.frozen ?? (!!process.env.CI && process.env.CI !== "false" && previous.lock !== null)
+  const ci = pmRuntime().env.CI
+  const frozen = options.frozen ?? (!!ci && ci !== "false" && previous.lock !== null)
   if (frozen && (!matches || options.command === "update"))
     throw new Error(
       "Frozen lockfile is missing or out of date with package.json; run swiz pm install --no-frozen-lockfile"
@@ -428,6 +429,7 @@ async function assertInputsUnchanged(
 }
 
 export async function install(workspace: Workspace, options: PmOptions): Promise<InstallResult> {
+  pmRuntime().signal.throwIfAborted()
   await validateWorkspaceConfig(workspace)
   const guard = join(workspace.root, ".swiz-pm-install-lock")
   await acquireInstallLock(guard)
@@ -437,7 +439,7 @@ export async function install(workspace: Workspace, options: PmOptions): Promise
     options.ignoreScripts ||=
       config.values["ignore-scripts"] === "true" ||
       workspace.config.ignoreScripts === true ||
-      process.env.npm_config_ignore_scripts === "true"
+      pmRuntime().env.npm_config_ignore_scripts === "true"
     const { lock, original } = await resolveLock(workspace, config, options)
     const graph = collectGraph(workspace, lock, options)
     stage = mkdtempSync(join(workspace.root, ".swiz-pm-stage-"))
@@ -453,6 +455,7 @@ export async function install(workspace: Workspace, options: PmOptions): Promise
         })
     }
     await assertInputsUnchanged(workspace, original)
+    pmRuntime().signal.throwIfAborted()
     commitReplacements(replacements, stage)
     if (!options.lockfileOnly) await lifecycle(workspace, graph, lock, options)
     return {

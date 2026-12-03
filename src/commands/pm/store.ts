@@ -4,6 +4,7 @@ import { dirname, join, posix } from "node:path"
 import { type LockedPackage, type Manifest, manifestSchema, packageIdentity } from "./model.ts"
 import { type RegistryConfig, registryFor } from "./project.ts"
 import { fetchBytes } from "./registry.ts"
+import { pmRuntime } from "./runtime.ts"
 
 export function verifyIntegrity(bytes: Uint8Array, integrity: string): void {
   const algorithms = ["sha512", "sha384", "sha256", "sha1"] as const
@@ -77,6 +78,7 @@ export async function extractPackage(
   if (!manifest) throw new Error("Package archive is missing package/package.json")
   const parsed = manifestSchema.parse(JSON.parse(await manifest.text()))
   for (const entry of paths) {
+    pmRuntime().signal.throwIfAborted()
     const target = join(destination, entry.relative)
     await mkdir(dirname(target), { recursive: true })
     await Bun.write(target, files.get(entry.path)!)
