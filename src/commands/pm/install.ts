@@ -11,15 +11,13 @@ import {
 import { mkdir } from "node:fs/promises"
 import { dirname, join, relative, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { parse } from "yaml"
 import { z } from "zod"
-import { lockfileMatches, readLockfile, serializeLockfile } from "./lockfile.ts"
+import { lockfileMatches, parseLockfile, readLockfile, serializeLockfile } from "./lockfile.ts"
 import {
   dependencyGroups,
   dependencyKey,
   type LockedPackage,
   type Lockfile,
-  lockfileSchema,
   type Manifest,
   type PmOptions,
   type Project,
@@ -288,15 +286,10 @@ async function stagedFiles(
         `${JSON.stringify(project.manifest, null, 2)}\n`
       )
   }
-  const serialized = serializeLockfile(lock)
   // Retain the original bytes for headless installs, including comments/order.
-  if (originalLock === null || !isDeepStrictEqual(lockfileSchemaValue(originalLock), lock))
-    await stageFile(join(workspace.root, "pnpm-lock.yaml"), serialized)
+  if (originalLock === null || !isDeepStrictEqual(parseLockfile(originalLock).lock, lock))
+    await stageFile(join(workspace.root, "pnpm-lock.yaml"), serializeLockfile(lock, originalLock))
   return files
-}
-
-function lockfileSchemaValue(original: string): Lockfile {
-  return lockfileSchema.parse(parse(original))
 }
 
 class RecoveryFailure extends Error {}
@@ -401,7 +394,7 @@ async function resolveLock(
   const frozen = options.frozen ?? (!!ci && ci !== "false" && previous.lock !== null)
   if (frozen && (!matches || options.command === "update"))
     throw new Error(
-      "Frozen lockfile is missing or out of date with package.json; run swiz pm install --no-frozen-lockfile"
+      "Frozen lockfile is missing or out of date with package.json or workspace settings; run swiz pm install --no-frozen-lockfile"
     )
   const lock =
     matches && options.command !== "update"

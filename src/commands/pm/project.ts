@@ -10,6 +10,7 @@ import {
   parsePackageSpec,
   type Workspace,
 } from "./model.ts"
+import { readOverrides } from "./overrides.ts"
 import { pmHome, pmRuntime } from "./runtime.ts"
 
 async function readProject(dir: string, root: string): Promise<Project> {
@@ -74,7 +75,7 @@ async function workspaceDirectories(
 }
 
 const unsupportedSettings = [
-  "overrides",
+  "configDependencies",
   "patchedDependencies",
   "packageExtensions",
   "catalog",
@@ -92,6 +93,7 @@ const unsupportedSettings = [
 ]
 
 export function checkResolutionSettings(config: Record<string, unknown>): void {
+  readOverrides(config.overrides)
   if (config.minimumReleaseAge !== undefined && config.minimumReleaseAge !== 0)
     throw new Error("swiz pm does not yet enforce minimumReleaseAge")
   if (config.nodeLinker && config.nodeLinker !== "isolated")
@@ -136,6 +138,8 @@ export async function validateWorkspaceConfig(workspace: Workspace): Promise<voi
   z.array(z.string()).optional().parse(workspace.config.onlyBuiltDependencies)
   for (const project of workspace.projects) {
     checkResolutionSettings(project.manifest.pnpm ?? {})
+    if (project.id !== "." && meaningful(project.manifest.pnpm?.overrides))
+      throw new Error("pnpm overrides must be configured at the workspace root")
     z.array(z.string()).optional().parse(project.manifest.pnpm?.onlyBuiltDependencies)
     if (meaningful(project.manifest.dependenciesMeta))
       throw new Error("swiz pm does not yet support dependenciesMeta")

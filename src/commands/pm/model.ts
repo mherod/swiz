@@ -54,6 +54,7 @@ export const lockfileSchema = z
   .object({
     lockfileVersion: z.union([z.string(), z.number()]),
     settings: z.record(z.string(), z.unknown()).optional(),
+    overrides: strings.optional(),
     importers: z.record(z.string(), importerSchema),
     packages: z.record(z.string(), lockedPackageSchema).default({}),
     snapshots: z.record(z.string(), snapshotSchema).default({}),

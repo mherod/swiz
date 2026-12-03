@@ -51,8 +51,9 @@ format; it is not a complete replacement for every pnpm feature.
 | Area | Supported behavior |
 | --- | --- |
 | Registry resolution | npm versions, semver ranges, dist tags, scoped packages, `npm:` aliases, transitive and optional dependencies |
-| Lockfiles | Single-document `pnpm-lock.yaml` with `lockfileVersion: '9.0'`, importers, packages, snapshots, and existing peer-context snapshots |
-| Reproducible installs | A matching lock skips registry metadata resolution; frozen installs reject manifest/workspace drift; an unchanged lock retains its original bytes |
+| Lockfiles | v9 `pnpm-lock.yaml` project documents, optionally preceded by pnpm's package-manager environment document; importers, packages, snapshots, and existing peer-context snapshots |
+| Reproducible installs | A matching lock skips registry metadata resolution; frozen installs reject manifest/workspace/override drift; an unchanged lock retains its original bytes |
+| Overrides | Root `overrides` keyed by exact package names, with registry versions/ranges/tags or `npm:` replacements, applied to direct and transitive dependencies |
 | Workspaces | `pnpm-workspace.yaml` package globs and exclusions, root importer, `workspace:*`, `workspace:^`, `workspace:~`, version ranges, aliases, relative workspace references |
 | Package layout | Isolated `.pnpm/<snapshot>/node_modules/<package>` directories, direct dependency symlinks, transitive links, executable links |
 | Dependency edits | `add`, `remove`, dependency group flags `-D`/`-O`/`-P`, `-E`, workspace-root `-w`, filtered edits, workspace-wide updates within manifest ranges |
@@ -73,8 +74,18 @@ Those cases fail explicitly; existing compatible v9 snapshots can carry multiple
 registry peer contexts. Explicit project configuration with `autoInstallPeers:
 false` is not supported.
 
-The following are not yet supported: older/newer or multi-document lockfile
-formats, catalogs, overrides, patches, package extensions, pnpmfile hooks,
+For two-document locks, Swiz installs the application graph from the second
+document and preserves the first document byte for byte, including when dependency
+edits rewrite the application graph. It does not install or switch pnpm itself.
+Environment documents with config dependencies are rejected because those packages
+can change dependency resolution. Overrides come from `pnpm-workspace.yaml` or,
+when absent there, the root `package.json#pnpm.overrides`; importer specifiers
+record the effective override without changing the manifest's declared range.
+
+The following are not yet supported: older/newer lockfile versions, other
+multi-document layouts, config dependencies, catalogs, advanced override selectors
+(parent/version/group/wildcards), override removals or `$` references, patches,
+package extensions, pnpmfile hooks,
 injected workspaces, hoisted linkers, `file:`/Git/URL dependency specifiers,
 arbitrary local links outside the workspace, workspace links inside registry
 snapshots, advanced filter expressions, targeted updates, global installs,
@@ -136,9 +147,12 @@ SWIZ_PM_PNPM_ORACLE=/absolute/path/to/pnpm bun test src/commands/pm/pm.test.ts -
 ```
 
 The reference check was exercised with pnpm 12.16.1: pnpm accepted Swiz's v9 lock
-with frozen validation, then Swiz consumed pnpm's regenerated lock offline and
-loaded the transitive dependency. The native suite also passes on Bun 1.3.14.
+with frozen validation, including direct and transitive dependency overrides,
+then Swiz consumed pnpm's regenerated lock offline and loaded the overridden
+transitive dependency. The native suite also passes on Bun 1.3.14.
 
 Format references: [pnpm v9 lockfile specification](https://github.com/pnpm/spec/blob/master/lockfile/9.0.md),
 [pnpm workspace protocol](https://pnpm.io/10.x/workspaces), and
-[pnpm isolated node_modules layout](https://pnpm.io/10.x/symlinked-node-modules-structure).
+[pnpm isolated node_modules layout](https://pnpm.io/10.x/symlinked-node-modules-structure),
+[pnpm environment lock documents](https://github.com/pnpm/tasks/issues/27), and
+[pnpm overrides](https://pnpm.io/settings/dependency-resolution#overrides).

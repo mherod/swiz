@@ -1,5 +1,6 @@
 import { join, relative, sep } from "node:path"
-import { parse, stringify } from "yaml"
+import { isDeepStrictEqual } from "node:util"
+import { parseAllDocuments, stringify } from "yaml"
 import {
   dependencyGroups,
   type Lockfile,
@@ -7,6 +8,7 @@ import {
   meaningful,
   type Workspace,
 } from "./model.ts"
+import { workspaceOverrides } from "./overrides.ts"
 import { checkResolutionSettings, workspaceDependency } from "./project.ts"
 
 export async function readLockfile(
@@ -15,7 +17,11 @@ export async function readLockfile(
   const file = Bun.file(join(root, "pnpm-lock.yaml"))
   if (!(await file.exists())) return { lock: null, original: null }
   const original = await file.text()
-  const lock = lockfileSchema.parse(parse(original))
+  return { lock: parseLockfile(original).lock, original }
+}
+
+function validatedLock(value: unknown): Lockfile {
+  const lock = lockfileSchema.parse(value)
   if (String(lock.lockfileVersion) !== "9.0")
     throw new Error(
       `Unsupported pnpm lockfileVersion ${lock.lockfileVersion}; swiz pm currently supports 9.0`
@@ -30,10 +36,49 @@ export async function readLockfile(
   }
   if (lock.settings?.excludeLinksFromLockfile === true)
     throw new Error("swiz pm requires excludeLinksFromLockfile: false")
-  return { lock, original }
+  return lock
+}
+
+function validateEnvironmentLock(lock: Lockfile): void {
+  const importer = lock.importers["."]
+  if (
+    Object.keys(lock.importers).length !== 1 ||
+    !importer ||
+    !meaningful(importer.packageManagerDependencies) ||
+    meaningful(importer.configDependencies) ||
+    Object.keys(importer).some(
+      (key) => !["configDependencies", "packageManagerDependencies"].includes(key)
+    )
+  )
+    throw new Error(
+      "Unsupported pnpm environment lockfile; only package-manager dependencies can be preserved"
+    )
+}
+
+export function parseLockfile(original: string): { lock: Lockfile; prefix: string } {
+  const documents = parseAllDocuments(original)
+  if (documents.length < 1 || documents.length > 2)
+    throw new Error(
+      "Unsupported pnpm lockfile: expected a project document with an optional environment document"
+    )
+  for (const document of documents) if (document.errors.length) throw document.errors[0]
+  let prefix = ""
+  if (documents.length === 2) {
+    validateEnvironmentLock(validatedLock(documents[0]!.toJS()))
+    prefix = `${original.slice(0, documents[1]!.range![0])}---\n`
+  }
+  const lock = validatedLock(documents.at(-1)!.toJS())
+  for (const importer of Object.values(lock.importers))
+    if (meaningful(importer.packageManagerDependencies) || meaningful(importer.configDependencies))
+      throw new Error(
+        "Unsupported pnpm project lockfile: environment dependencies require a separate document"
+      )
+  return { lock, prefix }
 }
 
 export function lockfileMatches(lock: Lockfile, workspace: Workspace): boolean {
+  const overrides = workspaceOverrides(workspace)
+  if (!isDeepStrictEqual(lock.overrides ?? {}, overrides)) return false
   if (Object.keys(lock.importers).length !== workspace.projects.length) return false
   return workspace.projects.every((project) => {
     const importer = lock.importers[project.id]
@@ -43,9 +88,12 @@ export function lockfileMatches(lock: Lockfile, workspace: Workspace): boolean {
       const actual = importer[group] ?? {}
       const specsMatch =
         Object.keys(expected).length === Object.keys(actual).length &&
-        Object.entries(expected).every(([name, specifier]) => actual[name]?.specifier === specifier)
+        Object.entries(expected).every(
+          ([name, specifier]) => actual[name]?.specifier === (overrides[name] ?? specifier)
+        )
       if (!specsMatch) return false
-      return Object.entries(expected).every(([name, specifier]) => {
+      return Object.entries(expected).every(([name, originalSpecifier]) => {
+        const specifier = overrides[name] ?? originalSpecifier
         if (!specifier.startsWith("workspace:")) return !actual[name]!.version.startsWith("link:")
         const target = workspaceDependency(workspace, project, name, specifier)
         const link = relative(project.dir, target.dir).split(sep).join("/") || "."
@@ -55,6 +103,7 @@ export function lockfileMatches(lock: Lockfile, workspace: Workspace): boolean {
   })
 }
 
-export function serializeLockfile(lock: Lockfile): string {
-  return stringify(lock, { lineWidth: 0, sortMapEntries: true })
+export function serializeLockfile(lock: Lockfile, original?: string | null): string {
+  const prefix = original ? parseLockfile(original).prefix : ""
+  return prefix + stringify(lock, { lineWidth: 0, sortMapEntries: true })
 }

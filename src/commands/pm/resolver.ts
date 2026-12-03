@@ -13,6 +13,7 @@ import {
   validateName,
   type Workspace,
 } from "./model.ts"
+import { workspaceOverrides } from "./overrides.ts"
 import { workspaceDependency } from "./project.ts"
 import { packageIntegrity, type Registry, type RegistryPackage } from "./registry.ts"
 
@@ -51,13 +52,21 @@ export class Resolver {
   }
   private readonly peerVersions = new Map<string, string>()
   private readonly contexts: Map<string, Resolved>[] = []
+  private readonly overrides: Record<string, string>
 
   constructor(
     private readonly workspace: Workspace,
     private readonly registry: Registry,
     private readonly previous: Lockfile | null,
     private readonly update: boolean
-  ) {}
+  ) {
+    this.overrides = workspaceOverrides(workspace)
+    if (Object.keys(this.overrides).length) this.lock.overrides = this.overrides
+  }
+
+  private overriddenSpec(name: string, spec: string): string {
+    return this.overrides[name] ?? spec
+  }
 
   private async select(
     name: string,
@@ -66,6 +75,7 @@ export class Resolver {
     preferred?: string
   ): Promise<Resolved> {
     validateName(name)
+    spec = this.overriddenSpec(name, spec)
     if (spec.startsWith("workspace:")) {
       const link = workspaceDependency(this.workspace, project, name, spec)
       return { name: link.manifest.name ?? name, version: link.manifest.version ?? "0.0.0", link }
@@ -104,7 +114,8 @@ export class Resolver {
     project: Project
   ): Promise<Map<string, Resolved>> {
     const peers = new Map<string, Resolved>()
-    for (const [name, range] of Object.entries(selected.pkg?.peerDependencies ?? {})) {
+    for (const [name, originalRange] of Object.entries(selected.pkg?.peerDependencies ?? {})) {
+      const range = this.overriddenSpec(name, originalRange)
       const existing = context.get(name)
       if (!existing && selected.pkg?.peerDependenciesMeta?.[name]?.optional) continue
       const provider = existing ?? (await this.select(name, range, project))
@@ -176,7 +187,10 @@ export class Resolver {
       for (const [name, specifier] of Object.entries(project.manifest[group] ?? {})) {
         const ref = await this.snapshot(selected.get(name)!, selected, project)
         importer[group] ??= {}
-        importer[group][name] = { specifier, version: packageReference(name, ref) }
+        importer[group][name] = {
+          specifier: this.overriddenSpec(name, specifier),
+          version: packageReference(name, ref),
+        }
       }
     }
     return importer
