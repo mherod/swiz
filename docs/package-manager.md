@@ -268,10 +268,24 @@ builds, and fixing executable dependency-context resolution, affected-project
 reruns passed. Final per-project counts matched across 38 test-bearing projects:
 34,895 passed and 42 skipped, with no remaining failures. These totals combine
 the full runs and explicit reruns; neither initial full run was entirely green.
-Both copies used Node 26.13.0 and Bun 1.4.4 for project scripts; Plugg declares
-Node 22.x, so this establishes parity on the tested runtime, not Node 22
-acceptance. Nested pnpm commands can warn about Swiz's distinct install metadata;
-the graph audit checks actual installed resolution independently.
+Those initial runs used Node 26.13.0 and Bun 1.4.4 for project scripts; Plugg
+declares Node 22.x, so they established parity only on that tested runtime.
+
+The same isolated snapshots were subsequently reinstalled with lifecycle scripts
+enabled on Node 22.23.5 (macOS arm64, ABI 127), retaining the project's Bun 1.4.4.
+Both native `re2` installations passed a Node require-and-execute check. Each
+complete `test:all -- --force --concurrency=2` invocation then exited successfully,
+with `VITEST_MAX_WORKERS=2` and zero Turbo cache hits. Both phases completed all
+35 and 67 tasks, and every project's counts matched: 34,895 passed and 42 skipped
+across 38 test-bearing projects. No affected-project reruns were needed.
+
+Each manager also passed the separate root script suite (164 Node tests and 65
+Bun tests), Firebase browser-storage checks (24 tests plus six against the
+CommonJS export), filesystem-cleaner tests (24), and Storybook helper tests (29).
+Graph, manifest, patch, and archived-source audits retained the same parity and
+unchanged source files. No additional Swiz code fixes were required for Node 22.
+Nested pnpm commands can warn about Swiz's distinct install metadata; the graph
+audit checks actual installed resolution independently.
 
 Format references: [pnpm v9 lockfile specification](https://github.com/pnpm/spec/blob/master/lockfile/9.0.md),
 [pnpm workspace protocol](https://pnpm.io/10.x/workspaces), and
