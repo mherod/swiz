@@ -248,17 +248,45 @@ it("ignores request tracing for reuse while forwarding it and tracking custom bu
   expect(await Bun.file(join(root, "builds")).text()).toBe("built\nbuilt\n")
 })
 
-it("refreshes locked local package copies when selected source bytes change", async () => {
+async function localProject(): Promise<void> {
+  await lifecycleProject()
+  const original = await Bun.file(join(root, "package.json")).json()
+  const manifest = {
+    name: "builder",
+    version: "1.0.0",
+    dependencies: { local: "file:packages/local" },
+    scripts: { install: `"${process.execPath}" build.cjs` },
+  }
+  const bytes = await new Bun.Archive(
+    {
+      "package/package.json": JSON.stringify(manifest),
+      "package/build.cjs":
+        "const fs=require('node:fs');fs.writeFileSync('built.txt',fs.readFileSync(require.resolve('local/dist/index.js')))",
+    },
+    { compress: "gzip" }
+  ).bytes()
+  packages.set("builder", { manifest, bytes })
   await Bun.write(
     join(root, "package.json"),
-    JSON.stringify({ name: "app", dependencies: { local: "file:packages/local" } })
+    JSON.stringify({
+      ...original,
+      dependencies: { ...original.dependencies, builder: "1.0.0", local: "file:packages/local" },
+      pnpm: { onlyBuiltDependencies: ["leaf", "builder"] },
+    })
   )
   await Bun.write(join(root, "pnpm-workspace.yaml"), "packages: ['packages/*']\n")
   await Bun.write(
     join(root, "packages/local/package.json"),
-    JSON.stringify({ name: "local", version: "1.0.0", files: ["dist"] })
+    JSON.stringify({
+      name: "local",
+      version: "1.0.0",
+      files: ["dist"],
+      bin: { "local-bin": "dist/cli.cjs" },
+    })
   )
   await Bun.write(join(root, "packages/local/dist/index.js"), "first")
+  await Bun.write(join(root, "packages/local/dist/cli.cjs"), "console.log('local')")
+  await Bun.write(join(root, "packages/local/dist/removed.js"), "remove me")
   await Bun.write(
     join(root, "pnpm-lock.yaml"),
     stringify({
@@ -268,22 +296,110 @@ it("refreshes locked local package copies when selected source bytes change", as
         ".": {
           dependencies: {
             local: { specifier: "file:packages/local", version: "file:packages/local" },
+            leaf: { specifier: "1.0.0", version: "1.0.0" },
+            builder: { specifier: "1.0.0", version: "1.0.0" },
           },
         },
         "packages/local": {},
       },
       packages: {
+        ...Object.fromEntries(
+          ["leaf", "builder"].map((name) => [
+            `${name}@1.0.0`,
+            {
+              resolution: {
+                integrity: `sha512-${new Bun.CryptoHasher("sha512").update(packages.get(name)!.bytes).digest("base64")}`,
+                tarball: `${registry}${name}.tgz`,
+              },
+            },
+          ])
+        ),
         "local@file:packages/local": {
           resolution: { type: "directory", directory: "packages/local" },
         },
       },
-      snapshots: { "local@file:packages/local": {} },
+      snapshots: {
+        "local@file:packages/local": {},
+        "leaf@1.0.0": {},
+        "builder@1.0.0": { dependencies: { local: "file:packages/local" } },
+      },
     })
   )
+}
+
+it("refreshes changed local copies and dependent builds while preserving unrelated installs", async () => {
+  await localProject()
   await pm(["--frozen-lockfile"])
+  const modulesInode = lstatSync(join(root, "node_modules")).ino
+  const unrelatedInode = lstatSync(join(root, "node_modules/leaf/index.js")).ino
+  const builderInode = lstatSync(join(root, "node_modules/builder/build.cjs")).ino
+  const binInode = lstatSync(join(root, "node_modules/.bin/local-bin")).ino
   await pm(["--offline", "--frozen-lockfile"])
-  expect(output).toContain("reused 1 package")
+  expect(output).toContain("reused 3 package")
   await Bun.write(join(root, "packages/local/dist/index.js"), "second")
+  unlinkSync(join(root, "packages/local/dist/removed.js"))
+  await Bun.write(join(root, "node_modules/.vite/cache.json"), "tool output")
   await pm(["--offline", "--frozen-lockfile"])
+  expect(output).toContain("refreshed 2 and reused 1 package")
   expect(await Bun.file(join(root, "node_modules/local/dist/index.js")).text()).toBe("second")
+  expect(existsSync(join(root, "node_modules/local/dist/removed.js"))).toBe(false)
+  expect(await Bun.file(join(root, "node_modules/builder/built.txt")).text()).toBe("second")
+  expect(lstatSync(join(root, "node_modules/builder/build.cjs")).ino).not.toBe(builderInode)
+  expect(lstatSync(join(root, "node_modules/leaf/index.js")).ino).toBe(unrelatedInode)
+  expect(lstatSync(join(root, "node_modules")).ino).toBe(modulesInode)
+  expect(lstatSync(join(root, "node_modules/.bin/local-bin")).ino).toBe(binInode)
+  expect(lstatSync(join(root, "node_modules/local/dist/cli.cjs")).mode & 0o111).toBe(0o111)
+  expect(await Bun.file(join(root, "builds")).text()).toBe("built\n")
+  await pm(["--offline", "--frozen-lockfile"])
+  expect(output).toContain("reused 3 package")
+})
+
+it("keeps unrelated packages when an incremental workspace lifecycle fails", async () => {
+  await localProject()
+  await pm(["--frozen-lockfile"])
+  const inode = lstatSync(join(root, "node_modules/leaf/index.js")).ino
+  await Bun.write(join(root, "packages/local/dist/index.js"), "second")
+  await Bun.write(join(root, "fail"), "yes")
+  await expect(pm(["--offline", "--frozen-lockfile"])).rejects.toThrow()
+  expect(lstatSync(join(root, "node_modules/leaf/index.js")).ino).toBe(inode)
+  expect(existsSync(join(root, "node_modules/.swiz-pm-state.json"))).toBe(false)
+})
+
+it("preserves the installed tree when refreshed local inputs are unsafe", async () => {
+  await localProject()
+  await pm(["--frozen-lockfile"])
+  const inode = lstatSync(join(root, "node_modules/leaf/index.js")).ino
+  symlinkSync("../../../package.json", join(root, "packages/local/dist/unsafe"))
+  await expect(pm(["--offline", "--frozen-lockfile"])).rejects.toThrow("symlinks")
+  expect(lstatSync(join(root, "node_modules/leaf/index.js")).ino).toBe(inode)
+  expect(await Bun.file(join(root, "node_modules/local/dist/index.js")).text()).toBe("first")
+})
+
+it("cancels incremental lifecycle work without losing unrelated packages or recording success", async () => {
+  await localProject()
+  await pm(["--frozen-lockfile"])
+  const inode = lstatSync(join(root, "node_modules/leaf/index.js")).ino
+  await Bun.write(join(root, "packages/local/dist/index.js"), "second")
+  await Bun.write(
+    join(root, "prepare.cjs"),
+    "require('node:fs').writeFileSync('preparing', String(process.pid)); setInterval(() => {}, 1000)"
+  )
+  const controller = new AbortController()
+  const settled = pm(["--offline", "--frozen-lockfile"], controller.signal).catch((error) => error)
+  try {
+    for (let attempt = 0; attempt < 200 && !existsSync(join(root, "preparing")); attempt++)
+      await Bun.sleep(10)
+    expect(existsSync(join(root, "preparing"))).toBe(true)
+  } finally {
+    controller.abort(new Error("incremental install cancelled"))
+  }
+  expect(String(await settled)).toContain("incremental install cancelled")
+  const pid = Number(await Bun.file(join(root, "preparing")).text())
+  expect(() => process.kill(pid, 0)).toThrow()
+  expect(lstatSync(join(root, "node_modules/leaf/index.js")).ino).toBe(inode)
+  expect(existsSync(join(root, "node_modules/.swiz-pm-state.json"))).toBe(false)
+  expect(existsSync(join(root, ".swiz-pm-install-lock"))).toBe(false)
+  expect([...new Bun.Glob(".swiz-pm-stage-*").scanSync({ cwd: root, onlyFiles: false })]).toEqual(
+    []
+  )
 })

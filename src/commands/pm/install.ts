@@ -33,6 +33,7 @@ import {
   validateName,
   type Workspace,
 } from "./model.ts"
+import { PackageCache } from "./package-cache.ts"
 import { Patches } from "./patches.ts"
 import { Pnpmfile } from "./pnpmfile.ts"
 import { profile } from "./profile.ts"
@@ -46,7 +47,6 @@ import { platformMatches, Registry } from "./registry.ts"
 import { Resolver } from "./resolver.ts"
 import { pmRuntime } from "./runtime.ts"
 import { orderProjects, runScript } from "./scripts.ts"
-import { extractPackage, fetchPackage } from "./store.ts"
 
 interface PackageNode {
   key: string
@@ -198,22 +198,27 @@ function binaryPath(name: string, source: string, path: string): string {
   return file
 }
 
-async function materialize(
-  graph: Graph,
-  stage: string,
-  config: RegistryConfig,
-  options: PmOptions,
+interface MaterializeContext {
+  graph: Graph
+  stage: string
+  config: RegistryConfig
+  options: PmOptions
   patches: Patches
-): Promise<void> {
-  const nodes = [...graph.nodes].filter(([key]) => !graph.skipped.has(key))
+}
+
+async function materialize(context: MaterializeContext, selected?: Set<string>): Promise<void> {
+  const { graph, stage, config, options, patches } = context
+  const nodes = [...graph.nodes].filter(
+    ([key]) => !graph.skipped.has(key) && (!selected || selected.has(key))
+  )
+  const cache = new PackageCache(config, options.offline)
   await forEachConcurrent(nodes, 4, async ([key, node]) => {
     if (node.local) {
       await copyLocalPackage(node.local, storePath(stage, key))
       node.manifest = node.local.manifest
       return
     }
-    const bytes = await fetchPackage(key, node.pkg, config, options.offline)
-    node.manifest = await extractPackage(bytes, storePath(stage, key))
+    node.manifest = await cache.install(key, node.pkg, storePath(stage, key))
     const identity = packageIdentity(key)
     if (
       node.manifest.name !== identity.name ||
@@ -455,7 +460,8 @@ async function lifecycle(
   workspace: Workspace,
   graph: Graph,
   lock: Lockfile,
-  options: PmOptions
+  options: PmOptions,
+  selected?: Set<string>
 ): Promise<void> {
   if (options.ignoreScripts) return
   const allowed = buildAllowed(workspace)
@@ -467,7 +473,7 @@ async function lifecycle(
     for (const [name, ref] of Object.entries(snapshotEdges(lock, key))) {
       if (!ref.startsWith("link:")) await runNode(dependencyKey(name, ref))
     }
-    if (!node?.manifest || !allowed(node.manifest)) return
+    if (!node?.manifest || !allowed(node.manifest) || (selected && !selected.has(key))) return
     await runLifecycle(
       { dir: storePath(workspace.root, key), manifest: node.manifest },
       workspace.root,
@@ -503,6 +509,7 @@ export interface InstallResult {
   lock: Lockfile
   installed: number
   reused?: boolean
+  refreshed?: number
 }
 
 async function acquireInstallLock(guard: string): Promise<void> {
@@ -629,7 +636,12 @@ async function createInstallState(context: {
   const inputs = await profile("input fingerprint", () =>
     installInputFingerprint({ workspace, lock, config, options, locals })
   )
-  return new InstallState(workspace, inputs)
+  const packages = Object.fromEntries(
+    [...graph.nodes.keys()]
+      .filter((key) => !graph.skipped.has(key))
+      .map((key) => [key, storePath(workspace.root, key)])
+  )
+  return new InstallState(workspace, inputs, packages)
 }
 
 async function validatePreparedInputs(
@@ -647,21 +659,141 @@ async function validatePreparedInputs(
 async function reuseInstallation(context: {
   workspace: Workspace
   options: PmOptions
+  graph: Graph
+  lock: Lockfile
+  stage: string
+  config: RegistryConfig
   state?: InstallState
   changedFiles: boolean
   original: string | null
   patches: Patches
   pnpmfile?: Pnpmfile
-}): Promise<boolean> {
+}): Promise<number | undefined> {
   const { workspace, options, state, original, patches, pnpmfile } = context
-  if (!state || options.command !== "install" || options.force || context.changedFiles) return false
+  if (!state || options.command !== "install" || options.force || context.changedFiles)
+    return undefined
   const receipt = await profile("reuse validation", () => state.reusable())
-  if (!receipt) return false
+  if (!receipt) return undefined
+  const changed = state.changedLocals(receipt)
+  const refreshed = changed.size ? await prepareRefresh(context, changed) : new Set<string>()
   await validatePreparedInputs(workspace, original, patches, pnpmfile)
+  await state.assertLocalInputsUnchanged()
   state.invalidate()
-  await profile("workspace lifecycle", () => workspaceLifecycle(workspace, options))
-  await state.record(receipt)
-  return true
+  if (refreshed.size) {
+    commitReplacements(
+      [...refreshed].map((key) => ({
+        target: storePath(workspace.root, key),
+        staged: storePath(context.stage, key),
+      })),
+      context.stage
+    )
+    await profile("refreshed lifecycle", () =>
+      lifecycle(workspace, context.graph, context.lock, options, refreshed)
+    )
+  } else await profile("workspace lifecycle", () => workspaceLifecycle(workspace, options))
+  await state.record(receipt, refreshed)
+  return refreshed.size
+}
+
+function affectedPackages(
+  workspace: Workspace,
+  graph: Graph,
+  lock: Lockfile,
+  changed: Set<string>
+): Set<string> {
+  const affected = new Set(
+    [...graph.nodes]
+      .filter(([, node]) => node.local && changed.has(node.local.id))
+      .map(([key]) => key)
+  )
+  let size: number
+  do {
+    size = affected.size
+    for (const key of graph.nodes.keys()) {
+      for (const [name, ref] of Object.entries(snapshotEdges(lock, key))) {
+        const affectedChild = ref.startsWith("link:")
+          ? changed.has(
+              linkedProject(
+                workspace,
+                workspace.projects.find((project) => project.id === ".")!,
+                ref
+              ).id
+            )
+          : affected.has(dependencyKey(name, ref))
+        if (affectedChild) affected.add(key)
+      }
+    }
+  } while (size !== affected.size)
+  return affected
+}
+
+async function prepareRefresh(
+  context: {
+    workspace: Workspace
+    graph: Graph
+    lock: Lockfile
+    stage: string
+    config: RegistryConfig
+    options: PmOptions
+    patches: Patches
+  },
+  changed: Set<string>
+): Promise<Set<string>> {
+  const { workspace, graph, lock, stage, options } = context
+  await forEachConcurrent(
+    [...graph.nodes].filter(([key]) => !graph.skipped.has(key)),
+    16,
+    async ([key, node]) => {
+      node.manifest = manifestSchema.parse(
+        await Bun.file(join(storePath(workspace.root, key), "package.json")).json()
+      )
+    }
+  )
+  const allowed = buildAllowed(workspace)
+  const refreshed = new Set(
+    [...affectedPackages(workspace, graph, lock, changed)].filter((key) => {
+      const node = graph.nodes.get(key)!
+      return (
+        !graph.skipped.has(key) &&
+        ((node.local && changed.has(node.local.id)) ||
+          (!options.ignoreScripts &&
+            node.manifest &&
+            allowed(node.manifest) &&
+            ["preinstall", "install", "postinstall"].some(
+              (script) => node.manifest!.scripts?.[script]
+            )))
+      )
+    })
+  )
+  await profile("refresh packages", () => materialize(context, refreshed))
+  // Existing dependency links and bin wrappers target stable paths. New copies still need executable modes.
+  for (const key of refreshed) {
+    const source = storePath(stage, key)
+    for (const [name, path] of Object.entries(binaryEntries(graph.nodes.get(key)!.manifest!))) {
+      const file = binaryPath(name, source, path)
+      chmodSync(file, lstatSync(file).mode | 0o111)
+    }
+  }
+  return refreshed
+}
+
+async function prepareInstallation(
+  context: MaterializeContext & { workspace: Workspace; lock: Lockfile },
+  replacements: Replacement[]
+): Promise<void> {
+  const { workspace, lock, graph, stage, config, options } = context
+  if (options.lockfileOnly) return
+  await profile("materialize", () => materialize(context))
+  await profile("snapshot links", () => linkSnapshots(workspace, lock, graph, stage, options))
+  await profile("project links", () => linkProjects(workspace, lock, graph, stage, options))
+  await profile("hoist links", () =>
+    linkPrivateHoists({ workspace, lock, graph, stage, config, options })
+  )
+  for (const project of workspace.projects)
+    replacements.unshift({
+      target: join(project.dir, "node_modules"),
+      staged: join(stage, project.id, "node_modules"),
+    })
 }
 
 export async function install(workspace: Workspace, options: PmOptions): Promise<InstallResult> {
@@ -684,33 +816,27 @@ export async function install(workspace: Workspace, options: PmOptions): Promise
     stage = mkdtempSync(join(workspace.root, ".swiz-pm-stage-"))
     const replacements = await stagedFiles(workspace, lock, original, stage)
     const state = await createInstallState({ workspace, lock, graph, config, options })
-    if (
-      await reuseInstallation({
-        workspace,
-        options,
-        state,
-        changedFiles: replacements.length > 0,
-        original,
-        patches,
-        pnpmfile,
-      })
+    const refreshed = await reuseInstallation({
+      workspace,
+      options,
+      graph,
+      lock,
+      stage,
+      config,
+      state,
+      changedFiles: replacements.length > 0,
+      original,
+      patches,
+      pnpmfile,
+    })
+    if (refreshed !== undefined)
+      return { lock, installed: graph.nodes.size - graph.skipped.size, reused: true, refreshed }
+    await prepareInstallation(
+      { workspace, lock, graph, stage, config, options, patches },
+      replacements
     )
-      return { lock, installed: graph.nodes.size - graph.skipped.size, reused: true }
-    if (!options.lockfileOnly) {
-      const staging = stage
-      await profile("materialize", () => materialize(graph, staging, config, options, patches))
-      await profile("snapshot links", () => linkSnapshots(workspace, lock, graph, staging, options))
-      await profile("project links", () => linkProjects(workspace, lock, graph, staging, options))
-      await profile("hoist links", () =>
-        linkPrivateHoists({ workspace, lock, graph, stage: staging, config, options })
-      )
-      for (const project of workspace.projects)
-        replacements.unshift({
-          target: join(project.dir, "node_modules"),
-          staged: join(stage, project.id, "node_modules"),
-        })
-    }
     await validatePreparedInputs(workspace, original, patches, pnpmfile)
+    await state?.assertLocalInputsUnchanged()
     commitReplacements(replacements, stage)
     if (!options.lockfileOnly)
       await profile("lifecycle", () => lifecycle(workspace, graph, lock, options))

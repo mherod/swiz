@@ -163,11 +163,20 @@ resolution settings and options produce errors instead of being silently applied
 Registry/transport failures, including optional-package failures, are reported;
 platform-incompatible optional subtrees are skipped.
 
-Swiz uses its own verified tarball cache, defaulting to `~/.cache/swiz/pm/v1`.
+Swiz uses its own verified package cache, defaulting to `~/.cache/swiz/pm/v1`.
 `--store-dir` changes that cache for one command. It does not share pnpm's
-content-addressable store or `.modules.yaml` metadata. Switching managers may
-rebuild `node_modules`; the shared interchange artifact is `pnpm-lock.yaml`.
-Cached tarballs are verified again before use. Offline fresh resolution also
+content-addressable store, `.modules.yaml`, or workspace-state metadata.
+Nested pnpm commands may warn when their pre-run check cannot find pnpm's
+workspace-state file. Switching managers may rebuild `node_modules`; the shared
+interchange artifact is `pnpm-lock.yaml`.
+Cached tarballs are verified again before use. On macOS, pristine extracted
+packages are also cached and checked for changed files, permissions, and links.
+A best-effort native `clonefile` accelerator creates independent copy-on-write
+directories; patches and build scripts cannot modify the cached package or other
+peer snapshots through shared hard links. If the accelerator or filesystem does
+not support cloning, or the optional unpacked cache cannot be populated, Swiz
+extracts the verified tarball instead. Other platforms continue to use tarball
+extraction. Offline fresh resolution also
 requires cached registry metadata. In CI, an existing lockfile is frozen by
 default; `--no-frozen-lockfile` opts into resolution.
 
@@ -177,14 +186,26 @@ tree and completed dependency builds while still validating frozen-lockfile,
 hook, and patch settings and running workspace lifecycle scripts. Reuse requires
 matching manifests, lockfile, configuration, install options, caller environment
 (excluding per-request tracing IDs, which remain forwarded unchanged),
-platform, Node/Bun executable identities, and selected local `file:` contents and
-permissions. Installed files are checked using inode, size, mode, modification
+platform, and Node/Bun executable identities. Selected local `file:` contents and
+permissions are fingerprinted separately. If only those inputs change, Swiz
+replaces their snapshots and rebuilds affected dependents with permitted
+lifecycle scripts. Unrelated snapshots, executable wrappers, dependency links,
+and completed builds remain intact. Workspace lifecycle scripts still run.
+
+Installed files are checked using inode, size, mode, modification
 and change timestamps; directory entries and symlink targets are also checked
 without following symlinks. This metadata check does not reread every installed
 file's contents. Missing or changed entries conservatively trigger a rebuild.
+Importer-level `node_modules/.cache`, `.vite`, `.vite-temp`, `.vitest-cache`, and
+`.pnpm-task-run-state-v1` tool outputs do not invalidate the receipt; directories
+with those names inside installed packages remain checked. Package contents are
+recorded separately, so refreshing one local package does not require recording
+every unchanged package again.
+An older receipt format triggers one full install to establish the new receipt.
 
-`--force` bypasses reuse and rebuilds from verified cached tarballs, downloading
-cache misses as usual. A lifecycle failure leaves no successful reuse receipt.
+`--force` bypasses installation reuse and rebuilds from the verified package
+cache, downloading cache misses as usual. A lifecycle failure leaves no
+successful reuse receipt.
 Package preparation overlaps up to four packages and eight file writes per
 package. Cache downloads are published by atomic rename; failed or cancelled
 preparation drains started work before removing staging files.

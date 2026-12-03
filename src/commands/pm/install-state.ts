@@ -1,21 +1,26 @@
-import { lstatSync, readlinkSync, realpathSync, renameSync, rmSync } from "node:fs"
-import { readdir } from "node:fs/promises"
+import { lstatSync, realpathSync, renameSync, rmSync } from "node:fs"
 import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
+import { z } from "zod"
 import { localPackageFingerprint } from "./local-package.ts"
 import type { Lockfile, PmOptions, Project, Workspace } from "./model.ts"
 import type { RegistryConfig } from "./project.ts"
 import { pmRuntime } from "./runtime.ts"
+import { installationTree, packageTreeFingerprint, type TreeState } from "./tree-state.ts"
 
 const stateName = ".swiz-pm-state.json"
 // Increment when the installed layout or reuse contract changes.
-const version = 1
+const version = 2
 const requestMetadata = new Set(["CODEX_TOOL_CALL_ID", "CODEX_NETWORK_PROXY_ATTRIBUTION"])
 
-interface Receipt {
-  version: number
-  inputs: string
-  tree: string
-}
+const fingerprints = z.record(z.string(), z.string())
+const receiptSchema = z.object({
+  version: z.literal(version),
+  inputs: z.object({ common: z.string(), locals: fingerprints }),
+  tree: z.object({ layout: z.string(), packages: fingerprints }),
+})
+type Receipt = z.infer<typeof receiptSchema>
+export type InstallInputs = Receipt["inputs"]
 
 function stableJson(value: unknown): string {
   return JSON.stringify(value, (_key, entry) => {
@@ -41,7 +46,7 @@ export async function installInputFingerprint(context: {
   config: RegistryConfig
   options: PmOptions
   locals: Iterable<Project>
-}): Promise<string> {
+}): Promise<InstallInputs> {
   const { workspace, lock, config, options } = context
   const env = pmRuntime().env
   const locals: Record<string, string> = {}
@@ -70,46 +75,11 @@ export async function installInputFingerprint(context: {
         executableIdentity(Bun.which(name, { PATH: env.PATH, cwd: workspace.root }))
       ),
     ],
-    locals,
   }
   // Environment and registry credentials only contribute to this digest, never the receipt.
-  return new Bun.CryptoHasher("sha256").update(stableJson(inputs)).digest("hex")
-}
-
-async function hashDirectory(path: string, hash: Bun.CryptoHasher, root = false): Promise<void> {
-  pmRuntime().signal.throwIfAborted()
-  const entries = (await readdir(path)).sort()
-  for (const name of entries) {
-    if (root && name === stateName) continue
-    const target = join(path, name)
-    const stat = lstatSync(target, { bigint: true })
-    hash.update(JSON.stringify([name, String(stat.dev), String(stat.ino), String(stat.mode)]))
-    if (stat.isDirectory()) await hashDirectory(target, hash)
-    else if (stat.isFile())
-      hash.update(JSON.stringify([stat.size, stat.mtimeNs, stat.ctimeNs].map(String)))
-    else if (stat.isSymbolicLink()) hash.update(JSON.stringify(readlinkSync(target)))
-    else throw new Error(`Cannot reuse installation containing a special file: ${target}`)
-  }
-  hash.update("end-directory")
-}
-
-/** Metadata detects edits without rereading gigabytes; symlinks are never traversed. */
-async function treeFingerprint(workspace: Workspace): Promise<string | undefined> {
-  const hash = new Bun.CryptoHasher("sha256")
-  try {
-    for (const project of workspace.projects) {
-      const path = join(project.dir, "node_modules")
-      const stat = lstatSync(path, { bigint: true })
-      if (!stat.isDirectory()) return undefined
-      hash.update(
-        JSON.stringify([project.id, String(stat.dev), String(stat.ino), String(stat.mode)])
-      )
-      await hashDirectory(path, hash, project.id === ".")
-    }
-    return hash.digest("hex")
-  } catch {
-    pmRuntime().signal.throwIfAborted()
-    return undefined
+  return {
+    common: new Bun.CryptoHasher("sha256").update(stableJson(inputs)).digest("hex"),
+    locals,
   }
 }
 
@@ -118,7 +88,8 @@ export class InstallState {
 
   constructor(
     private readonly workspace: Workspace,
-    private readonly inputs: string
+    private readonly inputs: InstallInputs,
+    private readonly packages: Record<string, string> = {}
   ) {
     this.path = join(workspace.root, "node_modules", stateName)
   }
@@ -134,31 +105,66 @@ export class InstallState {
   private async readReceipt(): Promise<Receipt | undefined> {
     if (!this.hasModulesDirectory()) return undefined
     const stat = lstatSync(this.path, { throwIfNoEntry: false })
-    if (!stat?.isFile() || stat.size > 4096) return undefined
-    let receipt: Receipt
+    if (!stat?.isFile() || stat.size > 4 * 1024 * 1024) return undefined
+    let value: unknown
     try {
-      receipt = await Bun.file(this.path).json()
+      value = await Bun.file(this.path).json()
     } catch {
       return undefined
     }
-    if (receipt?.version !== version || receipt.inputs !== this.inputs) return undefined
+    const parsed = receiptSchema.safeParse(value)
+    if (!parsed.success) return undefined
+    const receipt = parsed.data
+    if (
+      receipt.inputs.common !== this.inputs.common ||
+      !isDeepStrictEqual(
+        Object.keys(receipt.inputs.locals).sort(),
+        Object.keys(this.inputs.locals).sort()
+      )
+    )
+      return undefined
     return receipt
   }
 
   async reusable(): Promise<Receipt | undefined> {
     const receipt = await this.readReceipt()
     if (!receipt) return undefined
-    const tree = await treeFingerprint(this.workspace)
-    return tree && tree === receipt.tree ? receipt : undefined
+    const tree = await installationTree(this.workspace, this.packages)
+    return tree && isDeepStrictEqual(tree, receipt.tree) ? receipt : undefined
+  }
+
+  changedLocals(receipt: Receipt): Set<string> {
+    return new Set(
+      Object.keys(this.inputs.locals).filter(
+        (id) => this.inputs.locals[id] !== receipt.inputs.locals[id]
+      )
+    )
+  }
+
+  async assertLocalInputsUnchanged(): Promise<void> {
+    for (const project of this.workspace.projects) {
+      const expected = this.inputs.locals[project.id]
+      if (expected !== undefined && (await localPackageFingerprint(project)) !== expected)
+        throw new Error(`Local package changed during installation: ${project.dir}`)
+    }
   }
 
   invalidate(): void {
     rmSync(this.path, { force: true })
   }
 
-  async record(previous?: Receipt): Promise<void> {
+  private async refreshedTree(previous: Receipt, refreshed: Set<string>): Promise<TreeState> {
+    const packages = { ...previous.tree.packages }
+    for (const key of refreshed) packages[key] = await packageTreeFingerprint(this.packages[key]!)
+    // Retain other digests: workspace scripts may mutate files, requiring validation next time.
+    return { layout: previous.tree.layout, packages }
+  }
+
+  async record(previous?: Receipt, refreshed = new Set<string>()): Promise<void> {
     if (!this.hasModulesDirectory()) return
-    const tree = previous?.tree ?? (await treeFingerprint(this.workspace))
+    const tree = previous
+      ? await this.refreshedTree(previous, refreshed)
+      : await installationTree(this.workspace, this.packages)
     if (!tree) return
     const temporary = `${this.path}.${crypto.randomUUID()}.tmp`
     try {

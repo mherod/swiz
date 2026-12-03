@@ -302,6 +302,13 @@ function validateInstallArguments(options: PmOptions): void {
     throw new Error("swiz pm update currently updates the entire workspace")
 }
 
+function installSummary(result: Awaited<ReturnType<typeof install>>, options: PmOptions): string {
+  const count = options.lockfileOnly ? Object.keys(result.lock.snapshots).length : result.installed
+  if (result.refreshed)
+    return `refreshed ${result.refreshed} and reused ${count - result.refreshed}`
+  return `${options.lockfileOnly ? "resolved" : result.reused ? "reused" : "installed"} ${count}`
+}
+
 export async function runPm(args: string[], cwd = process.cwd()): Promise<void> {
   const options = parsePmArgs(args, cwd)
   if (options.help || options.command === "help") {
@@ -315,8 +322,7 @@ export async function runPm(args: string[], cwd = process.cwd()): Promise<void> 
   if (options.command === "add") await addDependencies(workspace, projects, options)
   if (options.command === "remove") removeDependencies(projects, options.args)
   const result = await install(workspace, options)
-  const count = options.lockfileOnly ? Object.keys(result.lock.snapshots).length : result.installed
   await pmRuntime().stdout(
-    `swiz pm: ${options.lockfileOnly ? "resolved" : result.reused ? "reused" : "installed"} ${count} package snapshots across ${workspace.projects.length} projects\n`
+    `swiz pm: ${installSummary(result, options)} package snapshots across ${workspace.projects.length} projects\n`
   )
 }

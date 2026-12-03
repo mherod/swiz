@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, it } from "bun:test"
-import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { existsSync, lstatSync, mkdtempSync, rmSync } from "node:fs"
 import { readdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { PackageCache } from "./package-cache.ts"
 import { extractPackage, fetchPackage } from "./store.ts"
 
 let root: string
@@ -106,4 +107,90 @@ it("keeps a shared tarball cache valid when concurrent requests publish the same
     together.resolve()
     await server.stop(true)
   }
+})
+
+async function cachedPackage(version = "1.0.0") {
+  const bytes = await archive({
+    "package/package.json": JSON.stringify({ name: "leaf", version }),
+    "package/index.js": "original",
+  })
+  const integrity = `sha512-${new Bun.CryptoHasher("sha512").update(bytes).digest("base64")}`
+  const digest = new Bun.CryptoHasher("sha256").update(integrity).digest("hex")
+  const config = { registry: "http://127.0.0.1:1/", storeDir: join(root, "cache"), values: {} }
+  const tarball = join(config.storeDir, "tarballs", `${digest}.tgz`)
+  await Bun.write(tarball, bytes)
+  return {
+    config,
+    pkg: { resolution: { integrity } },
+    entry: join(config.storeDir, ".extracted-v1", digest),
+    tarball,
+  }
+}
+
+it("keeps cached packages independent from lifecycle writes and peer snapshots", async () => {
+  const { config, pkg } = await cachedPackage()
+  const cache = new PackageCache(config, true)
+  const first = join(root, "first")
+  const second = join(root, "second")
+  await Promise.all([
+    cache.install("leaf@1.0.0", pkg, first),
+    cache.install("leaf@1.0.0", pkg, second),
+  ])
+  expect(lstatSync(join(first, "index.js")).ino).not.toBe(lstatSync(join(second, "index.js")).ino)
+  await Bun.write(join(first, "index.js"), "lifecycle mutation")
+  expect(await Bun.file(join(second, "index.js")).text()).toBe("original")
+  const third = join(root, "third")
+  await new PackageCache(config, true).install("leaf@1.0.0", pkg, third)
+  expect(await Bun.file(join(third, "index.js")).text()).toBe("original")
+})
+
+it.skipIf(process.platform !== "darwin")(
+  "repairs changed extracted contents from verified tarballs",
+  async () => {
+    const { config, pkg, entry } = await cachedPackage()
+    await new PackageCache(config, true).install("leaf@1.0.0", pkg, join(root, "first"))
+    const cached = join(entry, "package/index.js")
+    expect(await Bun.file(cached).text()).toBe("original")
+    await Bun.write(cached, "modified")
+    const second = join(root, "second")
+    await new PackageCache(config, true).install("leaf@1.0.0", pkg, second)
+    expect(await Bun.file(join(second, "index.js")).text()).toBe("original")
+    expect(await Bun.file(cached).text()).toBe("original")
+    await Bun.write(join(entry, "state.json"), "broken")
+    await new PackageCache(config, true).install("leaf@1.0.0", pkg, join(root, "third"))
+    expect(await Bun.file(cached).text()).toBe("original")
+  }
+)
+
+it("verifies cached tarball integrity before using extracted contents", async () => {
+  const { config, pkg, tarball } = await cachedPackage()
+  await new PackageCache(config, true).install("leaf@1.0.0", pkg, join(root, "first"))
+  await Bun.write(tarball, "corrupt")
+  await expect(
+    new PackageCache(config, true).install("leaf@1.0.0", pkg, join(root, "second"))
+  ).rejects.toThrow("integrity mismatch")
+  expect(existsSync(join(root, "second"))).toBe(false)
+})
+
+it("falls back to verified extraction when directory cloning cannot create the target", async () => {
+  const { config, pkg } = await cachedPackage()
+  const cache = new PackageCache(config, true)
+  const target = join(root, "existing")
+  await Bun.write(join(target, "index.js"), "old")
+  await cache.install("leaf@1.0.0", pkg, target)
+  expect(await Bun.file(join(target, "index.js")).text()).toBe("original")
+  const next = await cachedPackage("2.0.0")
+  await cache.install("leaf@2.0.0", next.pkg, join(root, "next"))
+  expect((await Bun.file(join(root, "next/package.json")).json()).version).toBe("2.0.0")
+  expect(existsSync(next.entry)).toBe(false)
+})
+
+it("installs from verified tarballs when the optional extracted cache cannot be populated", async () => {
+  const { config, pkg } = await cachedPackage()
+  const blocked = join(config.storeDir, ".extracted-v1")
+  await Bun.write(blocked, "preserve this file")
+  const target = join(root, "installed")
+  await new PackageCache(config, true).install("leaf@1.0.0", pkg, target)
+  expect(await Bun.file(join(target, "index.js")).text()).toBe("original")
+  expect(await Bun.file(blocked).text()).toBe("preserve this file")
 })
