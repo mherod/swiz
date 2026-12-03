@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
-import { existsSync, lstatSync, mkdtempSync, readlinkSync, realpathSync, rmSync } from "node:fs"
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs"
 import { mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -302,7 +310,6 @@ describe("native swiz pm", () => {
     expect(await evaluate("process.stdout.write(require('tool'))")).toBe("@demo/leaf@1.2.0")
     expect(lstatSync(join(root, "node_modules/tool")).isSymbolicLink()).toBe(true)
     expect(existsSync(join(root, "node_modules/@demo/leaf"))).toBe(false)
-    expect(readlinkSync(join(root, "node_modules/.bin/hello"))).toContain(".pnpm/tool@2.0.0")
     const command = Bun.spawn([join(root, "node_modules/.bin/hello")], {
       stdout: "pipe",
       stderr: "pipe",
@@ -318,6 +325,63 @@ describe("native swiz pm", () => {
     expect(lock.snapshots["tool@2.0.0"]?.dependencies?.["@demo/leaf"]).toBe("1.2.0")
     expect(existsSync(join(root, "bun.lock"))).toBe(false)
   })
+
+  it("exposes executable dependency contexts and private hoists like pnpm", async () => {
+    await publish({ manifest: { name: "hidden", version: "1.0.0" } })
+    await publish({ manifest: { name: "provider", version: "1.0.0" } })
+    await publish({
+      manifest: { name: "container", version: "1.0.0", dependencies: { hidden: "1.0.0" } },
+    })
+    await publish({
+      manifest: {
+        name: "@scope/tool",
+        version: "1.0.0",
+        dependencies: { provider: "1.0.0" },
+        bin: { inspect: "cli.cjs" },
+      },
+      files: {
+        "cli.cjs": `#!/usr/bin/env node
+const req = require('node:module').createRequire(require('node:path').join(process.cwd(), 'package.json'));
+console.log(JSON.stringify([req('hidden'), req('provider'), req('provided'), process.argv.slice(2)]));
+`,
+      },
+    })
+    await manifest({ name: "app", dependencies: { "@scope/tool": "1.0.0", container: "1.0.0" } })
+    let extra = join(root, "user modules")
+    await Bun.write(join(extra, "provided/index.js"), "module.exports = 'user-provided'")
+    const args = ["space value", "$(not executed)", "quote'\"value"]
+    const check = async (binary = join(root, "node_modules/.bin/inspect")) => {
+      const child = Bun.spawn([binary, ...args], {
+        cwd: root,
+        env: { ...process.env, NODE_PATH: extra },
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ])
+      expect(code, stderr).toBe(0)
+      expect(JSON.parse(stdout)).toEqual(["hidden@1.0.0", "provider@1.0.0", "user-provided", args])
+    }
+    if (process.env.SWIZ_PM_PNPM_ORACLE) {
+      const native = await pnpmOracle(false, true)
+      expect(native.exitCode, native.output).toBe(0)
+      await check()
+    }
+    await pm(["install", "--ignore-scripts"])
+    expect(existsSync(join(root, "node_modules/hidden"))).toBe(false)
+    await check()
+    const moved = `${root} spaces'quote$`
+    renameSync(root, moved)
+    root = moved
+    extra = join(root, "user modules")
+    await check()
+    const alias = join(root, "linked-tool")
+    symlinkSync("node_modules/.bin/inspect", alias)
+    await check(alias)
+  }, 30_000)
 
   it("reuses exact lock bytes and cached tarballs with the registry stopped", async () => {
     await publish({ manifest: { name: "leaf", version: "1.0.0" } })

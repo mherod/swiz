@@ -60,7 +60,7 @@ format; it is not a complete replacement for every pnpm feature.
 | Manifest extensions | `packageExtensions` with package/version selectors, missing dependency and peer entries, and pnpm-compatible checksums |
 | Patches | Exact-version `patchedDependencies`, pnpm SHA-256 hashes, and unified text edits, additions, or deletions |
 | Workspaces | `pnpm-workspace.yaml` package globs and exclusions, root importer, `workspace:*`, `workspace:^`, `workspace:~`, version ranges, aliases, relative workspace references |
-| Package layout | Isolated `.pnpm/<snapshot>/node_modules/<package>` directories, direct dependency symlinks, transitive links, executable links, private hoists under `.pnpm/node_modules` |
+| Package layout | Isolated `.pnpm/<snapshot>/node_modules/<package>` directories, direct dependency symlinks, transitive links, executable wrappers, private hoists under `.pnpm/node_modules` |
 | Dependency edits | `add`, `remove`, dependency group flags `-D`/`-O`/`-P`, `-E`, workspace-root `-w`, filtered edits, workspace-wide updates within manifest ranges |
 | Install options | `--frozen-lockfile`, `--no-frozen-lockfile`, `--lockfile-only`, `--offline`, `--prod`, `--no-optional`, `--ignore-scripts` |
 | Selection | `-C`/`--dir`, `-r`/`--recursive` for scripts/edits, `--filter` package-name globs or relative paths |
@@ -83,6 +83,12 @@ packages at the root; direct root dependencies retain their declared versions.
 Hoisted linkers remain unsupported. For projects declaring pnpm 11 or later,
 linker and install settings come from workspace configuration; `.npmrc` supplies
 registry and authentication settings, matching pnpm's configuration split.
+
+Executable wrappers expose the executable package's dependency context and
+private hoists through `NODE_PATH`, preserving caller-provided paths. This lets
+tools resolve plugins from configuration files in workspace directories, as pnpm
+does. Wrappers preserve arguments and exit status and remain usable when the
+workspace moves or the wrapper is invoked through another symlink.
 
 Fresh resolution supports ordinary peer dependencies with automatic peer
 installation. A single fresh resolution cannot select multiple versions of the

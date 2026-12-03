@@ -13,6 +13,7 @@ import { dirname, join, relative, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { valid } from "semver"
 import { z } from "zod"
+import { writeBinShim } from "./bin-shim.ts"
 import { buildAllowed } from "./build-policy.ts"
 import { PackageExtensions } from "./extensions.ts"
 import { copyLocalPackage, lockedLocalProject } from "./local-package.ts"
@@ -162,6 +163,7 @@ async function linkBins(
   manifest: Manifest,
   source: string,
   modules: string,
+  root: string,
   finalModules = modules
 ): Promise<void> {
   for (const [name, path] of Object.entries(binaryEntries(manifest))) {
@@ -170,7 +172,7 @@ async function linkBins(
     await mkdir(dirname(target), { recursive: true })
     if (lstatSync(target, { throwIfNoEntry: false })) continue
     chmodSync(file, lstatSync(file).mode | 0o111)
-    symlinkSync(relative(join(finalModules, ".bin"), file), target)
+    await writeBinShim(source, file, target, finalModules, root)
   }
 }
 
@@ -250,7 +252,7 @@ async function linkSnapshots(
         const local = linkedProject(workspace, root, ref)
         const finalModules = packageModules(workspace.root, key)
         await linkDirectory(local.dir, join(modules, name), join(finalModules, name))
-        await linkBins(local.manifest, local.dir, modules, finalModules)
+        await linkBins(local.manifest, local.dir, modules, workspace.root, finalModules)
         continue
       }
       const dependency = dependencyKey(name, ref)
@@ -259,7 +261,7 @@ async function linkSnapshots(
       if (!child?.manifest) throw new Error(`Missing installed dependency ${dependency}`)
       const source = storePath(stage, dependency)
       await linkDirectory(source, join(modules, name))
-      await linkBins(child.manifest, source, modules)
+      await linkBins(child.manifest, source, modules, stage)
     }
   }
 }
@@ -344,7 +346,7 @@ async function linkPrivateHoists(context: {
           : join(stage, "node_modules", ".pnpm", "node_modules")
       const source = storePath(stage, key)
       await linkDirectory(source, join(modules, name))
-      await linkBins(node.manifest, source, modules)
+      await linkBins(node.manifest, source, modules, stage)
     }
     if (visited.has(key)) continue
     visited.add(key)
@@ -372,14 +374,14 @@ async function linkProjects(
       if (ref.startsWith("link:")) {
         const local = linkedProject(workspace, project, ref)
         await linkDirectory(local.dir, join(modules, name), join(finalModules, name))
-        await linkBins(local.manifest, local.dir, modules, finalModules)
+        await linkBins(local.manifest, local.dir, modules, workspace.root, finalModules)
       } else {
         const key = dependencyKey(name, ref)
         if (graph.skipped.has(key)) continue
         const source = storePath(stage, key)
         // Staging mirrors the workspace so these relative links survive the rename.
         await linkDirectory(source, join(modules, name))
-        await linkBins(graph.nodes.get(key)!.manifest!, source, modules)
+        await linkBins(graph.nodes.get(key)!.manifest!, source, modules, stage)
       }
     }
   }
