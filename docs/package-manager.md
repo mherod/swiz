@@ -206,7 +206,7 @@ interrupted process, confirm it has stopped before removing the reported
 ## Verification
 
 The local-registry integration suite exercises transitive imports, executable
-links, scoped packages, aliases, workspace links, frozen and offline installs,
+wrappers, scoped packages, aliases, workspace links, frozen and offline installs,
 dependency edits, script exit codes, platform filtering, integrity failures,
 unsafe paths, unsupported peer contexts, hook checksum drift, fresh hook processes,
 hook failures, and cancellation cleanup:
@@ -251,6 +251,27 @@ none of the 221 installed dependency manifests had install lifecycle scripts.
 The full Bun 1.3.14 suite passed all 1,765 tests across 135 files with one worker.
 Two-worker full runs had variable failures under both Swiz and native pnpm;
 all 103 tests in the six affected files passed with two workers under each.
+
+Plugg acceptance used two isolated copies of committed snapshot
+`d0a4edbd8e6e0aa71a643145749a50a0bc8c18d6`, comparing native pnpm 12.10.1 with
+Swiz through the LaunchAgent. Lifecycle-enabled frozen installs covered all 105
+override selectors, 48 workspace importers, 4,231 reachable snapshots, 18,405
+dependency edges, and 235 workspace links. Independent audits found identical
+snapshot sets, optional exclusions, all 4,231 installed manifests, and 34 patched
+files across 13 contexts for the eleven configured patches. All 14,151 archived
+source files remained unchanged in both copies.
+
+The full `test:all` selection ran with two Turbo tasks and two Vitest workers.
+After reproducing normal Git index state, running browser suites through the
+same daemon, refreshing both managers' local `file:` copies after workspace
+builds, and fixing executable dependency-context resolution, affected-project
+reruns passed. Final per-project counts matched across 38 test-bearing projects:
+34,895 passed and 42 skipped, with no remaining failures. These totals combine
+the full runs and explicit reruns; neither initial full run was entirely green.
+Both copies used Node 26.13.0 and Bun 1.4.4 for project scripts; Plugg declares
+Node 22.x, so this establishes parity on the tested runtime, not Node 22
+acceptance. Nested pnpm commands can warn about Swiz's distinct install metadata;
+the graph audit checks actual installed resolution independently.
 
 Format references: [pnpm v9 lockfile specification](https://github.com/pnpm/spec/blob/master/lockfile/9.0.md),
 [pnpm workspace protocol](https://pnpm.io/10.x/workspaces), and
