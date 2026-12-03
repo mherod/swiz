@@ -1,5 +1,5 @@
 /** Lightweight transport shared by both CLI entry points; no manifest or engine imports. */
-import { identityHookApplies, identityTimeoutResponse } from "../github-hook-identity.ts"
+import { identityHookApplies, unverifiedIdentityResponse } from "../github-hook-identity.ts"
 import { swizDaemonCircuitPath } from "../temp-paths.ts"
 import { detectTerminal } from "../utils/terminal-detection.ts"
 import { GIT_HOOK_EVENTS } from "./git-hook-events.ts"
@@ -10,13 +10,15 @@ import {
 } from "./timeouts.ts"
 
 const BACKOFF_MS = 30_000
+const RECOVERY_HEALTH_TIMEOUT_MS = 500
 let lastDaemonFailureAt = 0
 
 /**
  * How long every dispatch client skips a daemon that failed to answer in time.
  * Each hook call is a fresh process, so without a shared marker every call
  * would wait out the same hang; with it, one call pays and the rest pass
- * straight through until a single probe finds the daemon healthy again.
+ * straight through until a probe finds the daemon healthy again. Identity
+ * checks can probe sooner because only the daemon can verify the command.
  */
 export const DAEMON_CIRCUIT_OPEN_MS = 30_000
 
@@ -30,6 +32,10 @@ export const DAEMON_CIRCUIT_TRIP_THRESHOLD = 2
 
 export function resetDaemonBackoff(): void {
   lastDaemonFailureAt = 0
+}
+
+function daemonInBackoff(): boolean {
+  return lastDaemonFailureAt > 0 && Date.now() - lastDaemonFailureAt < BACKOFF_MS
 }
 
 /**
@@ -79,22 +85,15 @@ export interface DaemonDispatchOptions {
   circuitPath?: string | null
 }
 
-function daemonUnavailable(): boolean {
-  return (
-    process.env.SWIZ_NO_DAEMON === "1" ||
-    (lastDaemonFailureAt > 0 && Date.now() - lastDaemonFailureAt < BACKOFF_MS)
-  )
-}
-
 function daemonPort(): number {
   const port = Number(process.env.SWIZ_DAEMON_PORT)
   return Number.isFinite(port) && port > 0 ? port : 7943
 }
 
 function normalizeDaemonResponse(value: unknown): Record<string, any> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, any>)
-    : {}
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Invalid daemon dispatch response")
+  return value as Record<string, any>
 }
 
 // ─── Cross-process circuit breaker ─────────────────────────────────────────
@@ -227,21 +226,18 @@ async function requestDaemonDispatch(
   canonicalEvent: string,
   hookEventName: string,
   payloadStr: string,
-  options: DaemonDispatchOptions
+  transport: DispatchTransport
 ): Promise<DaemonDispatchResult> {
-  const controller = new AbortController()
-  const timer = setTimeout(
-    () => controller.abort(),
-    options.timeoutMs ?? daemonClientTimeoutMs(canonicalEvent, payloadStr)
-  )
+  const { origin, send, deadline } = transport
   try {
-    const response = await (options.fetch ?? fetch)(
-      `http://127.0.0.1:${daemonPort()}/dispatch?event=${encodeURIComponent(canonicalEvent)}&hookEventName=${encodeURIComponent(hookEventName)}`,
+    deadline.throwIfAborted()
+    const response = await send(
+      `${origin}/dispatch?event=${encodeURIComponent(canonicalEvent)}&hookEventName=${encodeURIComponent(hookEventName)}`,
       {
         method: "POST",
         body: payloadStr,
         headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
+        signal: deadline,
       }
     )
     if (!response.ok) {
@@ -256,9 +252,23 @@ async function requestDaemonDispatch(
     }
   } catch {
     lastDaemonFailureAt = Date.now()
-    return { kind: controller.signal.aborted ? "timeout" : "unavailable" }
-  } finally {
-    clearTimeout(timer)
+    return { kind: deadline.aborted ? "timeout" : "unavailable" }
+  }
+}
+
+/** A health response permits one dispatch attempt; only that dispatch can verify identity. */
+async function probeDaemonHealth({ origin, send, deadline }: DispatchTransport): Promise<boolean> {
+  try {
+    deadline.throwIfAborted()
+    const response = await send(`${origin}/health`, {
+      method: "HEAD",
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.any([deadline, AbortSignal.timeout(RECOVERY_HEALTH_TIMEOUT_MS)]),
+    })
+    return response.ok && /^[1-9]\d*$/.test(response.headers.get("x-swiz-daemon-pid") ?? "")
+  } catch {
+    return false
   }
 }
 
@@ -268,8 +278,42 @@ function preserveIdentityTimeoutDenial(
   payloadStr: string
 ): DaemonDispatchResult {
   if (result.kind !== "timeout") return result
-  const denial = identityTimeoutResponse(canonicalEvent, payloadStr)
+  const denial = unverifiedIdentityResponse(canonicalEvent, payloadStr)
   return denial ? { kind: "response", response: denial } : result
+}
+
+async function retryIdentityDispatch(
+  skipped: DaemonDispatchResult,
+  canonicalEvent: string,
+  payloadStr: string,
+  transport: DispatchTransport,
+  send: (unavailable: Record<string, any>) => Promise<DaemonDispatchResult>
+): Promise<DaemonDispatchResult> {
+  const unavailable = unverifiedIdentityResponse(canonicalEvent, payloadStr, "unavailable")
+  if (!unavailable) return skipped
+  if (!(await probeDaemonHealth(transport)) || transport.deadline.aborted)
+    return { kind: "response", response: unavailable }
+  return send(unavailable)
+}
+
+interface DispatchTransport {
+  origin: string
+  send: NonNullable<DaemonDispatchOptions["fetch"]>
+  deadline: AbortSignal
+}
+
+function createDispatchTransport(
+  canonicalEvent: string,
+  payloadStr: string,
+  options: DaemonDispatchOptions
+): DispatchTransport {
+  return {
+    origin: `http://127.0.0.1:${daemonPort()}`,
+    send: options.fetch ?? fetch,
+    deadline: AbortSignal.timeout(
+      options.timeoutMs ?? daemonClientTimeoutMs(canonicalEvent, payloadStr)
+    ),
+  }
 }
 
 export async function tryDaemonDispatch(
@@ -278,19 +322,28 @@ export async function tryDaemonDispatch(
   payloadStr: string,
   options: DaemonDispatchOptions = {}
 ): Promise<DaemonDispatchResult> {
-  if (daemonUnavailable()) return { kind: "unavailable" }
+  if (process.env.SWIZ_NO_DAEMON === "1") return { kind: "unavailable" }
+  const inBackoff = daemonInBackoff()
+  if (inBackoff && !identityHookApplies(canonicalEvent, payloadStr)) return { kind: "unavailable" }
   const circuitPath = resolveCircuitPath(options)
   const entry = circuitPath ? await enterCircuit(circuitPath) : null
-  if (entry?.mode === "open") {
-    return preserveIdentityTimeoutDenial(
-      { kind: "timeout", skipped: true },
-      canonicalEvent,
-      payloadStr
+  const transport = createDispatchTransport(canonicalEvent, payloadStr, options)
+  const send = async (unavailable?: Record<string, any>): Promise<DaemonDispatchResult> => {
+    const result = await requestDaemonDispatch(canonicalEvent, hookEventName, payloadStr, transport)
+    if (
+      unavailable &&
+      (result.kind === "unavailable" || (result.kind === "response" && result.response.error))
     )
+      return { kind: "response", response: unavailable }
+    if (result.kind === "response") lastDaemonFailureAt = 0
+    if (circuitPath && entry) await settleCircuit(circuitPath, entry, result.kind)
+    return preserveIdentityTimeoutDenial(result, canonicalEvent, payloadStr)
   }
-  const result = await requestDaemonDispatch(canonicalEvent, hookEventName, payloadStr, options)
-  if (circuitPath && entry) await settleCircuit(circuitPath, entry, result.kind)
-  return preserveIdentityTimeoutDenial(result, canonicalEvent, payloadStr)
+  if (!inBackoff && entry?.mode !== "open") return send()
+  const skipped: DaemonDispatchResult = inBackoff
+    ? { kind: "unavailable" }
+    : { kind: "timeout", skipped: true }
+  return retryIdentityDispatch(skipped, canonicalEvent, payloadStr, transport, send)
 }
 
 const ENV_PATTERNS = [

@@ -325,6 +325,57 @@ describe("daemon circuit breaker", () => {
     expect(contacted).toBe(0)
   })
 
+  test.each([
+    ["invalid health response", null, {}, ["HEAD"]],
+    ["lost daemon response", "23", null, ["HEAD", "POST"]],
+    ["daemon execution error", "23", { error: "dispatch failed" }, ["HEAD", "POST"]],
+  ] as const)("an identity retry stays blocked after %s", async (_name, pid, body, expected) => {
+    const circuitPath = await circuit()
+    await Bun.write(circuitPath, JSON.stringify({ openedAt: Date.now(), consecutiveTimeouts: 2 }))
+    const methods: string[] = []
+    const payload = JSON.stringify({
+      tool_name: "Bash",
+      tool_input: { command: "git commit -m fixture" },
+      tool_response: { sha: "a".repeat(40) },
+    })
+    const result = await tryDaemonDispatch("postToolUse", "PostToolUse", payload, {
+      circuitPath,
+      fetch: async (_url, init) => {
+        methods.push(init.method!)
+        if (init.method === "HEAD")
+          return new Response(null, { headers: pid ? { "x-swiz-daemon-pid": pid } : {} })
+        return Response.json(body)
+      },
+    })
+    expect(methods).toEqual([...expected])
+    expect(result).toMatchObject({ kind: "response", response: { decision: "block" } })
+    expect((await readDaemonCircuitState(circuitPath)).openedAt).toBeGreaterThan(0)
+  })
+
+  test("protected retries also recover during process-local backoff", async () => {
+    const payload = JSON.stringify({
+      tool_name: "Bash",
+      tool_input: { command: "swiz gh api user" },
+    })
+    await tryDaemonDispatch("preToolUse", "PreToolUse", "{}", {
+      fetch: respond(new Response(null, { status: 503 })),
+    })
+    const methods: string[] = []
+    const recovered = await tryDaemonDispatch("preToolUse", "PreToolUse", payload, {
+      fetch: async (_url, init) => {
+        methods.push(init.method!)
+        return init.method === "HEAD"
+          ? new Response(null, { headers: { "x-swiz-daemon-pid": "23" } })
+          : Response.json({ systemMessage: "checked" })
+      },
+    })
+    expect(methods).toEqual(["HEAD", "POST"])
+    expect(recovered).toEqual({ kind: "response", response: { systemMessage: "checked" } })
+    expect((await tryDaemonDispatch("preToolUse", "PreToolUse", "{}", { fetch: ok })).kind).toBe(
+      "response"
+    )
+  })
+
   test("an answer between two timeouts resets the count", async () => {
     const circuitPath = await circuit()
     await dispatch(circuitPath, hang)

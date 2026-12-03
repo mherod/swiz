@@ -19,8 +19,10 @@ flowchart TD
 
 The thin bootstrap loads the full execution graph only for local fallback. Both CLI paths use
 `dispatch/daemon-client.ts` for environment enrichment, transport, backoff and response-body
-deadlines. A timeout is distinct from an unavailable daemon. Non-Stop events allow without a
-second local execution after timeout; Stop and SubagentStop retain their local-check fallback.
+deadlines. An identity-sensitive request during daemon backoff first probes readiness. Only a
+completed daemon dispatch can return its verification decision. The probe and dispatch share
+one deadline. Other tool events retain their timeout policy, and Stop and SubagentStop retain
+their local-check fallback.
 Both leave response-writing headroom below the agent timeout. The Stop incomplete-task fast
 path remains in the full CLI adapter, before transport.
 

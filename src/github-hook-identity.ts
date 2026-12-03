@@ -260,17 +260,21 @@ export function identityHookApplies(canonicalEvent: string, payloadStr?: string)
   }
 }
 
-/** A transport deadline cannot turn unfinished authentication into permission. */
-export function identityTimeoutResponse(
+/** An unfinished identity check must produce an event-appropriate denial. */
+export function unverifiedIdentityResponse(
   canonicalEvent: string,
-  payloadStr: string
+  payloadStr: string,
+  failure: "timeout" | "unavailable" = "timeout"
 ): HookOutput | null {
   if (!identityHookApplies(canonicalEvent, payloadStr)) return null
-  const reason = identityRecovery(
-    new Error(
-      "GitHub identity verification did not finish before the dispatch deadline. Authentication/signing remains unverified."
-    )
-  )
+  const reason =
+    failure === "unavailable"
+      ? "The Swiz daemon is unavailable for GitHub identity verification. Authentication/signing remains unverified. Run swiz daemon status and retry when the daemon is ready."
+      : identityRecovery(
+          new Error(
+            "GitHub identity verification did not finish before the dispatch deadline. Authentication/signing remains unverified."
+          )
+        )
   return canonicalEvent === "preToolUse"
     ? { hookSpecificOutput: hsoPreToolUseDeny(reason) }
     : { decision: "block", reason, hookSpecificOutput: hsoPostToolUseDenyBlock(reason) }

@@ -47,7 +47,7 @@ The CLI process is intentionally thin and short-lived:
 5. **Fast paths** — before any network hop: stop/subagentStop events check the task list in-process (`tryStopFastPath`), and non-git directories skip hooks entirely (`tryNonGitFastPath`).
 6. **Capture** — sanitized capture envelopes are scheduled without blocking daemon forwarding; the daemon owns the single per-event content-free JSONL summary append. Nested credentials are redacted, `_env` values become key names, and normalization is stored as a delta rather than a second payload copy. Exact wire bytes are disabled by default and require `SWIZ_CAPTURE_INCOMING_RAW=1`. Disable all capture with `SWIZ_CAPTURE_INCOMING=0`; tune age, total bytes, and JSONL segment bytes with `SWIZ_INCOMING_RETENTION_MS`, `SWIZ_INCOMING_MAX_BYTES`, and `SWIZ_INCOMING_JSONL_MAX_BYTES`.
 7. **Try daemon** — POST to `http://127.0.0.1:<port>/dispatch?event=…&hookEventName=…`. Port is `SWIZ_DAEMON_PORT` or `7943` (`src/commands/daemon/daemon-admin.ts`).
-8. **Fallback** — when the transport policy selects local execution, run `executeDispatch()` in-process with GitHub-related hooks omitted. A failure starts a 30s backoff (`BACKOFF_MS`) during which the daemon is not retried, avoiding burning the timeout budget on every event.
+8. **Fallback** — when the transport policy selects local execution, run `executeDispatch()` in-process with GitHub-related hooks omitted. During the 30s backoff, an identity-sensitive retry can probe `HEAD /health` for up to 500ms. If the daemon responds with its PID, the client sends the original dispatch once using the remaining deadline. A failed probe blocks the command and leaves the breaker open.
 9. **Respond** — write a single JSON object to stdout and `process.exit(0)`.
 
 ---
