@@ -1,5 +1,9 @@
 import { z } from "zod"
-import { GH_CALL_LIMIT_EXIT_CODE, GhCallLimitReached } from "./gh-call-window.ts"
+import {
+  GH_CALL_LIMIT_EXIT_CODE,
+  GhCallLimitReached,
+  githubVerificationCooldownMessage,
+} from "./gh-call-window.ts"
 import { OFFLINE_SIGNERS, signingGit } from "./git-offline-signing.ts"
 import { verifyUploadedCommitSignatures } from "./git-signing.ts"
 import {
@@ -122,8 +126,12 @@ if (import.meta.main) {
     if (!url) throw new Error("Expected Git's pre-push destination URL.")
     await verifyOfflinePush(url, await Bun.stdin.text(), { cwd: process.cwd() })
   })().catch((error: Error) => {
-    if (error instanceof GhCallLimitReached) process.exitCode = GH_CALL_LIMIT_EXIT_CODE
-    else {
+    if (error instanceof GhCallLimitReached) {
+      process.stderr.write(
+        `${githubVerificationCooldownMessage("Publishing enrolled signatures")}\n`
+      )
+      process.exitCode = GH_CALL_LIMIT_EXIT_CODE
+    } else {
       process.stderr.write(`Push blocked: ${error.message}\n`)
       process.exitCode = 1
     }

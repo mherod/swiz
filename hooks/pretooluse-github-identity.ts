@@ -1,12 +1,13 @@
 #!/usr/bin/env bun
 import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "../src/dispatch/timeouts.ts"
-import { GhCallLimitReached } from "../src/gh-call-window.ts"
+import { GhCallLimitReached, githubVerificationCooldownMessage } from "../src/gh-call-window.ts"
 import {
   checkOfflinePushHook,
   offlineSigningEnrolled,
   prepareOfflineSigning,
 } from "../src/git-offline-signing.ts"
 import { signingPreflight } from "../src/git-signing.ts"
+import { type GitTransport, usesGithubSsh } from "../src/github-git-transport.ts"
 import {
   type GithubInvocation,
   identityHookSignal,
@@ -17,6 +18,7 @@ import {
 import {
   configureGithubCredentialHelper,
   githubIdentities,
+  type IdentityOptions,
   isGithubRepository,
   verifyDirectGithubAccount,
 } from "../src/github-identity.ts"
@@ -30,13 +32,27 @@ import {
 import type { ShellHookInput } from "../src/schemas.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
 
+async function checkTransport(
+  transport: GitTransport,
+  options: IdentityOptions
+): Promise<string | undefined> {
+  if (transport.command === "push") await checkOfflinePushHook(options, transport.args)
+  if (!(await usesGithubSsh(transport, options))) return undefined
+  return transport.offline
+    ? "Git will authenticate over SSH. PR and CI status require the GitHub API. Any enrolled outgoing signatures still require live verification before publication."
+    : ""
+}
+
 async function checkTarget(
   target: GithubInvocation,
   signal: AbortSignal,
   input: ShellHookInput
 ): Promise<string> {
   const options = { ...target.options, signal }
-  if (target.pushArgs) await checkOfflinePushHook(options, target.pushArgs)
+  if (target.transport) {
+    const result = await checkTransport(target.transport, options)
+    if (result !== undefined) return result
+  }
   if (target.repositoryOnly && !(await isGithubRepository(options))) return ""
   if (target.explicitSigning && (await offlineSigningEnrolled(options))) {
     const email = await prepareOfflineSigning(options)
@@ -60,6 +76,14 @@ const hook: SwizShellHook = {
   event: "preToolUse",
   matcher: "Bash",
   timeout: GITHUB_IDENTITY_HOOK_TIMEOUT_SEC,
+  githubCooldownReason(input) {
+    const target = identityHookTargets(input).find(
+      (item) => item.transport || item.kind === "commit"
+    )
+    return target
+      ? githubVerificationCooldownMessage(`Git ${target.transport?.command ?? "commit"}`)
+      : undefined
+  },
   async run(input, context) {
     if (!isShellTool(input.tool_name ?? "")) return {}
     return await withIdentityTiming(async () => {

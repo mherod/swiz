@@ -21,13 +21,13 @@ import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import type { PostToolHookInput } from "../src/schemas.ts"
 import { swizPushCooldownSentinelPath } from "../src/temp-paths.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
-import { GIT_PUSH_RE, hasGitPushForceFlag } from "../src/utils/shell-patterns.ts"
+import { hasGitPushForceFlag, isGitPushCommand } from "../src/utils/shell-patterns.ts"
 
 function getEligibleCommand(hookInput: PostToolHookInput): string | null {
   if (!hookInput.tool_name || !isShellTool(hookInput.tool_name)) return null
 
   const command = String(hookInput.tool_input?.command ?? "")
-  if (!GIT_PUSH_RE.test(command) || hasGitPushForceFlag(command)) return null
+  if (!isGitPushCommand(command) || hasGitPushForceFlag(command)) return null
 
   return command
 }

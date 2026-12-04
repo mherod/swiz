@@ -30,7 +30,7 @@ import type { ShellHookInput } from "../src/schemas.ts"
 import { readSwizSettings } from "../src/settings.ts"
 import { swizPushCooldownSentinelPath } from "../src/temp-paths.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
-import { GIT_PUSH_RE, hasGitPushForceFlag } from "../src/utils/git-utils.ts"
+import { hasGitPushForceFlag, isGitPushCommand } from "../src/utils/git-utils.ts"
 
 const DEFAULT_COOLDOWN_MS = 60_000
 
@@ -69,7 +69,7 @@ export async function evaluatePretoolusePushCooldown(
   if (!isShellTool(input.tool_name ?? "")) return {}
 
   const command: string = (input.tool_input?.command as string) ?? ""
-  if (!GIT_PUSH_RE.test(command)) return {}
+  if (!isGitPushCommand(command)) return {}
   if (hasGitPushForceFlag(command)) return {}
 
   const cwd: string = (input.tool_input?.cwd as string) ?? process.cwd()

@@ -437,6 +437,8 @@ export {
   GIT_PUSH_DELETE_RE,
   GIT_PUSH_RE,
   hasGitPushForceFlag,
+  isGitPushCommand,
+  isGitPushDeletion,
 } from "./shell-patterns.ts"
 
 /** Matches git read-only subcommands (with optional global opts). */

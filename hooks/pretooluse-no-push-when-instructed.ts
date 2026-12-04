@@ -55,13 +55,13 @@ async function isPushGateActive(input: ToolHookInput): Promise<boolean> {
 }
 
 async function isPushCommand(input: ToolHookInput): Promise<boolean> {
-  const [{ isShellTool }, { GIT_PUSH_RE }] = await Promise.all([
+  const [{ isShellTool }, { isGitPushCommand }] = await Promise.all([
     import("../src/tool-matchers.ts"),
     import("../src/utils/git-utils.ts"),
   ])
   if (!isShellTool(input?.tool_name ?? "")) return false
   const command: string = (input?.tool_input?.command as string) ?? ""
-  return GIT_PUSH_RE.test(command)
+  return isGitPushCommand(command)
 }
 
 const pretoolusNoPushWhenInstructed: SwizHook = {

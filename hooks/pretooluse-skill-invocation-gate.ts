@@ -68,8 +68,8 @@ import {
   GH_PR_CREATE_RE,
   GH_PR_REVIEW_DISMISS_RE,
   GIT_COMMIT_RE,
-  GIT_PUSH_DELETE_RE,
-  GIT_PUSH_RE,
+  isGitPushCommand,
+  isGitPushDeletion,
   isPullRequestMergeCommand,
 } from "../src/utils/git-utils.ts"
 import {
@@ -145,7 +145,7 @@ interface SkillRequirement {
  */
 function classifyRequiredSkill(command: string, cleanedCommand: string): SkillRequirement | null {
   return (
-    classifyGitSkill(cleanedCommand) ??
+    classifyGitSkill(command, cleanedCommand) ??
     classifyIssueSkill(command) ??
     classifyPrSkill(command, cleanedCommand)
   )
@@ -155,12 +155,12 @@ function singleSkillRequirement(skill: string): SkillRequirement {
   return { primary: skill, anyOf: [skill] }
 }
 
-function classifyGitSkill(cleanedCommand: string): SkillRequirement | null {
+function classifyGitSkill(command: string, cleanedCommand: string): SkillRequirement | null {
   if (GIT_COMMIT_RE.test(cleanedCommand)) {
     return singleSkillRequirement(GATE_REQUIRED_SKILLS.commit.name)
   }
-  if (GIT_PUSH_RE.test(cleanedCommand)) {
-    if (GIT_PUSH_DELETE_RE.test(cleanedCommand)) return null // branch deletion is not a code push
+  if (isGitPushCommand(command, cleanedCommand)) {
+    if (isGitPushDeletion(command, cleanedCommand)) return null // branch deletion is not a code push
     return singleSkillRequirement(GATE_REQUIRED_SKILLS.push.name)
   }
   return null

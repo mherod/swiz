@@ -2,11 +2,13 @@
 import { basename } from "node:path"
 import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "./dispatch/timeouts.ts"
 import type { SigningReceipt } from "./git-signing.ts"
+import type { GitTransport } from "./github-git-transport.ts"
 import type { IdentityOptions } from "./github-identity.ts"
 import { identityTimingSummary } from "./github-identity-timing.ts"
 import type { HookOutput, JsonLike } from "./schemas.ts"
 import { isShellTool } from "./tool-matchers.ts"
 import { shellInvocations } from "./utils/dependency-commands.ts"
+import { gitDeliveryCommand, isGitTransportCommand } from "./utils/git-delivery-command.ts"
 import { hsoPostToolUseDenyBlock, hsoPreToolUseDeny } from "./utils/hook-specific-output.ts"
 
 export interface GithubInvocation {
@@ -17,10 +19,9 @@ export interface GithubInvocation {
   preserveAuthor?: boolean
   directGh?: boolean
   explicitSigning?: boolean
-  pushArgs?: string[]
+  transport?: GitTransport
 }
 
-const NETWORK_GIT = new Set(["push", "pull", "fetch", "ls-remote"])
 const IDENTITY_CONFIG =
   /^(?:user\.(?:name|email|signingkey)|committer\.(?:name|email)|commit\.gpgsign|gpg\.(?:format|program|openpgp\.program))$/i
 
@@ -105,6 +106,12 @@ function commitInvocation(rest: string[], options: IdentityOptions): GithubInvoc
   }
 }
 
+function isLocalUrlQuery(subcommand: string | undefined, args: string[]): boolean {
+  if (subcommand !== "ls-remote" || args[0] !== "--get-url") return false
+  if (args[1] === "--") return args.length <= 3
+  return args.length === 1 || (args.length === 2 && /^[\w./@:][\w./@:-]*$/.test(args[1]!))
+}
+
 function gitInvocation(args: string[], options: IdentityOptions): GithubInvocation | null {
   const { globals, subcommand, rest } = gitArguments(args)
   const scoped = { ...options, gitArgs: globals }
@@ -114,18 +121,25 @@ function gitInvocation(args: string[], options: IdentityOptions): GithubInvocati
       ? { kind: "config", args: [], options: scoped, repositoryOnly: true }
       : null
   if (subcommand === "commit") return commitInvocation(rest, scoped)
-  return NETWORK_GIT.has(subcommand ?? "")
+  if (isLocalUrlQuery(subcommand, rest)) return null
+  return isGitTransportCommand(subcommand)
     ? {
         kind: "github",
         args: [],
         options: scoped,
         repositoryOnly: true,
-        ...(subcommand === "push" && { pushArgs: rest }),
+        transport: { command: subcommand, args: rest },
       }
     : null
 }
 
 function helperInvocation(args: string[], options: IdentityOptions): GithubInvocation | null {
+  const delivery = gitDeliveryCommand(args)
+  if (delivery) {
+    const git = gitInvocation(["git", ...delivery.args], options)
+    if (git?.transport) git.transport.offline = delivery.offline
+    return git
+  }
   const helper = args.findIndex((arg) => basename(arg) === "github-delivery.sh")
   if (helper < 0) return null
   if (args[helper + 1] === "gh") return { kind: "github", args: args.slice(helper + 2), options }

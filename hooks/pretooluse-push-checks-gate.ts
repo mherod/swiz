@@ -38,9 +38,9 @@ import {
 import {
   BRANCH_CHECK_RE,
   CI_WAIT_RE,
-  GIT_PUSH_DELETE_RE,
-  GIT_PUSH_RE,
   hasGitPushForceFlag,
+  isGitPushCommand,
+  isGitPushDeletion,
   PR_CHECK_RE,
 } from "../src/utils/git-utils.ts"
 import { spawnWithTimeout } from "../src/utils/process-utils.ts"
@@ -68,7 +68,7 @@ export async function evaluatePretoolusePushChecksGate(
   if (!isShellTool(hookInput.tool_name ?? "")) return {}
 
   const command: string = (hookInput.tool_input?.command as string) ?? ""
-  if (!GIT_PUSH_RE.test(command) || GIT_PUSH_DELETE_RE.test(command)) return {}
+  if (!isGitPushCommand(command) || isGitPushDeletion(command)) return {}
 
   const transcriptPath: string = hookInput.transcript_path ?? ""
   if (!transcriptPath) return {}

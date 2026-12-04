@@ -167,6 +167,8 @@ export async function runSwizHook<T>(
     return await withGhCallLimit(() => hook.run(input, context))
   } catch (error) {
     if (!(error instanceof GhCallLimitReached)) throw error
+    const reason = hook.githubCooldownReason?.(input)
+    if (hook.event === "preToolUse" && reason) return preToolUseDeny(reason)
     return hook.event === "preToolUse"
       ? { suppressOutput: true, hookSpecificOutput: hsoPreToolUseDeny("") }
       : {}
@@ -498,6 +500,8 @@ export interface SwizHookRunContext {
  *   ToolHookInput envelope. Use event-specific aliases for narrower types.
  */
 export interface SwizHook<TInput = ToolHookInput> extends SwizHookMeta {
+  /** Explain a mandatory precondition when the shared GitHub cooldown prevents verification. */
+  githubCooldownReason?(input: TInput): string | undefined
   /**
    * Execute the hook logic.
    *

@@ -1,4 +1,5 @@
 // Shared shell-boundary regex helpers for hook command matching.
+import { gitDeliveryCommand } from "./git-delivery-command.ts"
 //
 // Exported write-detection patterns (shared across hooks):
 
@@ -357,6 +358,8 @@ function _stripRedirections(tokens: string[]): string[] {
 
 function _parseGitInvocation(segment: string): _ParsedGitInvocation | null {
   const tokens = _stripRedirections(tokenizeShellSegment(segment))
+  const wrapped = gitDeliveryCommand(tokens)
+  if (wrapped) return { globalArgs: [], subcommand: wrapped.args[0]!, args: wrapped.args.slice(1) }
   const gitIndex = _commandStart(tokens, "git")
   if (gitIndex === null) return null
 
@@ -396,6 +399,29 @@ function _gitInvocations(command: string): _ParsedGitInvocation[] {
 function _argsBeforeDoubleDash(args: string[]): string[] {
   const separatorIndex = args.indexOf("--")
   return separatorIndex === -1 ? args : args.slice(0, separatorIndex)
+}
+
+/** Apply the same push gates to the delivery launcher as to a direct Git command. */
+export function isGitPushCommand(command: string, nativeCommand = command): boolean {
+  return (
+    GIT_PUSH_RE.test(nativeCommand) ||
+    (command.includes("github-delivery.sh") &&
+      _gitInvocations(command).some((git) => git.subcommand === "push"))
+  )
+}
+
+export function isGitPushDeletion(command: string, nativeCommand = command): boolean {
+  if (!command.includes("github-delivery.sh")) return GIT_PUSH_DELETE_RE.test(nativeCommand)
+  const pushes = _gitInvocations(command).filter((git) => git.subcommand === "push")
+  return (
+    pushes.length > 0 &&
+    pushes.every(
+      ({ args }) =>
+        args.includes("--delete") ||
+        args.includes("-d") ||
+        (args.slice(1).every((arg) => arg.startsWith(":")) && args.length > 1)
+    )
+  )
 }
 
 function _hasLongFlag(args: string[], flag: string): boolean {

@@ -127,6 +127,14 @@ export function assertGhCallAvailable(): void {
   if (getGhCallWindowStats().remaining === 0) abortGhCall()
 }
 
+export function githubVerificationCooldownMessage(operation: string): string {
+  const { incident } = getGhCallWindowStats()
+  const retry = incident
+    ? `after ${new Date(incident.retryAt).toISOString()}`
+    : "when a slot in the 60-second window becomes available"
+  return `${operation} requires live GitHub verification. Verification is unavailable during the shared cooldown. Retry ${retry}. Run swiz gh --identity to check the account when GitHub is available.`
+}
+
 /** Reserve immediately before spawning gh. Writers across processes share the same transaction. */
 export function reserveGhCall(): void {
   try {
