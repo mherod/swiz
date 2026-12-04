@@ -28,7 +28,7 @@ import {
   shouldCaptureIncomingPayloads,
   writeIncomingDispatchCapture,
 } from "./dispatch/incoming-capture.ts"
-import { GhCallLimitReached } from "./gh-call-window.ts"
+import { GhCallLimitReached, withGhCallLimit } from "./gh-call-window.ts"
 import { rephraseHookMessage } from "./hook-message-rephrasing.ts"
 import {
   type FileEditHookInput,
@@ -164,7 +164,7 @@ export async function runSwizHook<T>(
   context: SwizHookRunContext
 ): Promise<SwizHookOutput> {
   try {
-    return await hook.run(input, context)
+    return await withGhCallLimit(() => hook.run(input, context))
   } catch (error) {
     if (!(error instanceof GhCallLimitReached)) throw error
     return hook.event === "preToolUse"

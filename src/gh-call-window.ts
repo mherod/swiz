@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite"
+import { AsyncLocalStorage } from "node:async_hooks"
 import { mkdirSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { getHomeDirOrNull } from "./home.ts"
@@ -12,6 +13,25 @@ export class GhCallLimitReached extends Error {
   constructor() {
     super("GitHub CLI call limit reached")
   }
+}
+
+const operation = new AsyncLocalStorage<{ error?: GhCallLimitReached }>()
+
+export function abortGhCall(): never {
+  const error = new GhCallLimitReached()
+  const scope = operation.getStore()
+  if (scope) scope.error = error
+  throw error
+}
+
+/** Preserve a throttle even when a hook handles ordinary GitHub errors with a fallback. */
+export async function withGhCallLimit<T>(run: () => T | Promise<T>): Promise<T> {
+  const scope: { error?: GhCallLimitReached } = {}
+  return operation.run(scope, async () => {
+    const result = await run()
+    if (scope.error) throw scope.error
+    return result
+  })
 }
 
 let store: { path: string; db: Database } | undefined
@@ -64,7 +84,7 @@ export function getGhCallWindowStats(): {
 
 /** Check before expensive setup or waiting on an upstream reset. This does not reserve a call. */
 export function assertGhCallAvailable(): void {
-  if (getGhCallWindowStats().remaining === 0) throw new GhCallLimitReached()
+  if (getGhCallWindowStats().remaining === 0) abortGhCall()
 }
 
 /** Reserve immediately before spawning gh. Writers across processes share the same transaction. */
@@ -84,7 +104,7 @@ export function reserveGhCall(): void {
   } catch {
     // A busy or unavailable store follows the same quiet abort path.
   }
-  throw new GhCallLimitReached()
+  abortGhCall()
 }
 
 export function setGhCallWindowForTests(path?: string): void {

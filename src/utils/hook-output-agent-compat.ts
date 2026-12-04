@@ -30,6 +30,17 @@ function removeEmptyHookSpecificOutput(output: HookOutputLike): void {
   }
 }
 
+function codexDenyReason(output: HookOutputLike, specific: HookOutputLike): string {
+  return (
+    nonEmptyString(specific.permissionDecisionReason) ??
+    nonEmptyString(output.reason) ??
+    nonEmptyString(output.systemMessage) ??
+    (output.suppressOutput === true && specific.permissionDecisionReason === ""
+      ? ""
+      : "Blocked by Swiz hook.")
+  )
+}
+
 function sanitizeCodexHookOutput(output: HookOutputLike): HookOutputLike {
   const cloned = structuredClone(output) as HookOutputLike
 
@@ -52,11 +63,7 @@ function sanitizeCodexHookOutput(output: HookOutputLike): HookOutputLike {
     delete hookSpecificOutput.permissionDecision
     delete hookSpecificOutput.permissionDecisionReason
   } else if (decision === "deny") {
-    const reason =
-      nonEmptyString(hookSpecificOutput.permissionDecisionReason) ??
-      nonEmptyString(cloned.reason) ??
-      nonEmptyString(cloned.systemMessage) ??
-      "Blocked by Swiz hook."
+    const reason = codexDenyReason(output, hookSpecificOutput)
 
     hookSpecificOutput.permissionDecisionReason = reason
     cloned.decision = "block"

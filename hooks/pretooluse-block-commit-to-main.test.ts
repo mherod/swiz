@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test"
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { reserveGhCall, setGhCallWindowForTests } from "../src/gh-call-window.ts"
 import { githubIdentityShellFixture } from "../src/utils/github-auth-fixture.ts"
 import { createTestRepo } from "../src/utils/test-utils.ts"
 
@@ -52,6 +53,7 @@ async function runHook(
 
   const env = {
     ...process.env,
+    HOME: cwd,
     ...(pathOverride
       ? { PATH: `${pathOverride}:${process.env.PATH ?? ""}`, GH_CONFIG_DIR: pathOverride }
       : {}),
@@ -84,6 +86,27 @@ async function runHook(
 }
 
 describe("pretooluse-block-commit-to-main", () => {
+  test("silently denies the commit when its collaboration check exhausts the shared allowance", async () => {
+    const repo = await createTestRepo("https://github.com/acme/repo.git")
+    const fakeBin = await createFakeGhBin("mherod")
+    try {
+      setGhCallWindowForTests(join(repo, ".cache", "swiz", "gh-calls.db"))
+      for (let i = 0; i < 100; i++) reserveGhCall()
+      const result = await runHook(repo, 'git commit -m "test"', fakeBin)
+      expect(result.parsed).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: "" },
+      })
+      expect(result.parsed?.systemMessage).toBeUndefined()
+      expect(result.parsed?.reason ?? "").toBe("")
+    } finally {
+      setGhCallWindowForTests(":memory:")
+      await Promise.all([
+        rm(repo, { recursive: true, force: true }),
+        rm(fakeBin, { recursive: true, force: true }),
+      ])
+    }
+  })
+
   test("blocks git commit on default branch in collaborative repo", async () => {
     const repo = await createTestRepo("https://github.com/acme/repo.git")
     const fakeBin = await createFakeGhBin("mherod")
