@@ -138,21 +138,39 @@ export function githubVerificationCooldownMessage(
   operation: string,
   recovery = "Run swiz gh --identity to check the account when GitHub is available."
 ): string {
-  const { incident } = getGhCallWindowStats()
+  const { incident, remaining } = getGhCallWindowStats()
   const retry = incident
     ? `after ${new Date(incident.retryAt).toISOString()}`
-    : "when a slot in the 60-second window becomes available"
-  return `${operation} requires live GitHub verification. Verification is unavailable during the shared cooldown. Retry ${retry}. ${recovery}`
+    : remaining === 0
+      ? "when a slot in the 60-second window becomes available"
+      : "when GitHub is available"
+  return `${operation}: GitHub verification is unavailable; proceeding fail-open. Retry ${retry}. ${recovery}`
 }
 
+export type GhCallReservation =
+  | string
+  | {
+      fetchCredentialBinding?: string
+      /** Local CLI lookups (such as `gh auth token`) do not contact GitHub REST API. */
+      allowDuringIncident?: boolean
+    }
+
 /** Reserve immediately before spawning gh. Writers across processes share the same transaction. */
-export function reserveGhCall(fetchCredentialBinding?: string): void {
+export function reserveGhCall(target?: GhCallReservation): void {
+  const fetchCredentialBinding =
+    typeof target === "string" ? target : target?.fetchCredentialBinding
+  const allowDuringIncident = typeof target === "object" && target?.allowDuringIncident === true
   try {
     const db = database()
     const admitted = db
       .transaction(() => {
         const now = Date.now()
         db.query("DELETE FROM gh_calls WHERE started_at <= ?").run(now - WINDOW_MS)
+        if (allowDuringIncident) {
+          return db
+            .query("INSERT INTO gh_calls SELECT ? WHERE (SELECT count(*) FROM gh_calls) < ?")
+            .run(now, MAX_CALLS).changes
+        }
         return db
           .query(`INSERT INTO gh_calls SELECT ? WHERE (SELECT count(*) FROM gh_calls) < ?
             AND NOT EXISTS (SELECT 1 FROM gh_incident WHERE retry_at > ? AND

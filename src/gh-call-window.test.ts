@@ -10,7 +10,11 @@ import {
   reserveGhCall,
   setGhCallWindowForTests,
 } from "./gh-call-window.ts"
-import { runSwizHook } from "./SwizHook.ts"
+import { observeGhResult } from "./gh-response.ts"
+import { deferredGithubCheck, optionalGithubCheck } from "./github-advisories.ts"
+import { GithubIdentityTimeout } from "./github-identity-probe.ts"
+import { GithubConnectionError, GithubTimeoutError } from "./github-incident.ts"
+import { preToolUseDeny, runSwizHook } from "./SwizHook.ts"
 import { githubIdentityShellFixture, writeGithubFetchPreload } from "./utils/github-auth-fixture.ts"
 import { useTempDir } from "./utils/test-utils.ts"
 
@@ -335,16 +339,12 @@ test("hitting the limit during identity lookup aborts the mutation quietly", asy
   ])
 })
 
-test("a throttle cannot authorize a gated tool or cache an empty daemon response", async () => {
+test("a throttle defers a hook without caching an empty daemon response", async () => {
   const run = () => {
     throw new GhCallLimitReached()
   }
   const checked = await runSwizHook({ name: "check", event: "preToolUse", run }, {}, {})
-  expect(checked).toMatchObject({
-    suppressOutput: true,
-    hookSpecificOutput: { permissionDecision: "deny" },
-  })
-  expect(checked).not.toHaveProperty("systemMessage")
+  expect(checked).toEqual({})
   expect(await runSwizHook({ name: "check", event: "stop", run }, {}, {})).toEqual({})
   let throttled = true
   const cache = new GhQueryCache(async () => (throttled ? run() : ["fresh"]))
@@ -353,6 +353,144 @@ test("a throttle cannot authorize a gated tool or cache an empty daemon response
   throttled = false
   expect(await cache.get(["issue", "list"], "/repo")).toEqual({ hit: false, value: ["fresh"] })
 })
+
+test.each([
+  new GithubConnectionError("GitHub connection failed"),
+  new GithubTimeoutError("GitHub request timed out"),
+  new GithubIdentityTimeout(true),
+  new GhCallLimitReached(),
+])("GitHub incidents fail open across hook events: %s", async (error) => {
+  for (const event of ["preToolUse", "postToolUse", "stop", "prePush"]) {
+    const output = await runSwizHook(
+      {
+        name: "incident-fixture",
+        event,
+        githubCooldownReason: () => "GitHub verification is deferred.",
+        run() {
+          throw error
+        },
+      },
+      {},
+      {}
+    )
+    expect(output).not.toHaveProperty("decision", "block")
+    expect(output).not.toHaveProperty("hookSpecificOutput.permissionDecision", "deny")
+    if (event === "preToolUse" || event === "postToolUse")
+      expect(output).toHaveProperty(
+        "hookSpecificOutput.additionalContext",
+        "GitHub verification is deferred."
+      )
+  }
+})
+
+test.each([
+  new Error("The configured account does not match"),
+  new GithubIdentityTimeout(false),
+  new DOMException("Caller cancelled verification", "AbortError"),
+])("non-incident failures retain their original outcome: %s", async (error) => {
+  await expect(
+    runSwizHook(
+      {
+        name: "identity-fixture",
+        event: "preToolUse",
+        run() {
+          throw error
+        },
+      },
+      {},
+      {}
+    )
+  ).rejects.toBe(error)
+})
+
+test("the first failed REST lookup cannot become a missing-data denial", async () => {
+  const output = await runSwizHook(
+    {
+      name: "rest-fixture",
+      event: "preToolUse",
+      run() {
+        observeGhResult({ exitCode: 1, stdout: "", stderr: "HTTP 503: Service Unavailable" })
+        return preToolUseDeny("No matching pull request was found.")
+      },
+    },
+    {},
+    {}
+  )
+  expect(output).toEqual({})
+})
+
+test("an optional REST outage preserves the enclosing local denial", async () => {
+  const denial = preToolUseDeny("The local worktree is dirty.")
+  const output = await runSwizHook(
+    {
+      name: "local-check-fixture",
+      event: "preToolUse",
+      async run() {
+        expect(
+          await optionalGithubCheck(async () => {
+            observeGhResult({ exitCode: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" })
+            return []
+          })
+        ).toBe(deferredGithubCheck)
+        return denial
+      },
+    },
+    {},
+    {}
+  )
+  expect(output).toEqual(denial)
+})
+
+test("successful writes keep their outcome when they exhaust the upstream quota", async () => {
+  const response = { systemMessage: "The issue was updated." }
+  expect(
+    await runSwizHook(
+      {
+        name: "write-fixture",
+        event: "postToolUse",
+        run() {
+          observeGhResult(
+            { exitCode: 0, stderr: "", stdout: "HTTP/2 200 OK\nX-RateLimit-Remaining: 0\n\n{}" },
+            true
+          )
+          return response
+        },
+      },
+      {},
+      {}
+    )
+  ).toEqual(response)
+  expect(reserveGhCall).toThrow(GhCallLimitReached)
+})
+
+test("local credential lookups can use remaining slots during an API incident", () => {
+  recordGhIncident("HTTP 503", true)
+  expect(reserveGhCall).toThrow(GhCallLimitReached)
+  for (let count = 0; count < 100; count++) reserveGhCall({ allowDuringIncident: true })
+  expect(() => reserveGhCall({ allowDuringIncident: true })).toThrow(GhCallLimitReached)
+})
+
+test("the gh watchdog defers a hook instead of denying on an empty response", async () => {
+  const home = await fixtureHome(0, 'if [ "$1" = "api" ]; then exec sleep 20; fi')
+  const script = `
+    import { gh } from ${JSON.stringify(join(import.meta.dir, "git-helpers.ts"))}
+    import { observeGhRateLimitHeaders } from ${JSON.stringify(join(import.meta.dir, "gh-rate-limit.ts"))}
+    import { preToolUseDeny, runSwizHook } from ${JSON.stringify(join(import.meta.dir, "SwizHook.ts"))}
+    observeGhRateLimitHeaders({ "x-ratelimit-remaining": "100", "x-ratelimit-reset": String(Math.ceil(Date.now() / 1000) + 60) })
+    const output = await runSwizHook({
+      name: "watchdog-fixture", event: "preToolUse",
+      async run() {
+        await gh(["api", "repos/fixture/repo/pulls"], process.cwd())
+        return preToolUseDeny("No matching pull request was found.")
+      }
+    }, {}, {})
+    process.stdout.write(JSON.stringify(output))`
+  expect(await run([process.execPath, "-e", script], home)).toEqual({
+    code: 0,
+    out: "{}",
+    err: "",
+  })
+}, 15_000)
 
 test("replay resumes the remaining close after the comment uses the last slot", async () => {
   const home = await fixtureHome(95)

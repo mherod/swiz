@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
 import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "../src/dispatch/timeouts.ts"
-import { GhCallLimitReached } from "../src/gh-call-window.ts"
 import { offlineSigningEnrolled, verifyOfflineCommit } from "../src/git-offline-signing.ts"
 import type { SigningReceipt } from "../src/git-signing.ts"
 import { signingPostflight } from "../src/git-signing.ts"
@@ -20,6 +19,7 @@ import {
   isGithubRepository,
 } from "../src/github-identity.ts"
 import { withIdentityTiming } from "../src/github-identity-timing.ts"
+import { isGithubIncidentError } from "../src/github-incident.ts"
 import {
   buildContextHookOutput,
   runSwizHookAsMain,
@@ -60,7 +60,7 @@ async function checkResult(
     const commit = await verifyOfflineCommit(options, sha)
     return buildContextHookOutput(
       "PostToolUse",
-      `Commit ${commit} has a valid local OpenPGP signature. GitHub verification is required before push.`,
+      `Commit ${commit} has a valid local OpenPGP signature. Uploaded-key verification will be attempted before push and deferred during GitHub API incidents.`,
       { rephrase: false }
     )
   }
@@ -92,7 +92,7 @@ const hook: SwizHook<Record<string, any>> = {
     const sha = createdCommitSha(input.tool_response)
     if (!sha || !identityHookTargets(input).some((target) => target.kind === "commit"))
       return undefined
-    return `Commit ${sha} was created locally. GitHub signature verification is unavailable during the shared cooldown. Before publishing, retry swiz gh --verify-signature ${sha} when GitHub is available.`
+    return `Commit ${sha} was created locally. GitHub signature verification is unavailable and deferred. Retry swiz gh --verify-signature ${sha} when GitHub is available.`
   },
   async run(input, context) {
     if (!isShellTool(input.tool_name ?? "")) return {}
@@ -100,7 +100,7 @@ const hook: SwizHook<Record<string, any>> = {
       try {
         return await processResult(input, identityHookSignal(context?.signal))
       } catch (error) {
-        if (error instanceof GhCallLimitReached) throw error
+        if (isGithubIncidentError(error)) throw error
         const reason = identityRecovery(
           error instanceof Error ? error : new Error("Identity verification failed.")
         )

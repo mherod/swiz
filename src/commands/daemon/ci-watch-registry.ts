@@ -1,6 +1,6 @@
 import { basename } from "node:path"
-import { GhCallLimitReached } from "../../gh-call-window.ts"
 import { ghJson } from "../../git-helpers.ts"
+import { isGithubIncidentError } from "../../github-incident.ts"
 import { appendHookLog } from "../../hook-log.ts"
 
 /**
@@ -206,8 +206,8 @@ export class CiWatchRegistry {
     if (!watch) return
     watch.timer = setTimeout(() => {
       void this.poll(key).catch((error) => {
-        if (!(error instanceof GhCallLimitReached)) throw error
-        this.watches.delete(key)
+        if (!isGithubIncidentError(error)) throw error
+        this.schedulePoll(key)
       })
     }, this.pollMs)
   }

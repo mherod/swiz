@@ -8,12 +8,18 @@ import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { resolveSpawnCwd } from "./cwd.ts"
-import { abortGhCall, GhCallLimitReached } from "./gh-call-window.ts"
+import { abortGhCall, recordGhIncident } from "./gh-call-window.ts"
 import { currentEnv } from "./gh-rate-limit"
 import { acquireGhSlot, observeGhApiIncludeOutput } from "./gh-rate-limit.ts"
 import { readGhResult } from "./gh-response.ts"
 import { type GitRunOptions, getGitClient } from "./git/client.ts"
 import { githubEnvironment, githubIdentityCacheKey } from "./github-identity.ts"
+import {
+  GithubConnectionError,
+  GithubTimeoutError,
+  isGithubIncidentError,
+  noteGithubIncident,
+} from "./github-incident.ts"
 import { getHomeDirOrNull } from "./home.ts"
 import { swizGhCacheDir } from "./temp-paths.ts"
 
@@ -244,13 +250,17 @@ export async function gh(args: string[], cwd: string): Promise<string> {
     const { stdout } = await readGhResult(proc, effectiveArgs[0] === "api").finally(() =>
       clearTimeout(killTimer)
     )
+    if (killed) {
+      noteGithubIncident(new GithubTimeoutError("The GitHub CLI request timed out."))
+      if (recordGhIncident("GitHub request timeout", false)) abortGhCall()
+    }
     if (!killed && proc.exitCode === 0) {
       const output = effectiveArgs[0] === "api" ? observeGhApiIncludeOutput(stdout) : stdout
       return output.trim()
     }
     return ""
   } catch (error) {
-    if (error instanceof GhCallLimitReached) throw error
+    if (isGithubIncidentError(error)) throw error
     return ""
   }
 }
@@ -367,6 +377,15 @@ function shouldBypassDaemon(): boolean {
   )
 }
 
+function assertDaemonGithubAvailable(response: Response): void {
+  if (response.status === 429) abortGhCall()
+  if (response.status === 503 && response.headers.get("X-Swiz-Github-Incident") === "1") {
+    const error = new GithubConnectionError("GitHub verification is unavailable.")
+    noteGithubIncident(error)
+    throw error
+  }
+}
+
 export async function ghJsonViaDaemon<T>(
   args: string[],
   cwd: string,
@@ -382,13 +401,13 @@ export async function ghJsonViaDaemon<T>(
       headers: { "Content-Type": "application/json" },
       signal: AbortSignal.timeout(DAEMON_GH_TIMEOUT_MS),
     })
-    if (resp.status === 429) abortGhCall()
+    assertDaemonGithubAvailable(resp)
     if (!resp.ok) return await ghDirectWithFallbackCache<T>(args, cwd, ttlMs)
     const data = (await resp.json()) as { hit: boolean; value: T | null }
     if (data.value !== null) await writeGhFallbackCache(args, cwd, ttlMs, data.value)
     return data.value
   } catch (error) {
-    if (error instanceof GhCallLimitReached) throw error
+    if (isGithubIncidentError(error)) throw error
     return await ghDirectWithFallbackCache<T>(args, cwd, ttlMs)
   }
 }
@@ -506,7 +525,7 @@ export async function detectForkTopology(cwd: string): Promise<ForkTopology | nu
       }
     }
   } catch (error) {
-    if (error instanceof GhCallLimitReached) throw error
+    if (isGithubIncidentError(error)) throw error
     // gh unavailable or API error — skip gracefully
   }
 

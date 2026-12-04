@@ -1,4 +1,5 @@
 import { abortGhCall, recordGhIncident } from "./gh-call-window.ts"
+import { GithubIncidentError, noteGithubIncident } from "./github-incident.ts"
 
 export interface ParsedGhApiIncludeOutput {
   status: number | null
@@ -148,6 +149,13 @@ export function isGhRequestTimeout(result: GhResult): boolean {
   return code ? code === "408" || code === "504" : TRANSPORT_TIMEOUT.test(result.stderr)
 }
 
+/** True when a completed gh failure reflects a transient GitHub outage, timeout, or quota limit. */
+export function isGithubTransientFailure(result: GhResult, includeHeaders = false): boolean {
+  if (!isCompletedFailure(result.exitCode)) return false
+  const response = leadingHeaders(includeHeaders ? result.stdout : "")
+  return failureSignal(response, result.stderr) !== null
+}
+
 /** Observe once per completed gh process, before fallbacks or mutation accounting. */
 export function observeGhResult(result: GhResult, includeHeaders = false): void {
   if (result.exitCode !== 0 && !isCompletedFailure(result.exitCode)) return
@@ -169,7 +177,9 @@ export function observeGithubResponse(
     return
   }
   const signal = failureSignal(response, detail)
-  if (signal && recordGhIncident(signal.reason, signal.immediate || retryAt > Date.now(), retryAt))
+  if (!signal) return
+  noteGithubIncident(new GithubIncidentError(signal.reason))
+  if (recordGhIncident(signal.reason, signal.immediate || retryAt > Date.now(), retryAt))
     abortGhCall()
 }
 

@@ -86,11 +86,15 @@ test("an identity-checked retry reaches a recovered daemon while the circuit is 
       expect((await marker.json()).openedAt === 0).toBe(ready)
       if (state === "recovered") {
         expect(response.systemMessage).toBe("Fixture identity check completed")
-      } else {
+      } else if (state === "denied") {
         expect(response.hookSpecificOutput.permissionDecision).toBe("deny")
         expect(response.hookSpecificOutput.permissionDecisionReason).toContain(
-          ready ? "Fixture account mismatch" : "swiz daemon status"
+          "Fixture account mismatch"
         )
+      } else {
+        expect(response.hookSpecificOutput.permissionDecision).not.toBe("deny")
+        expect(response.hookSpecificOutput.additionalContext).toContain("fail-open")
+        expect(response.hookSpecificOutput.additionalContext).toContain("swiz daemon status")
       }
     }
   } finally {

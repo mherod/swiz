@@ -329,7 +329,7 @@ describe("daemon circuit breaker", () => {
     ["invalid health response", null, {}, ["HEAD"]],
     ["lost daemon response", "23", null, ["HEAD", "POST"]],
     ["daemon execution error", "23", { error: "dispatch failed" }, ["HEAD", "POST"]],
-  ] as const)("an identity retry stays blocked after %s", async (_name, pid, body, expected) => {
+  ] as const)("an identity retry is advisory after %s", async (_name, pid, body, expected) => {
     const circuitPath = await circuit()
     await Bun.write(circuitPath, JSON.stringify({ openedAt: Date.now(), consecutiveTimeouts: 2 }))
     const methods: string[] = []
@@ -348,7 +348,11 @@ describe("daemon circuit breaker", () => {
       },
     })
     expect(methods).toEqual([...expected])
-    expect(result).toMatchObject({ kind: "response", response: { decision: "block" } })
+    expect(result).toMatchObject({
+      kind: "response",
+      response: { hookSpecificOutput: { additionalContext: expect.stringContaining("fail-open") } },
+    })
+    if (result.kind === "response") expect(result.response.decision).toBeUndefined()
     expect((await readDaemonCircuitState(circuitPath)).openedAt).toBeGreaterThan(0)
   })
 

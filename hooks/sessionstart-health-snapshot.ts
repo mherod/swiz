@@ -10,6 +10,7 @@ import {
   hasGhCli,
   isGitHubRemote,
 } from "../src/git-helpers.ts"
+import { deferredGithubCheck, optionalGithubCheck } from "../src/github-advisories.ts"
 import { getHomeDir } from "../src/home.ts"
 import { type GitRepoResolver, isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import type { SwizHook, SwizHookOutput } from "../src/SwizHook.ts"
@@ -130,7 +131,8 @@ export async function evaluateSessionstartHealthSnapshot(
   parts.push(await collectGitStatus(cwd))
 
   const branch = await git(["branch", "--show-current"], cwd)
-  parts.push(...(await collectGitHubParts(cwd, branch)))
+  const githubParts = await optionalGithubCheck(() => collectGitHubParts(cwd, branch))
+  if (githubParts !== deferredGithubCheck) parts.push(...githubParts)
 
   if (parts.length > 0) return buildContextHookOutput("SessionStart", parts.join(" "))
   return {}

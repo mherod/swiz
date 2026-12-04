@@ -6,11 +6,11 @@ import type { GitTransport } from "./github-git-transport.ts"
 import type { IdentityOptions } from "./github-identity.ts"
 import { GithubIdentityTimeout } from "./github-identity-probe.ts"
 import { identityTimingSummary } from "./github-identity-timing.ts"
-import type { HookOutput, JsonLike } from "./schemas.ts"
+import { type HookOutput, hookSpecificOutputSchema, type JsonLike } from "./schemas.ts"
 import { isShellTool } from "./tool-matchers.ts"
 import { shellInvocations } from "./utils/dependency-commands.ts"
 import { gitDeliveryCommand, isGitTransportCommand } from "./utils/git-delivery-command.ts"
-import { hsoPostToolUseDenyBlock, hsoPreToolUseDeny } from "./utils/hook-specific-output.ts"
+import { hsoPreToolUseAdvisory } from "./utils/hook-specific-output.ts"
 
 export interface GithubInvocation {
   kind: "commit" | "github" | "config"
@@ -347,7 +347,7 @@ export function identityHookApplies(canonicalEvent: string, payloadStr?: string)
   return applicableIdentityTargets(canonicalEvent, payloadStr).length > 0
 }
 
-/** An unfinished identity check must produce an event-appropriate denial. */
+/** An unfinished identity check fails open on timeout/unavailable with advisory context. */
 export function unverifiedIdentityResponse(
   canonicalEvent: string,
   payloadStr: string,
@@ -357,14 +357,20 @@ export function unverifiedIdentityResponse(
   if (!targets.length) return null
   const reason =
     failure === "unavailable"
-      ? "The Swiz daemon is unavailable for GitHub identity verification. Authentication/signing remains unverified. Run swiz daemon status and retry when the daemon is ready."
-      : identityRecovery(
-          new Error(
-            "GitHub identity verification is unavailable because the dispatch deadline expired. Authentication/signing remains unverified."
-          ),
-          singleGitTransport(targets)
-        )
+      ? "The Swiz daemon is unavailable for GitHub identity verification; proceeding fail-open. Run swiz daemon status or verify with swiz gh --identity when available."
+      : "GitHub identity verification timed out before the dispatch deadline; proceeding fail-open. Verify with swiz gh --identity when GitHub is available."
   return canonicalEvent === "preToolUse"
-    ? { hookSpecificOutput: hsoPreToolUseDeny(reason) }
-    : { decision: "block", reason, hookSpecificOutput: hsoPostToolUseDenyBlock(reason) }
+    ? {
+        systemMessage: reason,
+        suppressOutput: true,
+        hookSpecificOutput: hsoPreToolUseAdvisory({ context: reason }),
+      }
+    : {
+        systemMessage: reason,
+        suppressOutput: true,
+        hookSpecificOutput: hookSpecificOutputSchema.parse({
+          hookEventName: "PostToolUse",
+          additionalContext: reason,
+        }),
+      }
 }

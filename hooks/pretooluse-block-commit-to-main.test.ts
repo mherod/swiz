@@ -92,18 +92,15 @@ async function runHook(
 }
 
 describe("pretooluse-block-commit-to-main", () => {
-  test("silently denies the commit when its collaboration check exhausts the shared allowance", async () => {
+  test("defers the collaboration check when the shared allowance is exhausted", async () => {
     const repo = await createTestRepo("https://github.com/acme/repo.git")
     const fakeBin = await createFakeGhBin("mherod")
     try {
       setGhCallWindowForTests(join(repo, ".cache", "swiz", "gh-calls.db"))
       for (let i = 0; i < 100; i++) reserveGhCall()
       const result = await runHook(repo, 'git commit -m "test"', fakeBin)
-      expect(result.parsed).toMatchObject({
-        hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: "" },
-      })
-      expect(result.parsed?.systemMessage).toBeUndefined()
-      expect(result.parsed?.reason ?? "").toBe("")
+      expect(result.raw).toBe("")
+      expect(result.parsed).toBeNull()
     } finally {
       setGhCallWindowForTests(":memory:")
       await Promise.all([

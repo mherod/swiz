@@ -5,7 +5,7 @@ import {
   reserveGhCall,
 } from "./gh-call-window.ts"
 import { acquireGhSlot } from "./gh-rate-limit.ts"
-import { isGhRequestTimeout, observeGhResult } from "./gh-response.ts"
+import { isGhRequestTimeout, isGithubTransientFailure, observeGhResult } from "./gh-response.ts"
 import {
   GithubConnectionError,
   type GithubCredentials,
@@ -13,6 +13,7 @@ import {
   requestGithub,
 } from "./github-http.ts"
 import { timeIdentityCommand } from "./github-identity-timing.ts"
+import { noteGithubIncident } from "./github-incident.ts"
 import type { JsonLike } from "./schemas.ts"
 import { type SpawnWithTimeoutResult, spawnWithTimeout } from "./utils/process-utils.ts"
 
@@ -59,7 +60,8 @@ async function fetchIdentity(
 }
 
 const spawnIdentityCommand: IdentityRunner = (args, options) => {
-  if (args[0] === "gh" && !options.signal?.aborted) reserveGhCall()
+  if (args[0] === "gh" && !options.signal?.aborted)
+    reserveGhCall({ allowDuringIncident: args[1] === "auth" && args[2] === "token" })
   return timeIdentityCommand(args, (onSpawn) =>
     spawnWithTimeout(args, { ...options, timeoutMs: 8_000, sigkillGraceMs: 100, onSpawn })
   )
@@ -67,11 +69,13 @@ const spawnIdentityCommand: IdentityRunner = (args, options) => {
 
 export class GithubIdentityTimeout extends Error {
   override name = "GithubIdentityTimeout"
+  readonly isGithubIncident: boolean
   constructor(readonly remote: boolean) {
     const step = remote ? "the GitHub API request" : "the local identity check"
     super(
       `GitHub identity verification is unavailable because ${step} timed out. Retry the check later.`
     )
+    this.isGithubIncident = remote
   }
 }
 
@@ -93,6 +97,15 @@ function probeTimedOut(
   return result.timedOut || !!result.aborted || (remote && isGhRequestTimeout(result))
 }
 
+function observeIdentityResult(result: SpawnWithTimeoutResult, remote: boolean): void {
+  observeGhResult(result)
+  if (remote && isGithubTransientFailure(result)) {
+    throw new GithubConnectionError(
+      result.stderr.trim() || "GitHub API request failed transiently."
+    )
+  }
+}
+
 /** All parallel credential candidates in one identity check share one timeout observation. */
 export function createGithubIdentityProbe(
   runner: IdentityRunner = runIdentityCommand,
@@ -106,7 +119,9 @@ export function createGithubIdentityProbe(
     cooldown ??= recordGhIncident(GITHUB_IDENTITY_TIMEOUT_REASON, false)
     if (fetchRead) return fetchRead.onRemoteTimeout()
     if (cooldown) abortGhCall()
-    throw new GithubIdentityTimeout(true)
+    const error = new GithubIdentityTimeout(true)
+    noteGithubIncident(error)
+    throw error
   }
   return async (args, options) => {
     const gh = args[0] === "gh"
@@ -127,7 +142,7 @@ export function createGithubIdentityProbe(
       if (remote) return onRemoteTimeout()
       throw new GithubIdentityTimeout(false)
     }
-    if (gh) observeGhResult(result)
+    if (gh) observeIdentityResult(result, remote)
     return result
   }
 }

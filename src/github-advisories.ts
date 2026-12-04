@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { basename } from "node:path"
-import { GhCallLimitReached, getGhCallWindowStats, withGhCallLimit } from "./gh-call-window.ts"
+import { getGhCallWindowStats } from "./gh-call-window.ts"
+import { isGithubIncidentError, withGithubIncidents } from "./github-incident.ts"
 import type { StopHookInput, ToolHookInput } from "./schemas.ts"
 import { getRecentBashCommandsUsedForCurrentSession } from "./transcript-summary.ts"
 import { shellInvocations } from "./utils/dependency-commands.ts"
@@ -92,10 +93,10 @@ export async function optionalGithubCheck<T>(
   if (getGhCallWindowStats().remaining === 0) return deferredGithubCheck
   try {
     const scope = { unavailable: false }
-    const result = await advice.run(scope, () => withGhCallLimit(read))
+    const result = await advice.run(scope, () => withGithubIncidents(read))
     return scope.unavailable ? deferredGithubCheck : result
   } catch (error) {
-    if (error instanceof GhCallLimitReached) return deferredGithubCheck
+    if (isGithubIncidentError(error)) return deferredGithubCheck
     throw error
   }
 }

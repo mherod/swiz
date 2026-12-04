@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "../src/dispatch/timeouts.ts"
-import { GhCallLimitReached, githubVerificationCooldownMessage } from "../src/gh-call-window.ts"
+import { githubVerificationCooldownMessage } from "../src/gh-call-window.ts"
 import {
   checkOfflinePushHook,
   offlineSigningEnrolled,
@@ -25,6 +25,7 @@ import {
   verifyDirectGithubAccount,
 } from "../src/github-identity.ts"
 import { withIdentityTiming } from "../src/github-identity-timing.ts"
+import { isGithubIncidentError } from "../src/github-incident.ts"
 import {
   preToolUseAllowWithContext,
   preToolUseDeny,
@@ -46,7 +47,7 @@ async function checkTransport(
   if (transport.command === "push") await checkOfflinePushHook(options, transport.args)
   if (!(await usesGithubSsh(transport, options))) return undefined
   return transport.offline
-    ? "Git will authenticate over SSH. PR and CI status require the GitHub API. Any enrolled outgoing signatures still require live verification before publication."
+    ? "Git will authenticate over SSH. PR and CI status require the GitHub API. Enrolled outgoing signatures are verified locally if GitHub verification is unavailable."
     : ""
 }
 
@@ -63,7 +64,7 @@ async function checkTarget(
   if (target.repositoryOnly && !(await isGithubRepository(options))) return ""
   if (target.explicitSigning && (await offlineSigningEnrolled(options))) {
     const email = await prepareOfflineSigning(options)
-    return `Local OpenPGP signing selected for ${email}. Git will verify outgoing signatures against GitHub before push.`
+    return `Local OpenPGP signing selected for ${email}. Git will verify outgoing signatures before push, using local verification during GitHub API incidents.`
   }
   const account = await githubIdentities.resolve(target.args, options)
   if (target.directGh) await verifyDirectGithubAccount(account, options)
@@ -91,7 +92,7 @@ const hook: SwizShellHook = {
     if (target.transport?.command === "fetch") {
       return githubVerificationCooldownMessage(
         "Git fetch",
-        "The original fetch will verify the selected account before reading remote refs."
+        "Git retains its configured credential checks before reading remote refs."
       )
     }
     return githubVerificationCooldownMessage(`Git ${target.transport?.command ?? "commit"}`)
@@ -114,7 +115,7 @@ const hook: SwizShellHook = {
           ? preToolUseAllowWithContext("", messages.join("\n"), { rephrase: false })
           : {}
       } catch (error) {
-        if (error instanceof GhCallLimitReached) throw error
+        if (isGithubIncidentError(error)) throw error
         return preToolUseDeny(
           identityRecovery(
             error instanceof Error ? error : new Error("Identity verification failed."),

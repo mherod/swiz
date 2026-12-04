@@ -171,7 +171,7 @@ describe("identity verification deadlines", () => {
     }
   }, 12_000)
 
-  test("an expired transport or open circuit cannot allow an unverified identity", async () => {
+  test("an expired transport or open circuit defers identity verification", async () => {
     const savedNoDaemon = process.env.SWIZ_NO_DAEMON
     process.env.SWIZ_NO_DAEMON = ""
     const circuitPath = join(await temp.create(), "circuit.json")
@@ -195,10 +195,8 @@ describe("identity verification deadlines", () => {
         })
         expect(result.kind).toBe("response")
         if (result.kind === "response") {
-          expect(result.response.hookSpecificOutput?.permissionDecision).toBe("deny")
-          expect(result.response.hookSpecificOutput?.permissionDecisionReason).toContain(
-            "remains unverified"
-          )
+          expect(result.response.hookSpecificOutput?.permissionDecision).not.toBe("deny")
+          expect(result.response.hookSpecificOutput?.additionalContext).toContain("fail-open")
         }
       }
     } finally {

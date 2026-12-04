@@ -1,10 +1,5 @@
 import { z } from "zod"
-import {
-  GH_CALL_LIMIT_EXIT_CODE,
-  GhCallLimitReached,
-  githubVerificationCooldownMessage,
-} from "./gh-call-window.ts"
-import { OFFLINE_SIGNERS, signingGit } from "./git-offline-signing.ts"
+import { OFFLINE_SIGNERS, signingGit, verifyOfflineCommit } from "./git-offline-signing.ts"
 import { verifyUploadedCommitSignatures } from "./git-signing.ts"
 import {
   githubIdentities,
@@ -12,6 +7,7 @@ import {
   type IdentityOptions,
   identityCommandOutput,
 } from "./github-identity.ts"
+import { isGithubIncidentError } from "./github-incident.ts"
 
 const oid = /^(?:[a-f\d]{40}|[a-f\d]{64})$/
 const zero = /^0+$/
@@ -93,15 +89,16 @@ export async function verifyOfflinePush(
   url: string,
   input: string,
   options: IdentityOptions
-): Promise<void> {
+): Promise<boolean> {
   const updates = refUpdates(input)
-  if (!updates.tips.size) return
+  if (!updates.tips.size) return false
   const enrolled = await signingGit(options, ["config", "--local", "--get-all", OFFLINE_SIGNERS])
   const signers = identityCommandOutput(enrolled, "Read repository offline signing identities")
     .split("\n")
     .map((item) => signerSchema.parse(JSON.parse(item)))
   const commits = await outgoingCommits(url, updates, options)
   const destination = await githubRemoteHost(url, options)
+  let deferred = false
   for (const [email, host] of signers) {
     const shas = commits.get(email)
     if (!shas) continue
@@ -115,25 +112,28 @@ export async function verifyOfflinePush(
         GIT_NO_REPLACE_OBJECTS: "1",
       },
     }
-    const account = await githubIdentities.resolve(["--hostname", destination ?? host], scoped)
-    await verifyUploadedCommitSignatures(account, scoped, shas)
+    try {
+      const account = await githubIdentities.resolve(["--hostname", destination ?? host], scoped)
+      await verifyUploadedCommitSignatures(account, scoped, shas)
+    } catch (error) {
+      if (!isGithubIncidentError(error)) throw error
+      for (const sha of shas) await verifyOfflineCommit(scoped, sha)
+      deferred = true
+    }
   }
+  return deferred
 }
 
 if (import.meta.main) {
   const url = process.argv[3]
   void (async () => {
     if (!url) throw new Error("Expected Git's pre-push destination URL.")
-    await verifyOfflinePush(url, await Bun.stdin.text(), { cwd: process.cwd() })
-  })().catch((error: Error) => {
-    if (error instanceof GhCallLimitReached) {
+    if (await verifyOfflinePush(url, await Bun.stdin.text(), { cwd: process.cwd() }))
       process.stderr.write(
-        `${githubVerificationCooldownMessage("Publishing enrolled signatures")}\n`
+        "GitHub API verification is unavailable; outgoing signatures verified locally. GitHub account and uploaded-key verification is deferred.\n"
       )
-      process.exitCode = GH_CALL_LIMIT_EXIT_CODE
-    } else {
-      process.stderr.write(`Push blocked: ${error.message}\n`)
-      process.exitCode = 1
-    }
+  })().catch((error: Error) => {
+    process.stderr.write(`Push blocked: ${error.message}\n`)
+    process.exitCode = 1
   })
 }

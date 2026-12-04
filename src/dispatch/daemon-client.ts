@@ -272,14 +272,14 @@ async function probeDaemonHealth({ origin, send, deadline }: DispatchTransport):
   }
 }
 
-function preserveIdentityTimeoutDenial(
+function preserveIdentityTimeoutAdvisory(
   result: DaemonDispatchResult,
   canonicalEvent: string,
   payloadStr: string
 ): DaemonDispatchResult {
   if (result.kind !== "timeout") return result
-  const denial = unverifiedIdentityResponse(canonicalEvent, payloadStr)
-  return denial ? { kind: "response", response: denial } : result
+  const advisory = unverifiedIdentityResponse(canonicalEvent, payloadStr)
+  return advisory ? { kind: "response", response: advisory } : result
 }
 
 async function retryIdentityDispatch(
@@ -337,7 +337,7 @@ export async function tryDaemonDispatch(
       return { kind: "response", response: unavailable }
     if (result.kind === "response") lastDaemonFailureAt = 0
     if (circuitPath && entry) await settleCircuit(circuitPath, entry, result.kind)
-    return preserveIdentityTimeoutDenial(result, canonicalEvent, payloadStr)
+    return preserveIdentityTimeoutAdvisory(result, canonicalEvent, payloadStr)
   }
   if (!inBackoff && entry?.mode !== "open") return send()
   const skipped: DaemonDispatchResult = inBackoff

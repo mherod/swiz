@@ -100,20 +100,12 @@ async function transportUrls(request: GitTransport, options: IdentityOptions): P
   return identityCommandOutput(result, "Resolve Git transport").split("\n").filter(Boolean)
 }
 
-async function sshDestination(
-  url: string,
-  push: boolean,
-  options: IdentityOptions
-): Promise<boolean> {
+async function sshDestination(url: string, options: IdentityOptions): Promise<boolean> {
   if (!/^(?:ssh:\/\/|(?:[^/:\s]+@)?[^/:\s]+:[^/])/.test(url)) return false
   const remote = parseRemoteUrl(url)
   if (!remote || !(await githubRemoteHost(url, options))) return false
   if (!/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(remote.slug))
     throw new Error("Cannot verify the repository owner of the SSH destination.")
-  if (push && remote.slug.split("/")[0]?.toLowerCase() === "openai")
-    throw new Error(
-      "Pushes to OpenAI repositories require HTTPS and live GitHub account verification."
-    )
   return true
 }
 
@@ -123,9 +115,7 @@ export async function usesGithubSsh(
   options: IdentityOptions
 ): Promise<boolean> {
   const urls = await transportUrls(request, options)
-  const ssh = await Promise.all(
-    urls.map((url) => sshDestination(url, request.command === "push", options))
-  )
+  const ssh = await Promise.all(urls.map((url) => sshDestination(url, options)))
   if (ssh.length && ssh.every(Boolean)) return true
   if (request.offline) {
     if (urls.some((url) => url.startsWith("https://"))) {

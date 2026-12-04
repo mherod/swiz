@@ -1,6 +1,7 @@
 import { LRUCache } from "lru-cache"
 import { ghJson } from "../../../git-helpers.ts"
 import { githubIdentityCacheKey } from "../../../github-identity.ts"
+import { withGithubIncidents } from "../../../github-incident.ts"
 
 export const GH_QUERY_TTL_MS = 20_000
 
@@ -40,7 +41,7 @@ export class GhQueryCache {
       return { hit: true, value: entry.value }
     }
     this._misses++
-    const value = await this.fetcher(args, cwd)
+    const value = await withGithubIncidents(() => this.fetcher(args, cwd))
     this.entries.set(k, { value, expiresAt: Date.now() + Math.max(0, ttlMs) })
     return { hit: false, value }
   }

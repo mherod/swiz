@@ -137,7 +137,7 @@ test("the literal fetch uses only its named saved credential after an API timeou
   await expect(
     configuredOriginAccount({ cwd }, origin, "credential", { host: "github.com" })
   ).rejects.toThrow("changed")
-  expect((await result("git push origin main"))?.permissionDecision).toBe("deny")
+  expect((await result("git push origin main"))?.permissionDecision).toBe("allow")
 })
 
 test("successful named checks retain live login and committer-email verification", async () => {
@@ -150,9 +150,15 @@ test("successful named checks retain live login and committer-email verification
   expect(seen).toEqual(["/user", "/user/emails"])
 })
 
-test.each([401, 403, 404, 503])("HTTP %i never authorizes a named fetch", async (status) => {
+test.each([401, 403, 404])("HTTP %i never authorizes a named fetch", async (status) => {
   api(() => Response.json({ message: "Request rejected" }, { status }))
   expect((await result())?.permissionDecision).toBe("deny")
+})
+
+test("HTTP 503 defers the hook without authorizing a credential", async () => {
+  api(() => Response.json({ message: "Service unavailable" }, { status: 503 }))
+  await expect(configuredOriginAccount({ cwd }, origin, "native")).rejects.toThrow("HTTP 503")
+  expect((await result())?.permissionDecision).toBe("allow")
 })
 
 test("a wrong account or unverified email blocks, including a denial followed by a timeout", async () => {
@@ -195,10 +201,11 @@ test("a generic username never selects an account; a noreply login can select it
   expect((await result())?.permissionDecision).toBe("allow")
 })
 
-test("the global budget and unrelated cooldowns still stop transport fallback", async () => {
+test("the global budget defers the hook without authorizing transport credentials", async () => {
   api(timeout)
   for (let i = 0; i < 100; i++) reserveGhCall()
-  expect((await result())?.permissionDecision).toBe("deny")
+  expect((await result())?.permissionDecision).toBe("allow")
+  await expect(configuredOriginAccount({ cwd }, origin, "native")).rejects.toThrow("call limit")
   expect(getGhCallWindowStats().used).toBe(100)
 })
 

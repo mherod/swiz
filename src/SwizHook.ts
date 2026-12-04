@@ -28,8 +28,8 @@ import {
   shouldCaptureIncomingPayloads,
   writeIncomingDispatchCapture,
 } from "./dispatch/incoming-capture.ts"
-import { GhCallLimitReached, withGhCallLimit } from "./gh-call-window.ts"
 import { deferGithubAdviceHook } from "./github-advisories.ts"
+import { isGithubIncidentError, withGithubIncidents } from "./github-incident.ts"
 import { rephraseHookMessage } from "./hook-message-rephrasing.ts"
 import {
   type FileEditHookInput,
@@ -49,7 +49,6 @@ import {
   messageFromUnknownError,
 } from "./utils/hook-json-helpers.ts"
 import {
-  hsoPostToolUseDenyBlock,
   hsoPreToolUseAllow,
   hsoPreToolUseAllowContextual,
   hsoPreToolUseDeny,
@@ -159,7 +158,7 @@ async function emitHookOutputIfNonEmpty(output: SwizHookOutput): Promise<void> {
   exitWithHookObject(stripInternalDispatchFields(output))
 }
 
-/** Abort only the hook that needed GitHub. A skipped precondition cannot authorize its tool. */
+/** Fail open when a hook hits a GitHub API incident (timeout, outage, or shared cooldown). */
 export async function runSwizHook<T>(
   hook: SwizHook<T>,
   input: T,
@@ -167,16 +166,15 @@ export async function runSwizHook<T>(
 ): Promise<SwizHookOutput> {
   if (await deferGithubAdviceHook(hook.name, input)) return {}
   try {
-    return await withGhCallLimit(() => hook.run(input, context))
+    return await withGithubIncidents(() => hook.run(input, context))
   } catch (error) {
-    if (!(error instanceof GhCallLimitReached)) throw error
+    if (!isGithubIncidentError(error)) throw error
     const reason = hook.githubCooldownReason?.(input)
-    if (hook.event === "preToolUse" && reason) return preToolUseDeny(reason)
+    if (hook.event === "preToolUse" && reason)
+      return preToolUseAllowWithContext("", reason, { rephrase: false })
     if (hook.event === "postToolUse" && reason)
-      return { decision: "block", reason, hookSpecificOutput: hsoPostToolUseDenyBlock(reason) }
-    return hook.event === "preToolUse"
-      ? { suppressOutput: true, hookSpecificOutput: hsoPreToolUseDeny("") }
-      : {}
+      return buildContextHookOutput("PostToolUse", reason, { rephrase: false })
+    return {}
   }
 }
 
@@ -505,7 +503,7 @@ export interface SwizHookRunContext {
  *   ToolHookInput envelope. Use event-specific aliases for narrower types.
  */
 export interface SwizHook<TInput = ToolHookInput> extends SwizHookMeta {
-  /** Explain a mandatory check when the shared GitHub cooldown prevents verification. */
+  /** Explain deferred verification when a GitHub incident prevents a check. */
   githubCooldownReason?(input: TInput): string | undefined
   /**
    * Execute the hook logic.

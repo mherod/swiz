@@ -73,7 +73,7 @@ export const ghCommand: Command = {
     if (args[0] === "--enable-offline-signing") {
       const email = await prepareOfflineSigning(options)
       console.log(
-        `Offline signing enabled for ${email}. Use git commit -S. GitHub verification is required before push.`
+        `Offline signing enabled for ${email}. Use git commit -S. Outgoing signatures are verified locally during GitHub API incidents; uploaded-key verification is deferred.`
       )
       return
     }

@@ -222,14 +222,16 @@ async function runLocalFallbackWithinBudget(
   if (outcome !== null) return outcome
   // The caller exits next, so the abandoned run cannot write a second response.
   local.catch(() => {})
-  const identityDenial = unverifiedIdentityResponse(canonicalEvent, payloadStr)
+  const identityFallback = unverifiedIdentityResponse(canonicalEvent, payloadStr)
   process.stderr.write(
     `swiz local dispatch for ${canonicalEvent} exceeded its remaining ${Math.round(remainingMs)}ms; ` +
-      (identityDenial ? "blocking unverified identity\n" : "allowing without waiting further\n")
+      (identityFallback
+        ? "allowing fail-open after identity timeout\n"
+        : "allowing without waiting further\n")
   )
   const { didWriteDispatchResponse } = await import("../dispatch/cli-output.ts")
   if (!didWriteDispatchResponse())
-    process.stdout.write(`${JSON.stringify(identityDenial ?? guidance ?? {})}\n`)
+    process.stdout.write(`${JSON.stringify(identityFallback ?? guidance ?? {})}\n`)
   return null
 }
 

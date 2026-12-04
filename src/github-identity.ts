@@ -457,7 +457,9 @@ export class GithubIdentityResolver {
     } catch (error) {
       if (this.cache.get(key)?.account === account) this.cache.delete(key)
       if (error instanceof GithubConnectionError)
-        throw new Error(`GitHub identity verification is unavailable. ${error.message}`)
+        throw new GithubConnectionError(
+          `GitHub identity verification is unavailable. ${error.message}`
+        )
       throw error
     }
   }

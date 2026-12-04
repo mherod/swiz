@@ -1,6 +1,14 @@
 import { abortGhCall, recordGhIncident, reserveGhCall } from "./gh-call-window.ts"
 import { acquireGhSlot, observeGhRateLimitHeaders } from "./gh-rate-limit.ts"
 import { observeGithubResponse, parseRetryAfter } from "./gh-response.ts"
+import {
+  GithubConnectionError,
+  GithubIncidentError,
+  GithubTimeoutError,
+  noteGithubIncident,
+} from "./github-incident.ts"
+
+export { GithubConnectionError, GithubIncidentError, GithubTimeoutError }
 
 export interface GithubCredentials {
   host: string
@@ -65,10 +73,10 @@ function requestHeaders(token: string, extra?: Headers): Headers {
 function timeout(request: GithubRequest): never {
   if (request.onTimeout) return request.onTimeout()
   if (recordGhIncident("GitHub request timeout", false)) abortGhCall()
-  throw new Error("The GitHub API request timed out.")
+  const error = new GithubTimeoutError("The GitHub API request timed out.")
+  noteGithubIncident(error)
+  throw error
 }
-
-export class GithubConnectionError extends Error {}
 
 function transportTimedOut(error: Error): boolean {
   if (!(error instanceof Error)) return false
@@ -81,7 +89,9 @@ function requestFailure(request: GithubRequest, signal: AbortSignal, error: Erro
     request.signal.throwIfAborted()
   if (signal.aborted || transportTimedOut(error)) return timeout(request)
   if (recordGhIncident("GitHub connection failure", false)) abortGhCall()
-  throw new GithubConnectionError("Could not connect to the GitHub API.")
+  const unavailable = new GithubConnectionError("Could not connect to the GitHub API.")
+  noteGithubIncident(unavailable)
+  throw unavailable
 }
 
 function responseError(response: Response, body: string, graphql: boolean): string | undefined {

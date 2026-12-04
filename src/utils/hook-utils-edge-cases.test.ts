@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test"
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -8,6 +8,8 @@ import { dirname, join } from "node:path"
 // process.cwd() unreliable for git-repo detection tests.
 const REPO_ROOT = dirname(dirname(dirname(import.meta.path)))
 
+import { setGhCallWindowForTests } from "../gh-call-window.ts"
+import { observeGhRateLimitHeaders, resetGhRateLimitStateForTests } from "../gh-rate-limit.ts"
 import {
   gh,
   ghJsonViaDaemon as ghJson,
@@ -16,6 +18,7 @@ import {
   isGitHubRemote,
   isGitRepo,
 } from "../git-helpers.ts"
+import { githubIdentities } from "../github-identity.ts"
 import { skillAdvice, skillExists } from "../skill-utils.ts"
 import {
   isCodeChangeTool,
@@ -109,7 +112,42 @@ describe("git() with malformed inputs", () => {
 
 // ─── gh() edge cases ────────────────────────────────────────────────────────
 
+function isolateLocalGhCommands(): void {
+  let restoreIdentity = (): void => {}
+  let savedNoDaemon: string | undefined
+  beforeEach(() => {
+    savedNoDaemon = process.env.SWIZ_NO_DAEMON
+    process.env.SWIZ_NO_DAEMON = "1"
+    setGhCallWindowForTests(":memory:")
+    resetGhRateLimitStateForTests()
+    observeGhRateLimitHeaders({
+      "x-ratelimit-remaining": "100",
+      "x-ratelimit-reset": String(Math.ceil(Date.now() / 1000) + 60),
+    })
+    // These cases exercise local argument/output handling, without remote identity lookups.
+    const identity = spyOn(githubIdentities, "resolve").mockResolvedValue({
+      host: "github.com",
+      login: "fixture",
+      email: "fixture@example.test",
+      environment: (base = {}) => base,
+      api: async () => {
+        throw new Error("Local CLI input tests must not call the GitHub API")
+      },
+    })
+    restoreIdentity = () => identity.mockRestore()
+  })
+  afterEach(() => {
+    restoreIdentity()
+    setGhCallWindowForTests()
+    resetGhRateLimitStateForTests()
+    if (savedNoDaemon === undefined) delete process.env.SWIZ_NO_DAEMON
+    else process.env.SWIZ_NO_DAEMON = savedNoDaemon
+  })
+}
+
 describe("gh() with malformed inputs", () => {
+  isolateLocalGhCommands()
+
   it("returns empty string for nonexistent cwd", async () => {
     const result = await gh(["version"], "/nonexistent/path/that/does/not/exist")
     // gh may or may not care about cwd depending on the subcommand
@@ -139,6 +177,8 @@ describe("gh() with malformed inputs", () => {
 })
 
 describe("ghJson() with malformed inputs", () => {
+  isolateLocalGhCommands()
+
   it("returns null for invalid gh subcommand", async () => {
     const result = await ghJson<string>(["not-a-real-command-xyz"], process.cwd())
     expect(result).toBe(null)

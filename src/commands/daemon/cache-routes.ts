@@ -8,6 +8,7 @@
 
 import type { LRUCache } from "lru-cache"
 import { GhCallLimitReached } from "../../gh-call-window.ts"
+import { isGithubIncidentError } from "../../github-incident.ts"
 import { getIssueStoreReader } from "../../issue-store.ts"
 import type { CiWatchRegistry } from "./ci-watch-registry.ts"
 import { readProjectRequestCwd, registerProjectAndTouch } from "./route-helpers.ts"
@@ -42,7 +43,10 @@ export interface CacheRoutesContext {
   watchers: FileWatcherRegistry
 }
 
-async function handleGhQuery(req: Request, ctx: CacheRoutesContext): Promise<Response> {
+export async function handleGhQuery(
+  req: Request,
+  ctx: Pick<CacheRoutesContext, "ghCache" | "touchProject" | "registerProjectWatchers">
+): Promise<Response> {
   const body = (await req.json().catch(() => null)) as {
     args?: string[]
     cwd?: string
@@ -55,11 +59,13 @@ async function handleGhQuery(req: Request, ctx: CacheRoutesContext): Promise<Res
     )
   }
   const projectCwd = (await registerProjectAndTouch(ctx, body.cwd)) ?? body.cwd
-  const ttlMs = typeof body?.ttlMs === "number" ? body.ttlMs : GH_QUERY_TTL_MS
+  const ttlMs = typeof body.ttlMs === "number" ? body.ttlMs : GH_QUERY_TTL_MS
   try {
     return Response.json(await ctx.ghCache.get(body.args, projectCwd, ttlMs))
   } catch (error) {
     if (error instanceof GhCallLimitReached) return new Response(null, { status: 429 })
+    if (isGithubIncidentError(error))
+      return new Response(null, { status: 503, headers: { "X-Swiz-Github-Incident": "1" } })
     throw error
   }
 }

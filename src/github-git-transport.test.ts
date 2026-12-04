@@ -18,7 +18,7 @@ import {
 import { useTempDir } from "./utils/test-utils.ts"
 
 const temporary = useTempDir("swiz-git-transport-")
-const https = "https://github.com/openai/fixture.git"
+const https = "https://github.com/example-org/fixture.git"
 const ssh = "git@github.com:fixture/fixture.git"
 const launcher = "sh '/skills/scripts/github-delivery.sh'"
 let cwd: string
@@ -58,9 +58,11 @@ test("post-tool keeps the committed SHA and reports missing signature verificati
       {}
     )
   const output = hookOutputSchema.parse(await post("git commit -m saved"))
-  expect(output.decision).toBe("block")
-  expect(output.reason).toContain(`swiz gh --verify-signature ${sha}`)
-  expect(output.reason).toContain("unavailable")
+  expect(output.decision).toBeUndefined()
+  expect(output.hookSpecificOutput?.additionalContext).toContain(
+    `swiz gh --verify-signature ${sha}`
+  )
+  expect(output.hookSpecificOutput?.additionalContext).toContain("unavailable")
   expect(await post("git status")).toEqual({})
   expect(lookup).toHaveBeenCalledTimes(1)
 })
@@ -126,7 +128,7 @@ test("a distinct SSH push URL never qualifies an HTTPS fetch", async () => {
   await git("remote", "set-url", "--push", "origin", ssh)
   recordGhIncident("HTTP 503", true)
   expect((await check("git fetch origin")).hookSpecificOutput?.permissionDecisionReason).toMatch(
-    /Git fetch requires live GitHub verification.*Retry after /
+    /Git fetch: GitHub verification is unavailable; proceeding fail-open.*Retry after /
   )
   expect(lookup).toHaveBeenCalledTimes(1)
   expect(
@@ -137,22 +139,22 @@ test("a distinct SSH push URL never qualifies an HTTPS fetch", async () => {
     "deny"
   )
   expect(lookup).toHaveBeenCalledTimes(1)
-  expect((await check("swiz gh pr list")).suppressOutput).toBe(true)
+  expect(await check("swiz gh pr list")).toEqual({})
 })
 
-test("an unavailable account proof holds the HTTPS fetch and gives one fetch-specific retry", async () => {
+test("an unavailable account proof defers HTTPS verification with a fetch-specific advisory", async () => {
   await git("remote", "set-url", "origin", https)
   lookup.mockRejectedValueOnce(new GithubIdentityTimeout(true))
-  const denied = (await check("git fetch origin")).hookSpecificOutput
-  expect(denied?.permissionDecision).toBe("deny")
-  expect(denied?.permissionDecisionReason).toContain("GitHub API request timed out")
-  expect(denied?.permissionDecisionReason).toContain("Retry the original fetch")
-  expect(denied?.permissionDecisionReason).toContain("confirmed GitHub login")
-  expect(denied?.permissionDecisionReason).not.toContain("--check-signing")
+  const advisory = (await check("git fetch origin")).hookSpecificOutput
+  expect(advisory?.permissionDecision).toBe("allow")
+  expect(advisory?.additionalContext).toContain("GitHub verification is unavailable")
+  expect(advisory?.additionalContext).toContain("proceeding fail-open")
+  expect(advisory?.additionalContext).toContain("configured credential checks")
+  expect(advisory?.additionalContext).not.toContain("--check-signing")
   const fetchAndPush = "git fetch origin && git push origin HEAD"
   lookup.mockRejectedValueOnce(new GithubIdentityTimeout(true))
   const compoundTimeout = (await check(fetchAndPush)).hookSpecificOutput
-  expect(compoundTimeout?.permissionDecision).toBe("deny")
+  expect(compoundTimeout?.permissionDecision).toBe("allow")
   expect(compoundTimeout?.permissionDecisionReason).not.toContain("original fetch")
   const deadline = unverifiedIdentityResponse(
     "preToolUse",
@@ -162,21 +164,21 @@ test("an unavailable account proof holds the HTTPS fetch and gives one fetch-spe
       tool_input: { command: "git fetch origin" },
     })
   )
-  expect(hookOutputSchema.parse(deadline).hookSpecificOutput?.permissionDecisionReason).toContain(
-    "Retry the original fetch"
-  )
+  const deadlineAdvisory = hookOutputSchema.parse(deadline).hookSpecificOutput
+  expect(deadlineAdvisory?.permissionDecision).not.toBe("deny")
+  expect(deadlineAdvisory?.additionalContext).toContain("timed out before the dispatch deadline")
   recordGhIncident("GitHub identity verification timeout", true)
   const limited = (await check("git fetch origin")).hookSpecificOutput
-  expect(limited?.permissionDecision).toBe("deny")
+  expect(limited?.permissionDecision).toBe("allow")
   expect(limited?.permissionDecisionReason).toContain("Retry after")
-  expect(limited?.permissionDecisionReason).toContain("original fetch")
+  expect(limited?.additionalContext).toContain("configured credential checks")
   expect(limited?.permissionDecisionReason).not.toContain("--identity")
   const offline = (await check(`${launcher} git --offline fetch origin`)).hookSpecificOutput
   expect(offline?.permissionDecision).toBe("deny")
   expect(offline?.permissionDecisionReason).toContain("without --offline")
   expect(offline?.permissionDecisionReason).not.toContain("Retry the original fetch")
   const compound = (await check(fetchAndPush)).hookSpecificOutput
-  expect(compound?.permissionDecision).toBe("deny")
+  expect(compound?.permissionDecision).toBe("allow")
   expect(compound?.permissionDecisionReason).not.toContain("original fetch")
 })
 
@@ -197,14 +199,30 @@ test("HTTPS credentials are supplied only for the verified account Git requested
   expect(await githubCredential("get", `${request}\n`)).toBe(verified)
 })
 
-test("Git's effective push URLs retain organization policy and enrolled verification", async () => {
+test("Git's effective push URLs retain transport checks and enrolled verification for any owner", async () => {
   await git("remote", "set-url", "--add", "--push", "origin", ssh)
-  await git("remote", "set-url", "--add", "--push", "origin", "git@github.com:OpenAI/fixture.git")
+  await git(
+    "remote",
+    "set-url",
+    "--add",
+    "--push",
+    "origin",
+    "git@github.com:Example-Org/fixture.git"
+  )
+  expect(
+    (await check(`${launcher} git --offline push origin HEAD`)).hookSpecificOutput
+      ?.permissionDecision
+  ).not.toBe("deny")
+  await git("remote", "set-url", "--add", "--push", "origin", https)
   expect(
     (await check(`${launcher} git --offline push origin HEAD`)).hookSpecificOutput
       ?.permissionDecisionReason
-  ).toContain("require HTTPS")
-  await git("config", "url.https://github.com/openai/.pushInsteadOf", "git@github.com:rewritten/")
+  ).toContain("uses HTTPS")
+  await git(
+    "config",
+    "url.https://github.com/example-org/.pushInsteadOf",
+    "git@github.com:rewritten/"
+  )
   expect(
     (await check(`${launcher} git --offline push git@github.com:rewritten/fixture.git HEAD`))
       .hookSpecificOutput?.permissionDecisionReason

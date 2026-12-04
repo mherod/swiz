@@ -33,7 +33,7 @@ describe("daemonClientTimeoutMs", () => {
 describe("runThinDispatch daemon timeout", () => {
   test.each([
     0, 3_000,
-  ])("local identity fallback preserves a denial after %ims daemon delay", async (daemonDelayMs) => {
+  ])("local identity fallback respects the remaining budget after %ims daemon delay", async (daemonDelayMs) => {
     const tempDir = await mkdtemp(join(tmpdir(), "swiz-identity-fallback-"))
     tempDirs.push(tempDir)
     const preload = join(tempDir, "slow-identity.ts")
@@ -93,9 +93,15 @@ spyOn(execution, "executeDispatch").mockImplementation(async () => {
       await proc.exited
       expect(proc.exitCode).toBe(0)
       expect(stderr).not.toContain("allowing without waiting")
-      expect(JSON.parse(stdout.trim()).hookSpecificOutput.permissionDecision).toBe("deny")
+      const response = JSON.parse(stdout.trim())
+      if (daemonDelayMs) {
+        expect(response.hookSpecificOutput.permissionDecision).not.toBe("deny")
+        expect(response.hookSpecificOutput.additionalContext).toContain("fail-open")
+        expect(stderr).toContain("allowing fail-open after identity timeout")
+      } else {
+        expect(response.hookSpecificOutput.permissionDecision).toBe("deny")
+      }
       expect(performance.now() - started).toBeLessThan(11_000)
-      if (daemonDelayMs) expect(stderr).toContain("blocking unverified identity")
     } finally {
       await server.stop(true)
     }
