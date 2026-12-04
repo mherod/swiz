@@ -1,9 +1,12 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test"
-import { mkdir, mkdtemp, rm } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import posttool from "../hooks/posttooluse-github-identity.ts"
 import pretool from "../hooks/pretooluse-github-identity.ts"
+import { recordGhIncident, setGhCallWindowForTests } from "./gh-call-window.ts"
+import { checkOfflinePushHook } from "./git-offline-signing.ts"
 import { signingPostflight, signingPreflight, type UploadedSigningKey } from "./git-signing.ts"
+import { githubInvocations } from "./github-hook-identity.ts"
 import {
   configureGithubCredentialHelper,
   type GithubAccount,
@@ -13,10 +16,30 @@ import {
   runIdentityCommand,
 } from "./github-identity.ts"
 import { TMP_ROOT } from "./temp-paths.ts"
+import { writeGithubFetchPreload } from "./utils/github-auth-fixture.ts"
 import { quotePosixShellArg } from "./utils/shell-patterns.ts"
 
 const gpg = Bun.which("gpg")
+const composableHooks =
+  Bun.spawnSync([
+    "git",
+    "-c",
+    "hook.swiz-capability.command=git version",
+    "-c",
+    "hook.swiz-capability.event=pre-push",
+    "hook",
+    "list",
+    "pre-push",
+  ]).exitCode === 0
 const integration = gpg ? describe : describe.skip
+
+test("only signing flags on the commit itself select offline signing for enrolled committers", () => {
+  expect(githubInvocations("git commit -S -m saved", "/work", {})[0]?.explicitSigning).toBe(true)
+  for (const command of ["git commit -m '-S'", "git commit -- -S"])
+    expect(githubInvocations(command, "/work", {})[0]?.explicitSigning).toBe(false)
+  expect(() => githubInvocations("git commit -S --no-gpg-sign", "/work", {})).toThrow()
+  expect(githubInvocations("swiz gh --enable-offline-signing", "/work", {})).toEqual([])
+})
 
 integration("real OpenPGP identity pre/postflight", () => {
   let directory: string
@@ -237,4 +260,140 @@ integration("real OpenPGP identity pre/postflight", () => {
       await rm(`${configPath}.lock`)
     }
   })
+
+  test.skipIf(!composableHooks)(
+    "signs offline and verifies the exact outgoing history before a real Git push",
+    async () => {
+      const repo = join(directory, "offline")
+      const bare = join(directory, "published.git")
+      await mkdir(repo)
+      const env: NodeJS.ProcessEnv = {
+        ...options.env,
+        HOME: repo,
+        GH_CONFIG_DIR: join(repo, "gh-config"),
+        GH_HOST: "github.com",
+        GH_TOKEN: "fixture-credential",
+        GIT_COMMITTER_EMAIL: account.email,
+      }
+      const git = (args: string[]) => runIdentityCommand(["git", ...args], { cwd: repo, env })
+      const ok = async (...args: string[]) => identityCommandOutput(await git(args), args[0]!)
+      await ok("init", "--quiet", "-b", "main")
+      await ok("init", "--bare", "--quiet", bare)
+      await ok("remote", "add", "origin", "https://github.com/fixture/repo.git")
+      await ok("config", "user.name", "Signing Fixture")
+      await ok("config", "user.email", account.email)
+      await ok("config", "user.signingkey", fingerprint)
+      await ok("config", "gpg.program", gpg!)
+      const managed = join(repo, "managed-hooks")
+      await mkdir(managed)
+      const existingHookLog = join(repo, "existing-hook-input")
+      await Bun.write(
+        join(managed, "pre-push"),
+        `#!/bin/sh\ncat >> ${quotePosixShellArg(existingHookLog)}\n`
+      )
+      await chmod(join(managed, "pre-push"), 0o755)
+      await ok("config", "core.hooksPath", managed)
+      const existingHook = await ok("hook", "list", "pre-push")
+      expect(existingHook).toBeTruthy()
+      const enrollmentHome = join(repo, "enrollment-home")
+      setGhCallWindowForTests(join(enrollmentHome, ".cache", "swiz", "gh-calls.db"))
+      try {
+        expect(recordGhIncident("HTTP 429", true)).toBe(true)
+        const result = await runIdentityCommand(
+          [
+            process.execPath,
+            join(import.meta.dir, "../index.ts"),
+            "gh",
+            "--enable-offline-signing",
+          ],
+          {
+            cwd: repo,
+            env: { ...env, HOME: enrollmentHome, SWIZ_DIRECT: "1", SWIZ_NO_DAEMON: "1" },
+          }
+        )
+        expect(identityCommandOutput(result, "Enable offline signing during cooldown")).toContain(
+          account.email
+        )
+      } finally {
+        setGhCallWindowForTests()
+      }
+      const command = `GNUPGHOME=${quotePosixShellArg(env.GNUPGHOME!)} GIT_CONFIG_GLOBAL=${quotePosixShellArg(env.GIT_CONFIG_GLOBAL!)} GIT_CONFIG_NOSYSTEM=1 GIT_COMMITTER_EMAIL=${account.email} git commit -S -m offline`
+      const input = { cwd: repo, tool_name: "Bash", tool_input: { command } }
+      const resolver = spyOn(githubIdentities, "resolve").mockRejectedValue(
+        new Error("Unexpected GitHub request while committing offline")
+      )
+      let commit: string
+      try {
+        expect(JSON.stringify(await pretool.run(input))).toContain("Local OpenPGP signing selected")
+        expect(JSON.stringify(await pretool.run(input))).toContain("Local OpenPGP signing selected")
+        await ok("commit", "-S", "--allow-empty", "-m", "offline")
+        commit = await ok("rev-parse", "HEAD")
+        expect(
+          JSON.stringify(await posttool.run({ ...input, tool_response: { sha: commit } }))
+        ).toContain(`Commit ${commit} has a valid local OpenPGP signature`)
+        expect(resolver).not.toHaveBeenCalled()
+      } finally {
+        resolver.mockRestore()
+      }
+      expect(await ok("config", "core.hooksPath")).toBe(join(repo, "managed-hooks"))
+      expect((await ok("config", "--get-all", "swiz.offlineSigner")).split("\n")).toHaveLength(1)
+      expect(await ok("hook", "list", "pre-push")).toContain("swiz-offline-signatures")
+      expect(await ok("hook", "list", "pre-push")).toContain(existingHook)
+      await expect(checkOfflinePushHook({ cwd: repo, env }, [])).resolves.toBeUndefined()
+      await expect(
+        checkOfflinePushHook({ cwd: repo, env, gitArgs: ["-c", "hook.pre-push.enabled=false"] }, [])
+      ).rejects.toThrow("pre-push")
+      const cmdKey = "hook.swiz-offline-signatures.command"
+      const registered = await ok("config", cmdKey)
+      expect(registered).toContain("git-offline-push.ts")
+      // The disposable hook invokes the installed verifier with only the upstream API transport replaced.
+      const keysFile = join(repo, "fixture-uploaded-keys.json")
+      const preload = await writeGithubFetchPreload(
+        repo,
+        account.login,
+        account.email,
+        `async url => {
+          const keys = await Bun.file(${JSON.stringify(keysFile)}).json()
+          if (keys === "outage") return new Response("unavailable", { status: 503 })
+          if (url.pathname.endsWith("/gpg_keys")) return Response.json(keys)
+        }`
+      )
+      await ok(
+        "config",
+        cmdKey,
+        registered.replace(
+          "--no-env-file",
+          `--preload ${quotePosixShellArg(preload)} --no-env-file`
+        )
+      )
+      await Bun.write(keysFile, JSON.stringify("outage"))
+      let push = await git(["push", bare, "HEAD:refs/heads/topic"])
+      expect(push.exitCode).not.toBe(0)
+      expect(push.stderr).toContain("verification is unavailable")
+      expect(await ok("ls-remote", "--refs", bare)).toBe("")
+      await Bun.write(keysFile, "[]")
+      push = await git(["push", bare, "HEAD:refs/heads/topic"])
+      expect(push.exitCode).not.toBe(0)
+      expect(push.stderr).toContain("No usable uploaded")
+      expect(await ok("ls-remote", "--refs", bare)).toBe("")
+      await Bun.write(keysFile, JSON.stringify(keys))
+      await ok("push", bare, "HEAD:refs/heads/topic")
+      expect(await ok("ls-remote", "--heads", bare)).toContain(commit!)
+      expect(await Bun.file(existingHookLog).text()).toContain(`${commit!} refs/heads/topic`)
+      await ok("tag", "-a", "already-published", "-m", "already published", commit!)
+      await Bun.write(keysFile, "[]")
+      await ok("push", bare, "refs/tags/already-published")
+      await Bun.write(keysFile, JSON.stringify(keys))
+      await ok("commit", "--allow-empty", "-m", "unsigned intermediate")
+      await ok("commit", "-S", "--allow-empty", "-m", "signed tip")
+      push = await git(["push", bare, "HEAD:refs/heads/topic"])
+      expect(push.exitCode).not.toBe(0)
+      expect(push.stderr).toContain("unsigned")
+      expect(await ok("ls-remote", "--heads", bare)).toBe(`${commit!}\trefs/heads/topic`)
+      await ok("tag", "unpublished-tip")
+      expect((await git(["push", bare, "refs/tags/unpublished-tip"])).exitCode).not.toBe(0)
+      expect(await ok("ls-remote", "--tags", bare, "refs/tags/unpublished-tip")).toBe("")
+    },
+    30_000
+  )
 })

@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { GhCallLimitReached, getGhCallWindowStats, reserveGhCall } from "./gh-call-window.ts"
-import { observeGhResult, parseRetryAfter } from "./gh-response.ts"
+import { isGhRequestTimeout, observeGhResult, parseRetryAfter } from "./gh-response.ts"
 
 const start = Date.UTC(2026, 11, 4)
 let clock: ReturnType<typeof spyOn<typeof Date, "now">> | undefined
@@ -9,6 +9,20 @@ afterEach(() => clock?.mockRestore())
 function failure(stderr: string, stdout = ""): void {
   observeGhResult({ exitCode: 1, stderr, stdout }, Boolean(stdout))
 }
+
+test.each([
+  ["gh: HTTP 408: Request Timeout", true],
+  ["gh: Gateway Timeout (HTTP 504)", true],
+  ['Get "https://api.github.com/user": net/http: TLS handshake timeout', true],
+  ['Get "https://api.github.com/user": context deadline exceeded', true],
+  ["dial tcp 192.0.2.1:443: i/o timeout", true],
+  ["HTTP 403: permission denied", false],
+  ['Get "https://api.github.com/timeout": unexpected EOF', false],
+  ["unknown flag: --timeout", false],
+] as const)("recognizes request timeout evidence in %s", (stderr, expected) => {
+  expect(isGhRequestTimeout({ exitCode: 1, stdout: "", stderr })).toBe(expected)
+  expect(isGhRequestTimeout({ exitCode: 0, stdout: stderr, stderr: "" })).toBe(false)
+})
 
 test("two recent transient failures open one rolling cooldown and admit calls at expiry", () => {
   clock = spyOn(Date, "now").mockReturnValue(start)

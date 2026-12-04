@@ -169,13 +169,13 @@ describe("gh-rate-limit", () => {
     restoreSpawn = createMockSpawn("", "", 0, () => {
       spawned = true
     })
-    await acquireGhSlot({ identityProbe: true })
+    await acquireGhSlot({ skipBootstrap: true })
     expect(spawned).toBe(false)
     expect((await getGhRateLimitStats()).remaining).toBe(4999)
     observeGhApiIncludeOutput(includeResponse({ "Retry-After": "60" }))
-    await expect(acquireGhSlot({ identityProbe: true })).rejects.toBeInstanceOf(GhCallLimitReached)
+    await expect(acquireGhSlot({ skipBootstrap: true })).rejects.toBeInstanceOf(GhCallLimitReached)
     await expect(
-      acquireGhSlot({ identityProbe: true, signal: AbortSignal.abort() })
+      acquireGhSlot({ skipBootstrap: true, signal: AbortSignal.abort() })
     ).rejects.toThrow()
     expect(spawned).toBe(false)
   })

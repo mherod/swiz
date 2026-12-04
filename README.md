@@ -773,15 +773,22 @@ swiz doctor clean --project myrepo          # limit Claude cleanup to a specific
 
 ### `swiz gh`
 
-Swiz allows up to 100 `gh` subprocess calls in any rolling 60 seconds per user. The daemon, hooks, CLI, and shell shim share the allowance across repositories. Identity probes, retries, and CI watches each count when they launch `gh`. When the allowance runs out, Swiz skips the call immediately. Foreground GitHub commands exit silently with status 75, and capacity returns as earlier calls reach 60 seconds old.
+Swiz allows up to 100 GitHub calls in any rolling 60 seconds per user. Native HTTP requests and `gh` subprocesses share this allowance across repositories, the daemon, hooks, CLI, and shell shim. Each identity request, page, redirect, and CLI fallback uses a slot. When the allowance runs out, foreground GitHub commands exit silently with status 75. Capacity returns as earlier calls reach 60 seconds old.
 
 Swiz also pauses GitHub calls for 60 seconds after HTTP 429, HTTP 410, or an explicit GitHub quota error. Two HTTP 5xx responses, request timeouts, or GitHub connection failures within one minute trigger the same pause. Swiz honors a longer `Retry-After` or exhausted-quota reset reported by GitHub. Local operations continue, queued issue changes keep their place, and the next eligible GitHub operation runs automatically once the pause expires.
 
-Run GitHub CLI with the account verified for the checkout's effective Git committer email. Swiz's own GitHub subprocesses use the same resolver, including daemon issue synchronization and CI watching. Account selection respects Git config scopes and command-level committer overrides; it never changes `user.email` to fit an available account.
+To sign commits offline, run `swiz gh --enable-offline-signing` once per repository and committer, then use `git commit -S -m "…"`. Enrollment checks the local OpenPGP fingerprint and committer email and registers an additional repository-local Git pre-push hook. This requires Git with support for config-based hooks. Swiz verifies the created commit locally. At push time, Git supplies the outgoing ref updates. The hook checks newly published commits from enrolled email addresses against the live GitHub account and uploaded keys. An outage or verification failure blocks publication.
+
+If a GitHub API request times out during an identity check, Swiz reports that verification is unavailable. Parallel probes for saved accounts count as one timed-out check. A second timeout or another transient GitHub failure within 60 seconds opens the shared cooldown. Local credential timeouts and caller cancellations leave the cooldown unchanged.
+
+`swiz gh` verifies the checkout's effective Git committer email over HTTPS. It reads credentials from the environment or the saved host configuration and uses `gh auth token` to retrieve a saved account's keyring credential when needed. Swiz's GitHub subprocesses use the same identity resolver, including daemon issue synchronization and CI watching.
+
+`swiz gh api` sends REST and GraphQL requests directly. It supports HTTP methods, headers, flat typed and string fields, JSON input, REST pagination, and simple dot-path `--jq` filters. Common `--json` fields on `repo view`, `pr view/list`, and `issue view/list` also use HTTPS. Other commands and options, including extensions, interactive output, templates, complex jq filters, and GraphQL pagination, use the installed `gh` with the verified account. Swiz chooses the transport before executing the command. An HTTP failure never replays a write through the CLI.
 
 ```bash
 swiz gh --identity                 # host, login and effective committer email
-swiz gh pr list --state open       # ordinary gh arguments, scoped credentials
+swiz gh api 'repos/{owner}/{repo}' --jq .full_name
+swiz gh pr list --state open --json number,title,url
 swiz gh --check-signing            # configure/check an existing OpenPGP signing key
 swiz gh --verify-signature <SHA>    # verify an exact created commit
 ```

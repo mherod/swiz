@@ -172,11 +172,11 @@ function consumeBudgetSlot(): void {
  * Known cooldowns immediately skip GitHub work, including identity probes.
  */
 export async function acquireGhSlot(
-  options: { identityProbe?: boolean; signal?: AbortSignal } = {}
+  options: { skipBootstrap?: boolean; signal?: AbortSignal } = {}
 ): Promise<void> {
   options.signal?.throwIfAborted()
   assertGhCallAvailable()
-  if (!options.identityProbe) await ensureBudget()
+  if (!options.skipBootstrap) await ensureBudget()
   const now = Date.now()
   if (!budget || budget.resetAt <= now) setFallbackBudget(now)
   if (retryAfterUntil > now || (budget && budget.remaining <= 0)) abortGhCall()

@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test"
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { githubIdentityShellFixture } from "../src/utils/github-auth-fixture.ts"
+import {
+  githubIdentityShellFixture,
+  installGithubFetchFixture,
+} from "../src/utils/github-auth-fixture.ts"
 import {
   createTestRepo,
   neutralAgentEnvOverrides,
@@ -51,6 +54,7 @@ async function runHook(
   fakeBin: string
 ): Promise<{ raw: string; parsed: Record<string, unknown> | null; decision: string }> {
   // Exercise branch policy with isolated HOME/env, without a second Bun test process.
+  const restore = installGithubFetchFixture()
   const result = await runHookInProcess(
     "hooks/pretooluse-pr-changes-branch-guard.ts",
     { tool_name: "Bash", tool_input: { command }, cwd },
@@ -62,7 +66,7 @@ async function runHook(
         SWIZ_NO_DAEMON: "1",
       }),
     }
-  )
+  ).finally(restore)
   expect(result.exitCode).toBe(0)
   return { raw: result.stdout, parsed: result.json ?? null, decision: result.decision ?? "allow" }
 }

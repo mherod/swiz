@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { describe, expect, it } from "vitest"
+import { writeGithubFetchPreload } from "../utils/github-auth-fixture.ts"
 import { useTempDir } from "../utils/test-utils.ts"
 import {
   discoverRunId,
@@ -67,24 +68,28 @@ if (args[0] === "api") {
   const chmod = Bun.spawn(["chmod", "+x", ghPath], { stdout: "ignore", stderr: "pipe" })
   const chmodError = await new Response(chmod.stderr).text()
   if (await chmod.exited) throw new Error(chmodError)
-  const proc = Bun.spawn([process.execPath, INDEX_PATH, "ci-wait", FIXTURE_SHA, "--timeout", "2"], {
-    cwd,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    env: {
-      ...process.env,
-      HOME: home,
-      PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
-      SWIZ_DIRECT: "1",
-      SWIZ_TIMEOUT: "4",
-      AI_TEST_NO_BACKEND: "1",
-      GIT_COMMITTER_NAME: "CI Fixture",
-      GIT_COMMITTER_EMAIL: "fixture@example.test",
-      GH_HOST: "github.com",
-      GH_TOKEN: ["fixture", "credential"].join("-"),
-    },
-  })
+  const preload = await writeGithubFetchPreload(home, "fixture", "fixture@example.test")
+  const proc = Bun.spawn(
+    [process.execPath, "--preload", preload, INDEX_PATH, "ci-wait", FIXTURE_SHA, "--timeout", "2"],
+    {
+      cwd,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        ...process.env,
+        HOME: home,
+        PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
+        SWIZ_DIRECT: "1",
+        SWIZ_TIMEOUT: "4",
+        AI_TEST_NO_BACKEND: "1",
+        GIT_COMMITTER_NAME: "CI Fixture",
+        GIT_COMMITTER_EMAIL: "fixture@example.test",
+        GH_HOST: "github.com",
+        GH_TOKEN: ["fixture", "credential"].join("-"),
+      },
+    }
+  )
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),

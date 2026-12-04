@@ -7,7 +7,8 @@ interface CommandTiming {
   operation: string
   startedMs: number
   durationMs: number
-  spawnMs?: number
+  startKind: "spawn" | "request"
+  startDelayMs?: number
   status: string
 }
 
@@ -71,13 +72,15 @@ export async function withIdentityTiming<T>(action: () => Promise<T>): Promise<T
 
 export async function timeIdentityCommand(
   args: string[],
-  action: (onSpawn?: () => void) => Promise<SpawnWithTimeoutResult>
+  action: (onStart?: () => void) => Promise<SpawnWithTimeoutResult>,
+  startKind: CommandTiming["startKind"] = "spawn"
 ): Promise<SpawnWithTimeoutResult> {
   const timing = timings.getStore()
   if (!timing) return action()
   const started = performance.now()
   const step: CommandTiming = {
     operation: operationName(args),
+    startKind,
     startedMs: started - timing.started,
     durationMs: 0,
     status: "error",
@@ -86,7 +89,7 @@ export async function timeIdentityCommand(
   if (timing.steps.length > MAX_STEPS) timing.steps.shift()
   try {
     const result = await action(() => {
-      step.spawnMs = performance.now() - started
+      step.startDelayMs ??= performance.now() - started
     })
     step.status = result.aborted
       ? "aborted"
@@ -96,6 +99,9 @@ export async function timeIdentityCommand(
           ? "ok"
           : "nonzero"
     return result
+  } catch (error) {
+    if (error instanceof Error && error.name === "GithubIdentityTimeout") step.status = "timeout"
+    throw error
   } finally {
     step.durationMs = performance.now() - started
   }
@@ -112,7 +118,7 @@ export function identityTimingSummary(): string {
   )
   const steps = selected.map(
     (step) =>
-      `${step.operation} at +${Math.round(step.startedMs)}ms took ${Math.round(step.durationMs)}ms (spawn ${step.spawnMs === undefined ? "not started" : `${Math.round(step.spawnMs)}ms`}, ${step.status})`
+      `${step.operation} at +${Math.round(step.startedMs)}ms took ${Math.round(step.durationMs)}ms (${step.startKind} ${step.startDelayMs === undefined ? "not started" : `${Math.round(step.startDelayMs)}ms`}, ${step.status})`
   )
   return `Identity timing: total ${Math.round(now - timing.started)}ms; maximum event-loop lag ${Math.round(lag)}ms; slowest/recent operations: ${steps.join("; ")}.`
 }

@@ -1,6 +1,11 @@
 #!/usr/bin/env bun
 import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "../src/dispatch/timeouts.ts"
 import { GhCallLimitReached } from "../src/gh-call-window.ts"
+import {
+  checkOfflinePushHook,
+  offlineSigningEnrolled,
+  prepareOfflineSigning,
+} from "../src/git-offline-signing.ts"
 import { signingPreflight } from "../src/git-signing.ts"
 import {
   type GithubInvocation,
@@ -31,7 +36,12 @@ async function checkTarget(
   input: ShellHookInput
 ): Promise<string> {
   const options = { ...target.options, signal }
+  if (target.pushArgs) await checkOfflinePushHook(options, target.pushArgs)
   if (target.repositoryOnly && !(await isGithubRepository(options))) return ""
+  if (target.explicitSigning && (await offlineSigningEnrolled(options))) {
+    const email = await prepareOfflineSigning(options)
+    return `Local OpenPGP signing selected for ${email}. Git will verify outgoing signatures against GitHub before push.`
+  }
   const account = await githubIdentities.resolve(target.args, options)
   if (target.directGh) await verifyDirectGithubAccount(account, options)
   const configured = await configureGithubCredentialHelper(account, options)

@@ -11,7 +11,7 @@ import {
   setGhCallWindowForTests,
 } from "./gh-call-window.ts"
 import { runSwizHook } from "./SwizHook.ts"
-import { githubIdentityShellFixture } from "./utils/github-auth-fixture.ts"
+import { githubIdentityShellFixture, writeGithubFetchPreload } from "./utils/github-auth-fixture.ts"
 import { useTempDir } from "./utils/test-utils.ts"
 
 const temp = useTempDir("swiz-gh-window-")
@@ -45,7 +45,12 @@ test("100 calls fit in a rolling minute and only expired slots reopen", () => {
 
 // PROCESS_CONTRACT_TEST: separate CLI and shell processes must share the quota and exit silently.
 async function run(command: string[], home: string) {
-  const proc = Bun.spawn(command, {
+  const preload = join(home, "github-fetch-fixture.ts")
+  const argv =
+    command[0] === process.execPath && (await Bun.file(preload).exists())
+      ? [process.execPath, "--preload", preload, ...command.slice(1)]
+      : command
+  const proc = Bun.spawn(argv, {
     cwd: home,
     env: {
       HOME: home,
@@ -91,11 +96,20 @@ test("concurrent processes share exactly 100 admissions across restarts", async 
   })
 })
 
-async function fixtureHome(slots: number, business = ""): Promise<string> {
+async function fixtureHome(slots: number, business = "", httpResponse = ""): Promise<string> {
   const home = await temp.create()
   setGhCallWindowForTests(join(home, ".cache", "swiz", "gh-calls.db"))
   fill(slots)
   await mkdir(join(home, "bin"))
+  await writeGithubFetchPreload(
+    home,
+    "fixture",
+    "test@example.com",
+    `async (url, init) => {
+    appendFileSync(process.env.HOME + "/calls", "http " + (init.method ?? "GET") + " " + url.pathname + "\\n")
+    ${httpResponse}
+  }`
+  )
   const gh = join(home, "bin", "gh")
   await Bun.write(
     gh,
@@ -110,6 +124,28 @@ printf '%s\\n' "ran $1 $2"`
 }
 
 const skipped = { code: GH_CALL_LIMIT_EXIT_CODE, out: "", err: "" }
+
+test("an identity watchdog timeout and a gateway timeout pause later CLI operations across processes", async () => {
+  const identity = `if (url.pathname === "/user") {
+    if (existsSync(process.env.HOME + "/gateway-timeout")) return new Response(null, { status: 504 })
+    await new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error("fixture deadline missed")), 30_000)
+      init.signal.addEventListener("abort", () => { clearTimeout(timer); reject(init.signal.reason) }, { once: true })
+    })
+  }`
+  const home = await fixtureHome(0, "", identity)
+  const check = [process.execPath, cli, "gh", "--identity"]
+  const first = await run(check, home)
+  expect(first.code).toBe(1)
+  expect(first.out).toBe("")
+  expect(first.err).toMatch(/GitHub identity verification is unavailable.*timed out/)
+  await Bun.write(join(home, "gateway-timeout"), "")
+  expect(await run(check, home)).toEqual(skipped)
+  const calls = await Bun.file(join(home, "calls")).text()
+  expect(calls.match(/http GET \/user/g)).toHaveLength(2)
+  expect(await run([process.execPath, cli, "gh", "issue", "list"], home)).toEqual(skipped)
+  expect(await Bun.file(join(home, "calls")).text()).toBe(calls)
+}, 25_000)
 
 test("a fork resolves its configured upstream default branch during a GitHub incident", async () => {
   const home = await fixtureHome(0)
@@ -263,8 +299,8 @@ test("identity probes, the gh wrapper and shell shim share the same budget", asy
   expect((await Bun.file(join(home, "calls")).text()).trim().split("\n")).toEqual([
     "auth status",
     "auth token",
-    "api --hostname",
-    "api --hostname",
+    "http GET /user",
+    "http GET /user/emails",
     "issue list",
     "repo view",
   ])
@@ -276,7 +312,7 @@ test("hitting the limit during identity lookup aborts the mutation quietly", asy
   expect((await Bun.file(join(home, "calls")).text()).trim().split("\n")).toEqual([
     "auth status",
     "auth token",
-    "api --hostname",
+    "http GET /user",
   ])
 })
 

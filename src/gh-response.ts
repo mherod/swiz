@@ -60,7 +60,9 @@ const HTTP_ERROR = /(?:^|\(|:\s+)HTTP(?:\/\d(?:\.\d)?)?\s+(\d{3})(?=[:)\s]|$)/im
 const QUOTA =
   /\b(?:(?:primary|secondary) rate limit|(?:API |GraphQL )?rate limit (?:was )?(?:exceeded|reached)|abuse detection mechanism|RATE_LIMITED)\b/i
 const TRANSPORT =
-  /(?:^|:\s*)(?:error connecting to [\w.-]+|dial tcp\b|(?:Get|Post|Put|Patch|Delete|Head) "https?:\/\/[^"]+": [^\n]*(?:timeout|connection reset|connection refused|no such host|network is unreachable|EOF)\b|net\/http: TLS handshake timeout)/im
+  /(?:^|:\s*)(?:error connecting to [\w.-]+|dial tcp\b|(?:Get|Post|Put|Patch|Delete|Head) "https?:\/\/[^"]+": [^\n]*(?:connection reset|connection refused|no such host|network is unreachable|EOF)\b)/im
+const TRANSPORT_TIMEOUT =
+  /(?:^|:\s*)(?:(?:Get|Post|Put|Patch|Delete|Head) "https?:\/\/[^"]+": [^\n]*(?:timeout|deadline exceeded)|dial tcp\b[^\n]*i\/o timeout|net\/http: TLS handshake timeout)\b/im
 const GRAPHQL_INCIDENT =
   /(?:^|:\s*)GraphQL:\s*(?:Something went wrong while executing your query|Service Unavailable|Internal Server Error)\b/im
 
@@ -114,12 +116,14 @@ function isQuotaFailure(
 }
 
 function transientFailure(status: number | null, detail: string) {
-  if (status === 408 || (status !== null && status >= 500 && status < 600)) {
-    return { reason: `HTTP ${status}`, immediate: false }
-  }
-  if (status === null && TRANSPORT.test(detail))
+  if (status !== null) {
+    if (status === 408 || (status >= 500 && status < 600))
+      return { reason: `HTTP ${status}`, immediate: false }
+    if (status !== 200) return null
+  } else if (TRANSPORT.test(detail) || TRANSPORT_TIMEOUT.test(detail)) {
     return { reason: "GitHub connection failure", immediate: false }
-  if ((status === null || status === 200) && GRAPHQL_INCIDENT.test(detail))
+  }
+  if (GRAPHQL_INCIDENT.test(detail))
     return { reason: "GitHub GraphQL server failure", immediate: false }
   return null
 }
@@ -137,18 +141,34 @@ function isCompletedFailure(exitCode: number | null): boolean {
   return exitCode !== null && exitCode > 0 && exitCode < 128
 }
 
+/** A completed gh request can report its own deadline before our process watchdog fires. */
+export function isGhRequestTimeout(result: GhResult): boolean {
+  if (!isCompletedFailure(result.exitCode)) return false
+  const code = HTTP_ERROR.exec(result.stderr)?.[1]
+  return code ? code === "408" || code === "504" : TRANSPORT_TIMEOUT.test(result.stderr)
+}
+
 /** Observe once per completed gh process, before fallbacks or mutation accounting. */
 export function observeGhResult(result: GhResult, includeHeaders = false): void {
+  if (result.exitCode !== 0 && !isCompletedFailure(result.exitCode)) return
   const response = leadingHeaders(includeHeaders ? result.stdout : "")
+  observeGithubResponse(response, result.exitCode === 0, result.stderr)
+}
+
+/** Use the same incident state for a native HTTP response and a completed CLI command. */
+export function observeGithubResponse(
+  response: ParsedGhApiIncludeOutput,
+  success: boolean,
+  detail = ""
+): void {
   const retryAt = retryDeadline(response.headers)
-  if (result.exitCode === 0) {
+  if (success) {
     // A successful write that consumes the last quota slot still succeeded.
     if (retryAt > Date.now() || response.headers["x-ratelimit-remaining"] === "0")
       recordGhIncident("GitHub rate limit", true, retryAt)
     return
   }
-  if (!isCompletedFailure(result.exitCode)) return
-  const signal = failureSignal(response, result.stderr)
+  const signal = failureSignal(response, detail)
   if (signal && recordGhIncident(signal.reason, signal.immediate || retryAt > Date.now(), retryAt))
     abortGhCall()
 }

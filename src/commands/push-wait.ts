@@ -1,5 +1,6 @@
 import { requiresPeerReview } from "../collaboration-policy.ts"
 import { getGitClient } from "../git/client.ts"
+import { checkOfflinePushHook } from "../git-offline-signing.ts"
 import { resolveProjectIdentity } from "../project-identity.ts"
 import { readPushCooldownRecord } from "../push-cooldown-state.ts"
 import {
@@ -337,6 +338,7 @@ async function pushAndVerifyRemote(
   extraArgs: string[]
 ): Promise<{ dryRun: boolean }> {
   const pushArgs = ["push", ...extraArgs, context.remote, context.targetBranch]
+  await checkOfflinePushHook({ cwd: context.cwd }, pushArgs)
   console.log(`→ git ${pushArgs.join(" ")}`)
   const pushResult = await getGitClient().run(pushArgs, {
     cwd: context.cwd,

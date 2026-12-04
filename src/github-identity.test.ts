@@ -2,6 +2,8 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { GhQueryCache } from "./commands/daemon/cache/gh-query-cache.ts"
+import { GhCallLimitReached, getGhCallWindowStats, reserveGhCall } from "./gh-call-window.ts"
+import { observeGhResult } from "./gh-response.ts"
 import {
   assertUploadedSigningKey,
   type UploadedSigningKey,
@@ -110,6 +112,112 @@ function fixture(
 }
 
 describe("GitHub identity selection", () => {
+  const lookup = { cwd: "/work", env: {} }
+  const timeout = { ...success(""), exitCode: null, timedOut: true }
+  const unavailable = /GitHub identity verification is unavailable.*timed out/i
+
+  test.each([
+    "user",
+    "user/emails",
+    "gpg_keys",
+  ])("counts a timed-out %s lookup once across parallel candidate accounts", async (endpoint) => {
+    const { run } = fixture({ emailFailure: endpoint === "gpg_keys" })
+    let timeouts = 0
+    const resolver = new GithubIdentityResolver((args, options) => {
+      if (args[1] === "api" && (args[4] === endpoint || args[4]?.includes(`${endpoint}?`))) {
+        timeouts++
+        return Promise.resolve(timeout)
+      }
+      return run(args, options)
+    })
+    await expect(resolver.resolve([], lookup)).rejects.toThrow(unavailable)
+    expect(timeouts).toBe(2)
+    expect(getGhCallWindowStats().incident).toBeUndefined()
+    await expect(resolver.resolve([], lookup)).rejects.toThrow(GhCallLimitReached)
+    expect(reserveGhCall).toThrow(GhCallLimitReached)
+  })
+
+  test("an in-flight hook deadline contributes to the same cooldown as a server failure", async () => {
+    const { run } = fixture()
+    const controller = new AbortController()
+    const resolver = new GithubIdentityResolver(async (args, options) => {
+      if (args[1] !== "api") return run(args, options)
+      controller.abort(new DOMException("Hook deadline", "TimeoutError"))
+      return { ...timeout, timedOut: false, aborted: true }
+    })
+    await expect(resolver.resolve([], { ...lookup, signal: controller.signal })).rejects.toThrow(
+      unavailable
+    )
+    expect(() =>
+      observeGhResult({ ...success("", 1), stderr: "HTTP 503: Service Unavailable" })
+    ).toThrow(GhCallLimitReached)
+  })
+
+  test("a timeout on one candidate leaves a matching account unverified and can be retried", async () => {
+    const { run, credentials } = fixture()
+    let delayed = true
+    const resolver = new GithubIdentityResolver((args, options) =>
+      delayed && args[4] === "user" && options.env.GH_TOKEN === credentials.personal
+        ? Promise.resolve(timeout)
+        : run(args, options)
+    )
+    await expect(resolver.resolve([], lookup)).rejects.toThrow(unavailable)
+    delayed = false
+    expect((await resolver.resolve([], lookup)).login).toBe("work")
+  })
+
+  test.each([
+    "uploaded keys",
+    "plain gh account",
+  ])("an independent %s verification reports gh's own request timeout", async (step) => {
+    const { run } = fixture()
+    let delayed = false
+    const probe: IdentityRunner = (args, options) =>
+      delayed && args[1] === "api"
+        ? Promise.resolve({
+            ...success("", 1),
+            stderr: 'Get "https://api.github.com/user": context deadline exceeded',
+          })
+        : run(args, options)
+    const account = await new GithubIdentityResolver(probe).resolve([], lookup)
+    delayed = true
+    const check = () =>
+      step === "uploaded keys"
+        ? account.api("users/work/gpg_keys?per_page=100")
+        : verifyDirectGithubAccount(account, lookup, probe)
+    await expect(check()).rejects.toThrow(unavailable)
+    await expect(check()).rejects.toThrow(GhCallLimitReached)
+  })
+
+  test("caller cancellation, local credential timeouts and mismatches leave GitHub available", async () => {
+    const { run } = fixture()
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController()
+      const cancelled = new GithubIdentityResolver(async (args, options) => {
+        if (args[1] !== "api") return run(args, options)
+        controller.abort(new Error("Caller cancelled"))
+        return { ...timeout, timedOut: false, aborted: true }
+      })
+      await expect(cancelled.resolve([], { ...lookup, signal: controller.signal })).rejects.toThrow(
+        "Caller cancelled"
+      )
+      const local = new GithubIdentityResolver((args, options) =>
+        args[2] === "token" ? Promise.resolve(timeout) : run(args, options)
+      )
+      await expect(local.resolve([], lookup)).rejects.toThrow(unavailable)
+      await expect(
+        local.resolve([], {
+          ...lookup,
+          signal: AbortSignal.abort(new DOMException("Expired", "TimeoutError")),
+        })
+      ).rejects.toThrow(unavailable)
+      await expect(fixture({ unverified: true }).resolver.resolve([], lookup)).rejects.toThrow(
+        "No authenticated GitHub account"
+      )
+    }
+    reserveGhCall()
+  })
+
   test("enumerates saved logins locally while still verifying every candidate", async () => {
     const config = await savedLoginConfig(
       "github.com:\n  user: personal\n  users:\n    personal: {}\n    work: {}\n"
@@ -281,9 +389,11 @@ describe("GitHub identity selection", () => {
 
   test("actual committer override wins and unrelated inherited tokens are removed", async () => {
     const { resolver, credentials } = fixture()
+    const saved = await savedLoginConfig("github.com:\n  users:\n    personal: {}\n    work: {}\n")
     const account = await resolver.resolve([], {
       cwd: "/personal",
       env: {
+        GH_CONFIG_DIR: saved,
         GIT_COMMITTER_EMAIL: "work@example.com",
         GH_TOKEN: credentials.personal,
         GITHUB_TOKEN: credentials.personal,
@@ -349,9 +459,18 @@ describe("GitHub identity selection", () => {
       ["api", "https://user:password@github.com/user"],
       ["api", "user", "-H", "Authorization: other"],
       ["api", "user", "--header=Host: other.example"],
+      ["api", "user", "--hostname", "github.com", "--hostname=enterprise.example.com"],
+      ["issue", "list", "-Racme/repo", "--repo", "enterprise.example.com/acme/repo"],
       ["api", "http://github.com/user"],
     ])
       await expect(githubHost(args, { cwd: "/work", env: {} }, run)).rejects.toThrow()
+    expect(
+      await githubHost(
+        ["pr", "list", "-Renterprise.example.com/acme/repo"],
+        { cwd: "/work", env: {} },
+        run
+      )
+    ).toBe("enterprise.example.com")
   })
 
   test("does not send an unbound enterprise token to a different host", async () => {

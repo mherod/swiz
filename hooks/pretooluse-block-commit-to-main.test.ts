@@ -5,7 +5,10 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { reserveGhCall, setGhCallWindowForTests } from "../src/gh-call-window.ts"
-import { githubIdentityShellFixture } from "../src/utils/github-auth-fixture.ts"
+import {
+  githubIdentityShellFixture,
+  writeGithubFetchPreload,
+} from "../src/utils/github-auth-fixture.ts"
 import { createTestRepo } from "../src/utils/test-utils.ts"
 
 // Use the currently running Bun binary rather than resolving via PATH, which
@@ -37,6 +40,7 @@ exit 0
 `
   )
   await chmod(ghPath, 0o755)
+  await writeGithubFetchPreload(fakeBin, currentUser)
   return fakeBin
 }
 
@@ -59,7 +63,8 @@ async function runHook(
       ? { PATH: `${pathOverride}:${process.env.PATH ?? ""}`, GH_CONFIG_DIR: pathOverride }
       : {}),
   }
-  const proc = Bun.spawn([BUN_EXE, "hooks/pretooluse-block-commit-to-main.ts"], {
+  const preload = pathOverride ? ["--preload", join(pathOverride, "github-fetch-fixture.ts")] : []
+  const proc = Bun.spawn([BUN_EXE, ...preload, "hooks/pretooluse-block-commit-to-main.ts"], {
     cwd: WORKSPACE_ROOT,
     stdin: "pipe",
     stdout: "pipe",

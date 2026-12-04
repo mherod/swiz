@@ -16,6 +16,8 @@ export interface GithubInvocation {
   repositoryOnly?: boolean
   preserveAuthor?: boolean
   directGh?: boolean
+  explicitSigning?: boolean
+  pushArgs?: string[]
 }
 
 const NETWORK_GIT = new Set(["push", "pull", "fetch", "ls-remote"])
@@ -51,11 +53,41 @@ function preservesAuthor(rest: string[]): boolean {
   )
 }
 
+const COMMIT_VALUE_OPTIONS = new Set([
+  "-m",
+  "--message",
+  "-F",
+  "--file",
+  "-C",
+  "--reuse-message",
+  "-c",
+  "--reedit-message",
+  "--author",
+  "--date",
+  "--cleanup",
+  "--fixup",
+  "--squash",
+  "--trailer",
+  "--pathspec-from-file",
+])
+
+function commitFlags(args: string[]): string[] {
+  const flags: string[] = []
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!
+    if (arg === "--") break
+    if (COMMIT_VALUE_OPTIONS.has(arg)) index++
+    else if (arg.startsWith("-")) flags.push(arg)
+  }
+  return flags
+}
+
 function commitInvocation(rest: string[], options: IdentityOptions): GithubInvocation | null {
-  if (rest.some((arg) => ["--dry-run", "--help", "-h"].includes(arg))) return null
-  if (rest.includes("--no-gpg-sign"))
+  const flags = commitFlags(rest)
+  if (flags.some((arg) => ["--dry-run", "--help", "-h"].includes(arg))) return null
+  if (flags.includes("--no-gpg-sign"))
     throw new Error("Commit signing cannot be disabled; remove --no-gpg-sign.")
-  const signing = rest.find(
+  const signing = flags.find(
     (arg) => arg.startsWith("--gpg-sign=") || (arg.startsWith("-S") && arg.length > 2)
   )
   if (signing)
@@ -65,6 +97,7 @@ function commitInvocation(rest: string[], options: IdentityOptions): GithubInvoc
     )
   return {
     kind: "commit",
+    explicitSigning: !!signing || flags.includes("-S") || flags.includes("--gpg-sign"),
     args: [],
     options,
     repositoryOnly: true,
@@ -82,7 +115,13 @@ function gitInvocation(args: string[], options: IdentityOptions): GithubInvocati
       : null
   if (subcommand === "commit") return commitInvocation(rest, scoped)
   return NETWORK_GIT.has(subcommand ?? "")
-    ? { kind: "github", args: [], options: scoped, repositoryOnly: true }
+    ? {
+        kind: "github",
+        args: [],
+        options: scoped,
+        repositoryOnly: true,
+        ...(subcommand === "push" && { pushArgs: rest }),
+      }
     : null
 }
 
@@ -98,7 +137,9 @@ function helperInvocation(args: string[], options: IdentityOptions): GithubInvoc
 function swizInvocation(args: string[], options: IdentityOptions): GithubInvocation | null {
   if (
     args[0] === "gh" &&
-    ["--identity", "--check-signing", "--verify-signature"].includes(args[1] ?? "")
+    ["--identity", "--check-signing", "--verify-signature", "--enable-offline-signing"].includes(
+      args[1] ?? ""
+    )
   )
     return null
   if (
@@ -272,7 +313,7 @@ export function unverifiedIdentityResponse(
       ? "The Swiz daemon is unavailable for GitHub identity verification. Authentication/signing remains unverified. Run swiz daemon status and retry when the daemon is ready."
       : identityRecovery(
           new Error(
-            "GitHub identity verification did not finish before the dispatch deadline. Authentication/signing remains unverified."
+            "GitHub identity verification is unavailable because the dispatch deadline expired. Authentication/signing remains unverified."
           )
         )
   return canonicalEvent === "preToolUse"

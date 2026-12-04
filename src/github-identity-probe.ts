@@ -1,0 +1,131 @@
+import { abortGhCall, recordGhIncident, reserveGhCall } from "./gh-call-window.ts"
+import { acquireGhSlot } from "./gh-rate-limit.ts"
+import { isGhRequestTimeout, observeGhResult } from "./gh-response.ts"
+import {
+  GithubConnectionError,
+  type GithubCredentials,
+  nextGithubPage,
+  requestGithub,
+} from "./github-http.ts"
+import { timeIdentityCommand } from "./github-identity-timing.ts"
+import type { JsonLike } from "./schemas.ts"
+import { type SpawnWithTimeoutResult, spawnWithTimeout } from "./utils/process-utils.ts"
+
+export type IdentityEnvironment = Record<string, string | undefined>
+export type IdentityRunner = (
+  args: string[],
+  options: { cwd: string; env: IdentityEnvironment; signal?: AbortSignal; stdin?: string }
+) => Promise<SpawnWithTimeoutResult>
+
+export function githubTokenName(host: string): string {
+  return host === "github.com" || host.endsWith(".ghe.com") ? "GH_TOKEN" : "GH_ENTERPRISE_TOKEN"
+}
+
+async function fetchIdentity(
+  args: string[],
+  options: Parameters<IdentityRunner>[1],
+  onTimeout: () => never,
+  onStart?: () => void
+): Promise<SpawnWithTimeoutResult> {
+  const host = args[3]!
+  const credentials: GithubCredentials = { host, token: options.env[githubTokenName(host)] ?? "" }
+  let endpoint: string | undefined = args[4]!
+  const pages: JsonLike[] = []
+  const seen = new Set<string>()
+  while (endpoint) {
+    if (seen.has(endpoint)) throw new Error("GitHub returned a repeated identity page.")
+    seen.add(endpoint)
+    const reply = await requestGithub(credentials, endpoint, {
+      signal: options.signal,
+      timeoutMs: 8_000,
+      onTimeout,
+      onStart,
+    })
+    if (reply.response.status >= 500)
+      throw new GithubConnectionError(`GitHub returned HTTP ${reply.response.status}.`)
+    const stdout = new TextDecoder().decode(reply.bytes)
+    if (reply.error) return { stdout: "", stderr: reply.error, exitCode: 1, timedOut: false }
+    if (!args.includes("--paginate")) return { stdout, stderr: "", exitCode: 0, timedOut: false }
+    pages.push(JSON.parse(stdout))
+    endpoint = nextGithubPage(reply)
+  }
+  return { stdout: JSON.stringify(pages), stderr: "", exitCode: 0, timedOut: false }
+}
+
+const spawnIdentityCommand: IdentityRunner = (args, options) => {
+  if (args[0] === "gh" && !options.signal?.aborted) reserveGhCall()
+  return timeIdentityCommand(args, (onSpawn) =>
+    spawnWithTimeout(args, { ...options, timeoutMs: 8_000, sigkillGraceMs: 100, onSpawn })
+  )
+}
+
+export class GithubIdentityTimeout extends Error {
+  override name = "GithubIdentityTimeout"
+  constructor(remote: boolean) {
+    const step = remote ? "the GitHub API request" : "the local identity check"
+    super(
+      `GitHub identity verification is unavailable because ${step} timed out. Retry the check later.`
+    )
+  }
+}
+
+export function checkIdentitySignal(signal?: AbortSignal): void {
+  if (signal?.aborted && signal.reason?.name === "TimeoutError")
+    throw new GithubIdentityTimeout(false)
+  signal?.throwIfAborted()
+}
+
+function probeTimedOut(
+  result: SpawnWithTimeoutResult,
+  remote: boolean,
+  signal?: AbortSignal
+): boolean {
+  if (result.aborted && signal?.reason?.name !== "TimeoutError") {
+    signal?.throwIfAborted()
+    throw new Error("GitHub identity verification was cancelled.")
+  }
+  return result.timedOut || !!result.aborted || (remote && isGhRequestTimeout(result))
+}
+
+/** All parallel credential candidates in one identity check share one timeout observation. */
+export function createGithubIdentityProbe(
+  runner: IdentityRunner = runIdentityCommand,
+  verifyCli = false
+): IdentityRunner {
+  // Wrap the underlying command once, including when a caller supplies the default runner explicitly.
+  const run = runner === runIdentityCommand ? spawnIdentityCommand : runner
+  let cooldown: boolean | undefined
+  const onRemoteTimeout = (): never => {
+    cooldown ??= recordGhIncident("GitHub identity verification timeout", false)
+    if (cooldown) abortGhCall()
+    throw new GithubIdentityTimeout(true)
+  }
+  return async (args, options) => {
+    const gh = args[0] === "gh"
+    const remote = gh && args[1] === "api"
+    checkIdentitySignal(options.signal)
+    if (remote && runner === runIdentityCommand && !verifyCli)
+      return timeIdentityCommand(
+        args,
+        (onStart) => fetchIdentity(args, options, onRemoteTimeout, onStart),
+        "request"
+      )
+    if (remote) {
+      await acquireGhSlot({ skipBootstrap: true, signal: options.signal })
+      checkIdentitySignal(options.signal)
+    }
+    const result = await run(args, options)
+    if (probeTimedOut(result, remote, options.signal)) {
+      if (remote) return onRemoteTimeout()
+      throw new GithubIdentityTimeout(false)
+    }
+    if (gh) observeGhResult(result)
+    return result
+  }
+}
+
+/** A standalone gh verification gets its own observation. Local signing commands keep their result. */
+export const runIdentityCommand: IdentityRunner = (args, options) =>
+  args[0] === "gh"
+    ? createGithubIdentityProbe(undefined, true)(args, options)
+    : spawnIdentityCommand(args, options)

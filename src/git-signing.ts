@@ -373,9 +373,35 @@ export async function signingPostflight(
   expected?: SigningReceipt,
   run: IdentityRunner = runIdentityCommand
 ): Promise<SigningReceipt> {
-  if (!/^[a-f0-9]{7,64}$/i.test(sha))
+  const [receipt] = await verifyUploadedCommitSignatures(account, options, [sha], expected, run)
+  return receipt!
+}
+
+/** Fetch the uploaded keys once for the entire group, retaining a fresh isolated keyring per push. */
+export async function verifyUploadedCommitSignatures(
+  account: GithubAccount,
+  options: IdentityOptions,
+  shas: string[],
+  expected?: SigningReceipt,
+  run: IdentityRunner = runIdentityCommand
+): Promise<SigningReceipt[]> {
+  if (shas.some((sha) => !/^[a-f0-9]{7,64}$/i.test(sha)))
     throw new Error("Postflight requires the exact created commit SHA.")
   const ctx = await signingContext(account, options, run)
+  return withUploadedKeyring(ctx, async (_directory, env) => {
+    const receipts: SigningReceipt[] = []
+    for (const sha of shas) receipts.push(await verifyCommit(ctx, sha, env, expected))
+    return receipts
+  })
+}
+
+async function verifyCommit(
+  ctx: SigningContext,
+  sha: string,
+  env: Record<string, string | undefined>,
+  expected?: SigningReceipt
+): Promise<SigningReceipt> {
+  const { options, account } = ctx
   const commit = identityCommandOutput(
     await git(ctx, ["rev-parse", "--verify", `${sha}^{commit}`]),
     "Resolve committed SHA"
@@ -390,34 +416,32 @@ export async function signingPostflight(
   const email = header.match(/^committer .* <([^<>]+)> \d+ [+-]\d+$/m)?.[1]?.toLowerCase()
   if (email !== account.email)
     throw new Error(`Commit ${commit} committer does not match the selected GitHub identity.`)
-  return withUploadedKeyring(ctx, async (_directory, env) => {
-    const verified = verifiedSigningFingerprint(
-      await command(
-        ctx,
-        [
-          "git",
-          ...(options.gitArgs ?? []),
-          "-c",
-          "gpg.format=openpgp",
-          "-c",
-          `gpg.openpgp.program=${ctx.program}`,
-          "verify-commit",
-          "--raw",
-          commit,
-        ],
-        undefined,
-        env
-      )
+  const verified = verifiedSigningFingerprint(
+    await command(
+      ctx,
+      [
+        "git",
+        ...(options.gitArgs ?? []),
+        "-c",
+        "gpg.format=openpgp",
+        "-c",
+        `gpg.openpgp.program=${ctx.program}`,
+        "verify-commit",
+        "--raw",
+        commit,
+      ],
+      undefined,
+      env
     )
-    assertUploadedSigningKey(ctx.keys, verified.fingerprint, verified.primaryFingerprint, email)
-    const receipt = { ...verified, email, host: account.host, login: account.login, sha: commit }
-    if (
-      expected &&
-      (["fingerprint", "primaryFingerprint", "email", "host", "login"] as const).some(
-        (key) => expected[key] !== receipt[key]
-      )
+  )
+  assertUploadedSigningKey(ctx.keys, verified.fingerprint, verified.primaryFingerprint, email)
+  const receipt = { ...verified, email, host: account.host, login: account.login, sha: commit }
+  if (
+    expected &&
+    (["fingerprint", "primaryFingerprint", "email", "host", "login"] as const).some(
+      (key) => expected[key] !== receipt[key]
     )
-      throw new Error(`Commit ${commit} does not match the preflight key/account. Do not push it.`)
-    return receipt
-  })
+  )
+    throw new Error(`Commit ${commit} does not match the preflight key/account. Do not push it.`)
+  return receipt
 }

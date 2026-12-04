@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "../src/dispatch/timeouts.ts"
 import { GhCallLimitReached } from "../src/gh-call-window.ts"
+import { offlineSigningEnrolled, verifyOfflineCommit } from "../src/git-offline-signing.ts"
 import type { SigningReceipt } from "../src/git-signing.ts"
 import { signingPostflight } from "../src/git-signing.ts"
 import {
@@ -55,6 +56,14 @@ async function checkResult(
   if (target.kind === "config") githubIdentities.clear()
   const options = { ...target.options, signal }
   if (target.repositoryOnly && !(await isGithubRepository(options))) return {}
+  if (target.explicitSigning && !expected && sha && (await offlineSigningEnrolled(options))) {
+    const commit = await verifyOfflineCommit(options, sha)
+    return buildContextHookOutput(
+      "PostToolUse",
+      `Commit ${commit} has a valid local OpenPGP signature. GitHub verification is required before push.`,
+      { rephrase: false }
+    )
+  }
   const account = await githubIdentities.resolve(target.args, options)
   if (!sha) {
     await configureGithubCredentialHelper(account, options)
