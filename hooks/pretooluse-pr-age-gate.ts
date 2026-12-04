@@ -246,6 +246,7 @@ const pretoolusePrAgeGate: SwizToolHook = {
   githubCooldownReason: () =>
     githubVerificationCooldownMessage("Checking the required PR age before merge"),
 
+  /** Let the shared hook runner defer this remote check during GitHub API incidents. */
   run(input) {
     return evaluatePretoolusePrAgeGate(input)
   },

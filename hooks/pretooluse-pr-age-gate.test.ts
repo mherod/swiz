@@ -2,8 +2,13 @@ import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test"
 import { mkdir, mkdtemp } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { abortGhCall, recordGhIncident } from "../src/gh-call-window.ts"
+import { abortGhCall, recordGhIncident, setGhCallWindowForTests } from "../src/gh-call-window.ts"
 import * as gitHelpers from "../src/git-helpers.ts"
+import {
+  GithubIncidentError,
+  GithubTimeoutError,
+  noteGithubIncident,
+} from "../src/github-incident.ts"
 import { runSwizHook } from "../src/SwizHook.ts"
 import { hookOutputSchema } from "../src/schemas.ts"
 import {
@@ -20,10 +25,12 @@ describe("collab-mode bypass", () => {
   let tmpDir: string
 
   beforeAll(async () => {
+    setGhCallWindowForTests(":memory:")
     tmpDir = await mkdtemp(join(tmpdir(), "pr-age-gate-test-"))
   })
 
   afterAll(async () => {
+    setGhCallWindowForTests()
     const { rm } = await import("node:fs/promises")
     await rm(tmpDir, { recursive: true, force: true })
   })
@@ -58,7 +65,7 @@ describe("collab-mode bypass", () => {
     expect(result).toEqual({})
   })
 
-  it("requires a known age to merge under team policy, including during a cooldown", async () => {
+  it("defers the PR age check during GitHub incidents under team policy", async () => {
     const cwd = await makeProjectDir("team")
     const verify = async () =>
       hookOutputSchema.parse(
@@ -75,9 +82,18 @@ describe("collab-mode bypass", () => {
     using slug = spyOn(gitHelpers, "getRepoSlug").mockResolvedValue("fixtures/pr-age")
     using probe = spyOn(gitHelpers, "ghJsonViaDaemon").mockResolvedValue(null)
     expect((await verify())?.permissionDecision).toBe("deny")
+    probe.mockImplementation(() => {
+      noteGithubIncident(new GithubIncidentError("HTTP 503"))
+      return Promise.resolve(null)
+    })
+    expect((await verify())?.permissionDecision).toBe("allow")
+    probe.mockRejectedValue(new GithubTimeoutError("GitHub request timed out"))
+    expect((await verify())?.permissionDecision).toBe("allow")
     recordGhIncident("HTTP 429", true)
     probe.mockImplementation(() => abortGhCall())
-    expect((await verify())?.permissionDecisionReason).toContain("Retry after")
+    const unavailable = await verify()
+    expect(unavailable?.permissionDecision).toBe("allow")
+    expect(unavailable?.additionalContext).toContain("Retry after")
     expect(slug).toHaveBeenCalled()
   })
 
@@ -100,6 +116,11 @@ describe("collab-mode bypass", () => {
     )
     probe.mockResolvedValue([])
     expect(await check()).toEqual({})
+    probe.mockRejectedValue(new GithubTimeoutError("GitHub request timed out"))
+    const unavailable = hookOutputSchema.parse(
+      await runSwizHook(prAge, makeInput("git merge topic", cwd), {})
+    ).hookSpecificOutput
+    expect(unavailable?.permissionDecision).toBe("allow")
     expect(repo).toHaveBeenCalled()
   })
 
