@@ -106,6 +106,65 @@ test("a transport timeout reports unavailable verification and records HTTP requ
   expect(getGhCallWindowStats().incident?.reason).toContain("identity verification timeout")
 })
 
+function interruptedErrorResponse(status: number, headers?: HeadersInit) {
+  const body = new ReadableStream({
+    pull() {
+      throw new DOMException("Timed out reading the response body", "TimeoutError")
+    },
+  })
+  return new Response(body, { status, headers })
+}
+
+test.each([
+  401, 403, 407, 451,
+])("HTTP %i remains a denial if its error body times out", async (status) => {
+  restoreFetch = installGithubFetchFixture(undefined, undefined, () =>
+    interruptedErrorResponse(status)
+  )
+  const check = () =>
+    createGithubIdentityProbe()(["gh", "api", "--hostname", "github.com", "user"], {
+      cwd: import.meta.dir,
+      env: { GH_TOKEN: credentials.token },
+    })
+  for (let i = 0; i < 2; i++) {
+    expect(await check()).toMatchObject({
+      exitCode: 1,
+      timedOut: false,
+      stderr: expect.stringContaining(`HTTP ${status}`),
+    })
+  }
+  expect(getGhCallWindowStats().incident).toBeUndefined()
+})
+
+test("a 403 with Retry-After retains its cooldown when its error body times out", async () => {
+  restoreFetch = installGithubFetchFixture(undefined, undefined, () =>
+    interruptedErrorResponse(403, { "retry-after": "120" })
+  )
+  await expect(requestGithub(credentials, "user")).rejects.toThrow(GhCallLimitReached)
+  expect(getGhCallWindowStats().incident?.reason).toBe("GitHub rate limit")
+  expect(getGhCallWindowStats().incident?.retryAt).toBeGreaterThan(Date.now() + 110_000)
+})
+
+test("cancelling a request after response headers still cancels the request", async () => {
+  const caller = new AbortController()
+  restoreFetch = installGithubFetchFixture(undefined, undefined, () => {
+    caller.abort(new Error("Cancelled by caller"))
+    return interruptedErrorResponse(403)
+  })
+  await expect(requestGithub(credentials, "user", { signal: caller.signal })).rejects.toThrow(
+    "Cancelled by caller"
+  )
+  expect(getGhCallWindowStats().incident).toBeUndefined()
+})
+
+test("an incomplete successful identity response still times out", async () => {
+  restoreFetch = installGithubFetchFixture(undefined, undefined, () =>
+    interruptedErrorResponse(200)
+  )
+  await expect(requestGithub(credentials, "user")).rejects.toThrow("request timed out")
+  await expect(requestGithub(credentials, "user")).rejects.toThrow(GhCallLimitReached)
+})
+
 test("falls back before dispatch for unsupported CLI features", () => {
   for (const args of [
     ["api", "user", "--template", "{{.login}}"],
