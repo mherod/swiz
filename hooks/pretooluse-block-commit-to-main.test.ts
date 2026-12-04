@@ -40,6 +40,7 @@ exit 0
   return fakeBin
 }
 
+// PROCESS_CONTRACT_TEST: verify the standalone hook's stdout decision with its own repository and quota.
 async function runHook(
   cwd: string,
   command: string,

@@ -12,6 +12,7 @@ import { mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { parse, stringify } from "yaml"
+import { acquireEnvLock, releaseEnvLockFn } from "../../utils/test-utils.ts"
 import { PmService } from "../daemon/pm-routes.ts"
 import { readLockfile } from "./lockfile.ts"
 import type { Lockfile, Manifest } from "./model.ts"
@@ -37,8 +38,9 @@ const packages = new Map<string, FixturePackage>()
 const tarballs = new Map<string, Uint8Array>()
 
 beforeEach(async () => {
-  root = mkdtempSync(join(tmpdir(), "swiz-pm-test-"))
+  await acquireEnvLock()
   previousHome = process.env.HOME
+  root = mkdtempSync(join(tmpdir(), "swiz-pm-test-"))
   process.env.HOME = join(root, "home")
   await mkdir(process.env.HOME, { recursive: true })
   packages.clear()
@@ -83,14 +85,18 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  await daemonService?.close()
-  await daemonServer?.stop(true)
-  daemonService = undefined
-  daemonServer = undefined
-  await server?.stop(true)
-  if (previousHome === undefined) delete process.env.HOME
-  else process.env.HOME = previousHome
-  rmSync(root, { recursive: true, force: true })
+  try {
+    await daemonService?.close()
+    await daemonServer?.stop(true)
+    daemonService = undefined
+    daemonServer = undefined
+    await server?.stop(true)
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME
+    else process.env.HOME = previousHome
+    releaseEnvLockFn()
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 function integrity(bytes: Uint8Array): string {
@@ -1282,6 +1288,7 @@ console.log(JSON.stringify([req('hidden'), req('provider'), req('provided'), pro
       idleTimeout: 0,
       fetch: (req) => service.handle(req),
     })
+    // PROCESS_CONTRACT_TEST: the public CLI must propagate the package script's exit status.
     const index = resolve(import.meta.dir, "../../..", "index.ts")
     const child = Bun.spawn([process.execPath, index, "pm", "run", "failure"], {
       cwd: root,

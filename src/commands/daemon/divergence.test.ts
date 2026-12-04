@@ -187,8 +187,11 @@ describe("resolveTaskMovement", () => {
     expect(
       resolveTaskMovement("TaskUpdate", { taskId: "349d-1", status: "in_progress" }, PRIOR)
     ).toBeNull()
+    expect(resolveTaskMovement("TaskUpdate", { taskId: "349d-1", status: "pending" }, PRIOR)).toBe(
+      "task-update"
+    )
     expect(
-      resolveTaskMovement("TaskUpdate", { taskId: "349d-1", status: "pending" }, PRIOR)
+      resolveTaskMovement("TaskUpdate", { taskId: "349d-2", status: "completed" }, PRIOR)
     ).toBeNull()
   })
 

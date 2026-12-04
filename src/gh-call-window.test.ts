@@ -42,6 +42,7 @@ test("100 calls fit in a rolling minute and only expired slots reopen", () => {
   }
 })
 
+// PROCESS_CONTRACT_TEST: separate CLI and shell processes must share the quota and exit silently.
 async function run(command: string[], home: string) {
   const proc = Bun.spawn(command, {
     cwd: home,
