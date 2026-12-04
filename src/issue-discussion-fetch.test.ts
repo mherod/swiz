@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { join } from "node:path"
+import { GhCallLimitReached } from "./gh-call-window.ts"
 import {
   getGhRateLimitStats,
   observeGhRateLimitHeaders,
@@ -114,15 +115,23 @@ test("does not return a partial thread when a later page fails", async () => {
   expect(await fetchIssueDiscussion(f)).toBeNull()
 })
 
-test("honors retry-after even when a failed response has no ETag", async () => {
+test("skips a rate-limited discussion promptly and recovers without an ETag", async () => {
   const f = await fixture()
-  transport([{ status: 403, headers: { "retry-after": "1" } }, { status: 200 }])
+  const calls = transport([{ status: 403, headers: { "retry-after": "1" } }, { status: 200 }])
+  const start = Date.now()
+  const clock = spyOn(Date, "now").mockReturnValue(start)
   const sleep = spyOn(Bun, "sleep").mockResolvedValue(undefined)
   try {
-    expect(await fetchIssueDiscussion(f)).toBeNull()
+    await expect(fetchIssueDiscussion(f)).rejects.toBeInstanceOf(GhCallLimitReached)
+    clock.mockReturnValue(start + 59_999)
+    await expect(fetchIssueDiscussion(f)).rejects.toBeInstanceOf(GhCallLimitReached)
+    expect(calls).toHaveLength(1)
+    clock.mockReturnValue(start + 60_000)
     expect(await fetchIssueDiscussion(f)).toEqual([])
-    expect(sleep).toHaveBeenCalled()
+    expect(calls).toHaveLength(2)
+    expect(sleep).not.toHaveBeenCalled()
   } finally {
+    clock.mockRestore()
     sleep.mockRestore()
   }
 })

@@ -15,6 +15,7 @@
  *        fetch, early return
  */
 import { describe, expect, spyOn, test } from "bun:test"
+import { recordGhIncident } from "../../src/gh-call-window.ts"
 import * as gitHelpers from "../../src/git-helpers.ts"
 import * as issueStore from "../../src/issue-store.ts"
 import {
@@ -82,7 +83,10 @@ for (const conclusion of ["success", "failure"]) {
   })
 }
 
-test("idle delivery checks failing CI on main without changing normal feature-branch scope", async () => {
+test.each([
+  false,
+  true,
+])("idle delivery reads failing CI on main from cache (GitHub paused: %s)", async (paused) => {
   const cwd = await tempDirs.create()
   await gitHelpers.git(["init", "-b", "main"], cwd)
   await gitHelpers.git(["remote", "add", "origin", "https://github.com/example/idle-test.git"], cwd)
@@ -92,6 +96,7 @@ test("idle delivery checks failing CI on main without changing normal feature-br
       Promise.resolve([makeRun({ status: "completed", conclusion: "failure" })]),
   } as unknown as ReturnType<typeof issueStore.getIssueStoreReader>)
   try {
+    if (paused) recordGhIncident("HTTP 429", true)
     expect(await resolveCurrentGitHubBranch(cwd)).toBe("main")
     expect(await resolveCurrentFeatureBranch(cwd)).toBeNull()
     expect(await collectCiWorkflow({ cwd })).toBeNull()

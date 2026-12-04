@@ -6,6 +6,7 @@ import {
   assertGhCallAvailable,
   GH_CALL_LIMIT_EXIT_CODE,
   GhCallLimitReached,
+  recordGhIncident,
   reserveGhCall,
   setGhCallWindowForTests,
 } from "./gh-call-window.ts"
@@ -110,6 +111,28 @@ printf '%s\\n' "ran $1 $2"`
 
 const skipped = { code: GH_CALL_LIMIT_EXIT_CODE, out: "", err: "" }
 
+test("a fork resolves its configured upstream default branch during a GitHub incident", async () => {
+  const home = await fixtureHome(0)
+  for (const args of [
+    ["init", "-b", "main"],
+    ["remote", "add", "origin", "https://github.com/fixture/fork.git"],
+    ["remote", "add", "upstream", "https://github.com/fixture/parent.git"],
+    ["symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/release"],
+  ]) {
+    const result = await run(["git", ...args], home)
+    expect(result.code, result.err).toBe(0)
+  }
+  recordGhIncident("HTTP 429", true)
+  const module = JSON.stringify(join(import.meta.dir, "utils/git-utils.ts"))
+  const resolve = `import { getDefaultBranch } from ${module}; console.log(await getDefaultBranch(process.cwd()))`
+  expect(await run([process.execPath, "-e", resolve], home)).toEqual({
+    code: 0,
+    out: "release\n",
+    err: "",
+  })
+  expect(await Bun.file(join(home, "calls")).exists()).toBe(false)
+})
+
 test("a CLI failure and a shell failure pause GitHub across processes while local work continues", async () => {
   const home = await fixtureHome(
     0,
@@ -189,19 +212,24 @@ test("an incident during replay keeps the mutation pending for recovery in a new
 })
 
 test("a chained API response supplies its retry deadline even with an empty error stream", async () => {
-  const home = await fixtureHome(0)
   const script = `gh() { printf 'HTTP/2 429 Too Many Requests\\r\\nRetry-After: 180\\r\\n\\r\\n{}'; return 1; }
     source "$1"; gh api -i user`
-  expect(await run(["/bin/zsh", "-f", "-c", script, "test", shim], home)).toEqual(skipped)
-  const stats = await run(
-    [
-      process.execPath,
-      "-e",
-      `import { getGhCallWindowStats } from ${JSON.stringify(modulePath)}; console.log(JSON.stringify(getGhCallWindowStats()))`,
-    ],
-    home
-  )
-  expect(JSON.parse(stats.out).incident.retryAt).toBeGreaterThan(Date.now() + 170_000)
+  const zsh = Bun.which("zsh")
+  const shells = [["/bin/bash", "--noprofile", "--norc"]]
+  if (zsh) shells.push([zsh, "-f"])
+  for (const shell of shells) {
+    const home = await fixtureHome(0)
+    expect(await run([...shell, "-c", script, "test", shim], home)).toEqual(skipped)
+    const stats = await run(
+      [
+        process.execPath,
+        "-e",
+        `import { getGhCallWindowStats } from ${JSON.stringify(modulePath)}; console.log(JSON.stringify(getGhCallWindowStats()))`,
+      ],
+      home
+    )
+    expect(JSON.parse(stats.out).incident.retryAt).toBeGreaterThan(Date.now() + 170_000)
+  }
 })
 
 test("identity probes, the gh wrapper and shell shim share the same budget", async () => {

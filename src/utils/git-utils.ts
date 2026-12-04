@@ -1,9 +1,10 @@
 // Git command regexes, argument parsing, and status utilities for hook scripts.
 
 import {
-  detectForkTopology,
   getRemoteTrackingHead,
+  getRepoSlug,
   getUnpushedCommitCount,
+  getUpstreamSlug,
   git,
   hasGhCli,
   isDefaultBranch,
@@ -41,6 +42,13 @@ export { getRemoteTrackingHead, getUnpushedCommitCount }
 
 const _defaultBranchCache = new Map<string, string>()
 
+/** Read the canonical branch from a configured GitHub upstream without contacting GitHub. */
+async function configuredUpstreamHead(cwd: string): Promise<string> {
+  if (!(await getUpstreamSlug(cwd)) || !(await getRepoSlug(cwd))) return ""
+  const ref = await git(["symbolic-ref", "refs/remotes/upstream/HEAD"], cwd)
+  return ref.replace(/^refs\/remotes\/upstream\//, "").trim()
+}
+
 /**
  * Resolve the effective default branch for a repository.
  * Caches result per-cwd via {@link _defaultBranchCache} for the process lifetime
@@ -64,15 +72,10 @@ export async function getDefaultBranch(cwd: string): Promise<string> {
     return configured
   }
 
-  // In fork workflows, the upstream remote is the source of truth for the default branch.
-  const fork = await detectForkTopology(cwd)
-  if (fork) {
-    const upstreamHeadRef = await git(["symbolic-ref", "refs/remotes/upstream/HEAD"], cwd)
-    const upstreamHead = upstreamHeadRef.replace(/^refs\/remotes\/upstream\//, "").trim()
-    if (upstreamHead) {
-      _defaultBranchCache.set(cwd, upstreamHead)
-      return upstreamHead
-    }
+  const upstreamHead = await configuredUpstreamHead(cwd)
+  if (upstreamHead) {
+    _defaultBranchCache.set(cwd, upstreamHead)
+    return upstreamHead
   }
 
   const remoteHeadRef = await git(["symbolic-ref", "refs/remotes/origin/HEAD"], cwd)
