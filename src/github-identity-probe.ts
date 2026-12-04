@@ -1,4 +1,9 @@
-import { abortGhCall, recordGhIncident, reserveGhCall } from "./gh-call-window.ts"
+import {
+  abortGhCall,
+  GITHUB_IDENTITY_TIMEOUT_REASON,
+  recordGhIncident,
+  reserveGhCall,
+} from "./gh-call-window.ts"
 import { acquireGhSlot } from "./gh-rate-limit.ts"
 import { isGhRequestTimeout, observeGhResult } from "./gh-response.ts"
 import {
@@ -25,7 +30,8 @@ async function fetchIdentity(
   args: string[],
   options: Parameters<IdentityRunner>[1],
   onTimeout: () => never,
-  onStart?: () => void
+  onStart?: () => void,
+  timeoutMs = 8_000
 ): Promise<SpawnWithTimeoutResult> {
   const host = args[3]!
   const credentials: GithubCredentials = { host, token: options.env[githubTokenName(host)] ?? "" }
@@ -37,7 +43,7 @@ async function fetchIdentity(
     seen.add(endpoint)
     const reply = await requestGithub(credentials, endpoint, {
       signal: options.signal,
-      timeoutMs: 8_000,
+      timeoutMs,
       onTimeout,
       onStart,
     })
@@ -61,7 +67,7 @@ const spawnIdentityCommand: IdentityRunner = (args, options) => {
 
 export class GithubIdentityTimeout extends Error {
   override name = "GithubIdentityTimeout"
-  constructor(remote: boolean) {
+  constructor(readonly remote: boolean) {
     const step = remote ? "the GitHub API request" : "the local identity check"
     super(
       `GitHub identity verification is unavailable because ${step} timed out. Retry the check later.`
@@ -90,13 +96,15 @@ function probeTimedOut(
 /** All parallel credential candidates in one identity check share one timeout observation. */
 export function createGithubIdentityProbe(
   runner: IdentityRunner = runIdentityCommand,
-  verifyCli = false
+  verifyCli = false,
+  fetchRead?: { timeoutMs: number; onRemoteTimeout: () => never }
 ): IdentityRunner {
   // Wrap the underlying command once, including when a caller supplies the default runner explicitly.
   const run = runner === runIdentityCommand ? spawnIdentityCommand : runner
   let cooldown: boolean | undefined
   const onRemoteTimeout = (): never => {
-    cooldown ??= recordGhIncident("GitHub identity verification timeout", false)
+    cooldown ??= recordGhIncident(GITHUB_IDENTITY_TIMEOUT_REASON, false)
+    if (fetchRead) return fetchRead.onRemoteTimeout()
     if (cooldown) abortGhCall()
     throw new GithubIdentityTimeout(true)
   }
@@ -107,7 +115,7 @@ export function createGithubIdentityProbe(
     if (remote && runner === runIdentityCommand && !verifyCli)
       return timeIdentityCommand(
         args,
-        (onStart) => fetchIdentity(args, options, onRemoteTimeout, onStart),
+        (onStart) => fetchIdentity(args, options, onRemoteTimeout, onStart, fetchRead?.timeoutMs),
         "request"
       )
     if (remote) {

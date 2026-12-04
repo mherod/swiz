@@ -129,6 +129,15 @@ export async function usesGithubSsh(
   if (ssh.length && ssh.every(Boolean)) return true
   if (request.offline) {
     if (urls.some((url) => url.startsWith("https://"))) {
+      if (
+        request.command === "fetch" &&
+        request.args.length === 1 &&
+        request.args[0] === "origin"
+      ) {
+        throw new Error(
+          "Retry git fetch origin over the configured HTTPS remote without --offline. The normal fetch can use its named credential if the GitHub API times out."
+        )
+      }
       throw new Error(
         `The effective destination uses HTTPS and requires live GitHub account verification. Keep the configured HTTPS remote and retry the ${request.command} without --offline when verification is available.`
       )

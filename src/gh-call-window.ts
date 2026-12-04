@@ -6,6 +6,7 @@ import { getHomeDirOrNull } from "./home.ts"
 
 const MAX_CALLS = 100
 const WINDOW_MS = 60_000
+export const GITHUB_IDENTITY_TIMEOUT_REASON = "GitHub identity verification timeout"
 export const GH_CALL_LIMIT_EXIT_CODE = 75 // EX_TEMPFAIL, for scripts that need to distinguish a skip.
 
 /** A skipped operation. Keep it distinct from a failed GitHub request or an empty result. */
@@ -54,6 +55,9 @@ function database(): Database {
     )`)
     db.exec(
       "CREATE TABLE IF NOT EXISTS gh_advice_notice (session_hash TEXT PRIMARY KEY, reported_at INTEGER NOT NULL)"
+    )
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS gh_fetch_timeout (binding TEXT PRIMARY KEY, digest TEXT NOT NULL, expires INTEGER NOT NULL)"
     )
   } catch (error) {
     db.close()
@@ -142,7 +146,7 @@ export function githubVerificationCooldownMessage(
 }
 
 /** Reserve immediately before spawning gh. Writers across processes share the same transaction. */
-export function reserveGhCall(): void {
+export function reserveGhCall(fetchCredentialBinding?: string): void {
   try {
     const db = database()
     const admitted = db
@@ -151,8 +155,17 @@ export function reserveGhCall(): void {
         db.query("DELETE FROM gh_calls WHERE started_at <= ?").run(now - WINDOW_MS)
         return db
           .query(`INSERT INTO gh_calls SELECT ? WHERE (SELECT count(*) FROM gh_calls) < ?
-            AND NOT EXISTS (SELECT 1 FROM gh_incident WHERE retry_at > ?)`)
-          .run(now, MAX_CALLS, now).changes
+            AND NOT EXISTS (SELECT 1 FROM gh_incident WHERE retry_at > ? AND
+              (COALESCE(reason, '') != ? OR NOT EXISTS
+              (SELECT 1 FROM gh_fetch_timeout WHERE binding = ? AND expires > ?)))`)
+          .run(
+            now,
+            MAX_CALLS,
+            now,
+            GITHUB_IDENTITY_TIMEOUT_REASON,
+            fetchCredentialBinding ?? null,
+            now
+          ).changes
       })
       .immediate()
     if (admitted) return
@@ -160,6 +173,32 @@ export function reserveGhCall(): void {
     // A busy or unavailable store follows the same quiet abort path.
   }
   abortGhCall()
+}
+
+/** A short-lived receipt lets Git's helper use the same named credential after a real fetch timeout. */
+export function rememberFetchTimeout(binding: string, digest: string): void {
+  const now = Date.now()
+  const db = database()
+  db.transaction(() => {
+    db.query("DELETE FROM gh_fetch_timeout WHERE expires <= ?").run(now)
+    db.query("INSERT OR REPLACE INTO gh_fetch_timeout VALUES (?, ?, ?)").run(
+      binding,
+      digest,
+      now + WINDOW_MS
+    )
+  }).immediate()
+}
+
+export function fetchTimeoutDigest(binding: string): string | undefined {
+  return database()
+    .query<{ digest: string }, [string, number]>(
+      "SELECT digest FROM gh_fetch_timeout WHERE binding = ? AND expires > ?"
+    )
+    .get(binding, Date.now())?.digest
+}
+
+export function forgetFetchTimeout(binding: string): void {
+  database().query("DELETE FROM gh_fetch_timeout WHERE binding = ?").run(binding)
 }
 
 export function setGhCallWindowForTests(path?: string): void {

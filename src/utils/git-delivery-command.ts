@@ -1,4 +1,14 @@
-import { basename } from "node:path"
+import { basename, join } from "node:path"
+
+export function isInstalledDeliveryScript(
+  path: string,
+  home: string,
+  script: "github-delivery.sh" | "git-credential-for-account.mjs"
+): boolean {
+  return [".claude", ".codex", ".agents", ".gemini"].some(
+    (dir) => path === join(home, dir, "skills/scripts", script)
+  )
+}
 
 export type GitTransportCommand = "fetch" | "ls-remote" | "pull" | "push"
 

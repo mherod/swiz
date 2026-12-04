@@ -7,6 +7,7 @@ import {
   prepareOfflineSigning,
 } from "../src/git-offline-signing.ts"
 import { signingPreflight } from "../src/git-signing.ts"
+import { checkConfiguredFetch } from "../src/github-fetch-origin.ts"
 import { type GitTransport, usesGithubSsh } from "../src/github-git-transport.ts"
 import {
   type GithubInvocation,
@@ -35,8 +36,13 @@ import { isShellTool } from "../src/tool-matchers.ts"
 
 async function checkTransport(
   transport: GitTransport,
-  options: IdentityOptions
+  options: IdentityOptions,
+  input: ShellHookInput
 ): Promise<string | undefined> {
+  if (transport.command === "fetch") {
+    const checked = await checkConfiguredFetch(input.tool_input?.command ?? "", options)
+    if (checked !== undefined) return checked
+  }
   if (transport.command === "push") await checkOfflinePushHook(options, transport.args)
   if (!(await usesGithubSsh(transport, options))) return undefined
   return transport.offline
@@ -51,7 +57,7 @@ async function checkTarget(
 ): Promise<string> {
   const options = { ...target.options, signal }
   if (target.transport) {
-    const result = await checkTransport(target.transport, options)
+    const result = await checkTransport(target.transport, options, input)
     if (result !== undefined) return result
   }
   if (target.repositoryOnly && !(await isGithubRepository(options))) return ""

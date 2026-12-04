@@ -4,6 +4,7 @@ import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "./dispatch/timeouts.ts"
 import type { SigningReceipt } from "./git-signing.ts"
 import type { GitTransport } from "./github-git-transport.ts"
 import type { IdentityOptions } from "./github-identity.ts"
+import { GithubIdentityTimeout } from "./github-identity-probe.ts"
 import { identityTimingSummary } from "./github-identity-timing.ts"
 import type { HookOutput, JsonLike } from "./schemas.ts"
 import { isShellTool } from "./tool-matchers.ts"
@@ -268,13 +269,27 @@ export function singleGitTransport(targets: GithubInvocation[]): GitTransport | 
   return targets.length === 1 ? targets[0]?.transport : undefined
 }
 
+function fetchRecovery(error: Error, transport: GitTransport): string {
+  const retry =
+    "Git fetch did not run. Retry the original fetch from this checkout when the selected account can be verified."
+  if (
+    error instanceof GithubIdentityTimeout &&
+    error.remote &&
+    transport.args.length === 1 &&
+    transport.args[0] === "origin"
+  ) {
+    return `${retry} To use the timeout fallback, configure the confirmed GitHub login as credential.username for the exact HTTPS origin and use the repository's Swiz credential helper.`
+  }
+  return retry
+}
+
 export function identityRecovery(error: Error, transport?: GitTransport): string {
   const timing = identityTimingSummary()
   if (transport?.command === "fetch" && transport.offline)
     return [error.message, timing].filter(Boolean).join("\n")
   const recovery =
     transport?.command === "fetch"
-      ? "Git fetch did not run. Retry the original fetch from this checkout when the selected account can be verified."
+      ? fetchRecovery(error, transport)
       : "Run swiz gh --identity to inspect the selected account; run swiz gh --check-signing for a longer signing check. Keep the intended Git email and use swiz gh for account-scoped GitHub commands. Do not disable signing or switch the global account to bypass this check."
   return [error.message, timing, recovery].filter(Boolean).join("\n")
 }

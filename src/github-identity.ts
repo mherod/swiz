@@ -16,7 +16,7 @@ import {
   type IdentityRunner,
   runIdentityCommand,
 } from "./github-identity-probe.ts"
-import type { SpawnWithTimeoutResult } from "./utils/process-utils.ts"
+import { type SpawnWithTimeoutResult, spawnWithTimeout } from "./utils/process-utils.ts"
 import { quotePosixShellArg } from "./utils/shell-patterns.ts"
 
 export { type IdentityEnvironment, type IdentityRunner, runIdentityCommand }
@@ -539,6 +539,79 @@ export class GithubIdentityResolver {
 
 export const githubIdentities = new GithubIdentityResolver()
 
+export interface NamedFetchAccount {
+  host: string
+  email: string
+  login: string
+  token: string
+}
+
+/** Read just this saved account. Ambient tokens and the active CLI account cannot select it. */
+export async function savedFetchToken(
+  host: string,
+  login: string,
+  options: IdentityOptions,
+  binding?: string
+): Promise<string> {
+  const env = cleanGithubEnvironment(options.env ?? process.env)
+  const accounts = await savedGithubAccounts(host, env)
+  const entry = accounts?.find((account) => account.login.toLowerCase() === login.toLowerCase())
+  if (entry?.token) return entry.token
+  if (!accounts || entry) {
+    options.signal?.throwIfAborted()
+    reserveGhCall(binding)
+    const result = await spawnWithTimeout(
+      ["gh", "auth", "token", "--hostname", host, "--user", login],
+      { cwd: options.cwd, env, signal: options.signal, timeoutMs: 2_000 }
+    )
+    const token = identityCommandOutput(result, `Read the saved credential for ${host}/${login}`)
+    if (token) return token
+  }
+  throw new Error(
+    `The saved GitHub credential for ${host}/${login} is unavailable. Verify that account before fetching.`
+  )
+}
+
+/** A timeout can defer this named read only before GitHub has rejected any part of its identity. */
+export async function verifyNamedFetchAccount(
+  account: NamedFetchAccount,
+  options: IdentityOptions
+): Promise<void> {
+  let denied = false
+  const probe = createGithubIdentityProbe(undefined, false, {
+    timeoutMs: 2_500,
+    onRemoteTimeout() {
+      options.signal?.throwIfAborted()
+      if (denied) throw new Error("GitHub rejected the configured account during verification.")
+      throw new GithubIdentityTimeout(true)
+    },
+  })
+  const base = options.env ?? process.env
+  const clean = cleanGithubEnvironment(base)
+  const match = await matchCandidate(
+    {
+      ...account,
+      base,
+      clean,
+      verifiedKeyResponses: new Map(),
+      async execute(args, env = clean) {
+        const result = await probe(["gh", ...args], {
+          cwd: options.cwd,
+          env,
+          signal: options.signal,
+        })
+        if (result.exitCode !== 0) denied = true
+        return result
+      },
+    },
+    account
+  )
+  if (!match)
+    throw new Error(
+      `GitHub did not verify the configured account ${account.login} for ${account.email}. Check the origin's credential username and the checkout's committer email.`
+    )
+}
+
 /** A pretool hook cannot inject credentials into its parent shell. Verify bare gh as it will run. */
 export async function verifyDirectGithubAccount(
   account: GithubAccount,
@@ -659,13 +732,17 @@ export async function updateRepositoryGitConfig(
 }
 
 /** Host-specific helper reselects by email on every Git invocation, including linked worktrees. */
+export function githubCredentialHelper(): string {
+  const entry = fileURLToPath(new URL("./github-credential.ts", import.meta.url))
+  return `!${quotePosixShellArg(process.execPath)} ${quotePosixShellArg(entry)}`
+}
+
 export async function configureGithubCredentialHelper(
   account: GithubAccount,
   options: IdentityOptions,
   run: IdentityRunner = runIdentityCommand
 ): Promise<boolean> {
-  const entry = fileURLToPath(new URL("./github-credential.ts", import.meta.url))
-  const helper = `!${quotePosixShellArg(process.execPath)} ${quotePosixShellArg(entry)}`
+  const helper = githubCredentialHelper()
   const key = `credential.https://${account.host}.helper`
   const command = (args: string[]) =>
     run(["git", ...(options.gitArgs ?? []), "config", ...args], {

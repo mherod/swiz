@@ -132,7 +132,7 @@ test("a distinct SSH push URL never qualifies an HTTPS fetch", async () => {
   expect(
     (await check(`${launcher} git --offline fetch origin`)).hookSpecificOutput
       ?.permissionDecisionReason
-  ).toContain("HTTPS and requires live")
+  ).toContain("configured HTTPS remote without --offline")
   expect((await check("git push origin HEAD")).hookSpecificOutput?.permissionDecision).not.toBe(
     "deny"
   )
@@ -147,6 +147,7 @@ test("an unavailable account proof holds the HTTPS fetch and gives one fetch-spe
   expect(denied?.permissionDecision).toBe("deny")
   expect(denied?.permissionDecisionReason).toContain("GitHub API request timed out")
   expect(denied?.permissionDecisionReason).toContain("Retry the original fetch")
+  expect(denied?.permissionDecisionReason).toContain("confirmed GitHub login")
   expect(denied?.permissionDecisionReason).not.toContain("--check-signing")
   const fetchAndPush = "git fetch origin && git push origin HEAD"
   lookup.mockRejectedValueOnce(new GithubIdentityTimeout(true))
