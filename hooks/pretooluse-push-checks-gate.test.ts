@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { abortGhCall, withGhCallLimit } from "../src/gh-call-window.ts"
 import {
   type AdvisoryHookResult,
   buildEffectiveTestSettings,
@@ -125,6 +126,53 @@ afterAll(async () => {
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe("pretooluse-push-checks-gate", () => {
+  test("an offline SSH push runs local checks without consulting the fork API", async () => {
+    const command =
+      "sh '/skills/scripts/github-delivery.sh' git --offline push git@github.com:fixture/repo.git HEAD:refs/heads/topic"
+    const calls: string[] = []
+    const dependencies: PushChecksGateDependencies = {
+      ...UNIT_DEPENDENCIES,
+      detectForkTopology: () => {
+        throw new Error("Unexpected GitHub API request")
+      },
+      spawn: (args) => {
+        calls.push(args.join(" "))
+        return Promise.resolve({ stdout: "", stderr: "", exitCode: 0, timedOut: false })
+      },
+    }
+    const options = {
+      command,
+      transcriptContent: makeTranscript("git branch --show-current"),
+      dependencies,
+    }
+    const result = await runHook(options)
+    expect(result.blocked).toBe(false)
+    expect(result.reason).toContain("PR and CI status are unverified")
+    expect(calls).toContain("git rev-list --count HEAD..@{upstream}")
+    expect(calls).toContain("git diff @{upstream}..HEAD")
+    expect(calls).toContain("git diff --name-only @{upstream}..HEAD")
+    dependencies.spawn = (args) =>
+      Promise.resolve({
+        stdout: args[1] === "log" ? "fixup! temporary" : "",
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+      })
+    expect((await runHook(options)).blocked).toBe(true)
+  })
+
+  test("an optional rate-limited fork query cannot cancel a completed local push check", async () => {
+    const result = await withGhCallLimit(() =>
+      runHook({
+        command: "git push origin main",
+        transcriptContent: makeTranscript("git branch --show-current"),
+        dependencies: { ...UNIT_DEPENDENCIES, detectForkTopology: () => abortGhCall() },
+      })
+    )
+    expect(result.blocked).toBe(false)
+    expect(result.reason).toContain("unverified during the GitHub cooldown")
+  })
+
   describe("passthrough — non-push commands are never blocked", () => {
     test("git status passes through", async () => {
       const result = await runHook({ command: "git status" })

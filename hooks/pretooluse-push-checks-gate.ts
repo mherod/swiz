@@ -17,7 +17,10 @@
 
 import { formatActionPlan } from "../src/action-plan.ts"
 import { getCollaborationModePolicy } from "../src/collaboration-policy.ts"
+import { GhCallLimitReached, withGhCallLimit } from "../src/gh-call-window.ts"
 import { detectForkTopology, git } from "../src/git-helpers.ts"
+import { usesGithubSsh } from "../src/github-git-transport.ts"
+import { githubInvocations } from "../src/github-hook-identity.ts"
 import {
   preToolUseAllow,
   preToolUseAllowWithContext,
@@ -59,6 +62,27 @@ const DEFAULT_DEPENDENCIES: PushChecksGateDependencies = {
   readProjectSettings,
 }
 
+async function usesSshPush(command: string, cwd: string): Promise<boolean> {
+  const pushes = githubInvocations(command, cwd).filter(
+    (target) => target.transport?.command === "push"
+  )
+  if (!pushes.length) return false
+  for (const target of pushes) {
+    const transport = target.transport!
+    if (!transport.offline && !(await usesGithubSsh(transport, target.options))) return false
+  }
+  return true
+}
+
+async function advisoryFork(cwd: string, lookup: typeof detectForkTopology) {
+  try {
+    return await withGhCallLimit(() => lookup(cwd))
+  } catch (error) {
+    if (error instanceof GhCallLimitReached) return undefined
+    throw error
+  }
+}
+
 // eslint-disable-next-line complexity
 export async function evaluatePretoolusePushChecksGate(
   input: unknown,
@@ -77,18 +101,6 @@ export async function evaluatePretoolusePushChecksGate(
 
   const behindBlock = await checkLocalBehind(cwd, hasGitPushForceFlag(command), dependencies.spawn)
   if (behindBlock) return behindBlock
-
-  const forkInfo = await dependencies.detectForkTopology(cwd)
-  if (forkInfo && !forkInfo.hasUpstreamRemote) {
-    return preToolUseAllow(
-      `Fork detected — \`origin\` is a fork of \`${forkInfo.upstreamSlug}\`.\n\n` +
-        `Set up the upstream remote for sync:\n` +
-        `  git remote add upstream https://github.com/${forkInfo.upstreamSlug}.git\n` +
-        `  git fetch upstream\n\n` +
-        `After pushing, open a PR against upstream:\n` +
-        `  gh pr create --repo ${forkInfo.upstreamSlug}`
-    )
-  }
 
   const wipBlock = await checkWipCommits(cwd, dependencies.spawn)
   if (wipBlock) return wipBlock
@@ -122,6 +134,28 @@ export async function evaluatePretoolusePushChecksGate(
   )
   if (largeFileResult.block) return largeFileResult.block
 
+  const sshOnly = await usesSshPush(command, cwd)
+  const forkInfo = sshOnly ? undefined : await advisoryFork(cwd, dependencies.detectForkTopology)
+  if (forkInfo === undefined) {
+    const messages = [
+      `Local push checks completed. GitHub PR and CI status are unverified ${sshOnly ? "in SSH-only mode" : "during the GitHub cooldown"}.`,
+      ...largeFileResult.warn,
+    ]
+    if (!priorCommandsResult.some((entry) => BRANCH_CHECK_RE.test(entry)))
+      messages.push("Confirm the current branch with git branch --show-current.")
+    return preToolUseAllow(messages.join("\n"))
+  }
+
+  if (forkInfo && !forkInfo.hasUpstreamRemote) {
+    return preToolUseAllow(
+      `Fork detected — \`origin\` is a fork of \`${forkInfo.upstreamSlug}\`.\n\n` +
+        `Set up the upstream remote for sync:\n` +
+        `  git remote add upstream https://github.com/${forkInfo.upstreamSlug}.git\n` +
+        `  git fetch upstream\n\n` +
+        `After pushing, open a PR against upstream:\n` +
+        `  gh pr create --repo ${forkInfo.upstreamSlug}`
+    )
+  }
   return checkMissingPriorChecks(priorCommandsResult, eff, largeFileResult.warn)
 }
 
