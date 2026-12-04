@@ -403,6 +403,7 @@ export class UpstreamSyncRegistry {
       if (signal?.aborted) return fallbackResult(entry)
       const result = await this.sync(entry.repo, entry.cwd, { store, signal })
       if (signal?.aborted) return fallbackResult(entry)
+      if (result.rateLimited) return result
       if (result.fetchOk) entry.lastSyncAt = Date.now()
       entry.lastResult = result
       logSyncSummary(entry.repo, result)

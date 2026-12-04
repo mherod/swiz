@@ -7,6 +7,7 @@
  */
 
 import type { LRUCache } from "lru-cache"
+import { GhCallLimitReached } from "../../gh-call-window.ts"
 import { getIssueStoreReader } from "../../issue-store.ts"
 import type { CiWatchRegistry } from "./ci-watch-registry.ts"
 import { readProjectRequestCwd, registerProjectAndTouch } from "./route-helpers.ts"
@@ -24,9 +25,7 @@ import {
 } from "./runtime-cache.ts"
 import type { CachedSnapshot } from "./snapshot.ts"
 
-/**
- * Narrow context for cache route handlers — only the capabilities those handlers need.
- */
+/** Narrow context for cache route handlers. */
 export interface CacheRoutesContext {
   ghCache: GhQueryCache
   eligibilityCache: HookEligibilityCache
@@ -49,7 +48,7 @@ async function handleGhQuery(req: Request, ctx: CacheRoutesContext): Promise<Res
     cwd?: string
     ttlMs?: number
   } | null
-  if (!Array.isArray(body?.args) || typeof body?.cwd !== "string" || !body.cwd) {
+  if (!Array.isArray(body?.args) || typeof body.cwd !== "string" || !body.cwd) {
     return Response.json(
       { error: "Missing required fields: args (string[]), cwd (string)" },
       { status: 400 }
@@ -57,8 +56,12 @@ async function handleGhQuery(req: Request, ctx: CacheRoutesContext): Promise<Res
   }
   const projectCwd = (await registerProjectAndTouch(ctx, body.cwd)) ?? body.cwd
   const ttlMs = typeof body?.ttlMs === "number" ? body.ttlMs : GH_QUERY_TTL_MS
-  const { hit, value } = await ctx.ghCache.get(body.args, projectCwd, ttlMs)
-  return Response.json({ hit, value })
+  try {
+    return Response.json(await ctx.ghCache.get(body.args, projectCwd, ttlMs))
+  } catch (error) {
+    if (error instanceof GhCallLimitReached) return new Response(null, { status: 429 })
+    throw error
+  }
 }
 
 async function handleHooksEligible(req: Request, ctx: CacheRoutesContext): Promise<Response> {

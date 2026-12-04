@@ -1,3 +1,4 @@
+import { assertGhCallAvailable } from "../../gh-call-window.ts"
 import { getRepoSlug } from "../../git-helpers.ts"
 import { githubIdentities } from "../../github-identity.ts"
 import { getIssueStore } from "../../issue-store.ts"
@@ -189,6 +190,7 @@ export async function handleSync(args: string[]): Promise<void> {
     return
   }
 
+  assertGhCallAvailable()
   console.log(`🔄 Syncing upstream state for ${repo}${syncAge}...`)
   const result = await syncUpstreamState(repo, cwd, { forceComments: force })
   assertSyncAccepted(result)

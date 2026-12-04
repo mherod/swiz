@@ -7,6 +7,7 @@
  * per-token budget data before falling back.
  */
 
+import { assertGhCallAvailable, GhCallLimitReached } from "./gh-call-window.ts"
 import { githubEnvironment } from "./github-identity.ts"
 
 const DEFAULT_LIMIT = 5000
@@ -122,7 +123,8 @@ async function bootstrapBudget(): Promise<void> {
     if (!budget) {
       setFallbackBudget()
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof GhCallLimitReached) throw error
     return
   }
 }
@@ -220,6 +222,7 @@ function consumeBudgetSlot(): void {
 export async function acquireGhSlot(
   options: { identityProbe?: boolean; signal?: AbortSignal } = {}
 ): Promise<void> {
+  assertGhCallAvailable()
   if (options.identityProbe) {
     acquireIdentityProbeSlot(options.signal)
     return
@@ -228,12 +231,14 @@ export async function acquireGhSlot(
 
   const now = Date.now()
   if (retryAfterUntil > now) {
+    assertGhCallAvailable()
     await Bun.sleep(retryAfterUntil - now)
     retryAfterUntil = 0
     await ensureBudget()
   }
 
   if (budget && budget.remaining <= 0 && budget.resetAt > Date.now()) {
+    assertGhCallAvailable()
     await Bun.sleep(budget.resetAt - Date.now())
     await ensureBudget()
   }
@@ -259,7 +264,11 @@ export async function getGhRateLimitStats(): Promise<{
   limit: number
   remaining: number
 }> {
-  await ensureBudget()
+  try {
+    await ensureBudget()
+  } catch (error) {
+    if (!(error instanceof GhCallLimitReached)) throw error
+  }
   const current = budget ?? {
     limit: DEFAULT_LIMIT,
     remaining: DEFAULT_LIMIT,

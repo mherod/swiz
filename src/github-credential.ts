@@ -1,4 +1,5 @@
 /** Git credential protocol entrypoint. Its stdout is consumed only by Git. */
+import { GH_CALL_LIMIT_EXIT_CODE, GhCallLimitReached } from "./gh-call-window.ts"
 import { githubIdentities } from "./github-identity.ts"
 
 export async function githubCredential(operation: string, input: string): Promise<string> {
@@ -26,6 +27,11 @@ async function main(): Promise<void> {
   try {
     process.stdout.write(await githubCredential(process.argv[2] ?? "", await Bun.stdin.text()))
   } catch (error) {
+    if (error instanceof GhCallLimitReached) {
+      process.stdout.write("quit=true\n\n")
+      process.exitCode = GH_CALL_LIMIT_EXIT_CODE
+      return
+    }
     process.stderr.write(
       `Swiz GitHub identity: ${error instanceof Error ? error.message : "verification failed"}\n`
     )

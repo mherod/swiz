@@ -1,0 +1,207 @@
+import { expect, spyOn, test } from "bun:test"
+import { chmod, mkdir } from "node:fs/promises"
+import { join } from "node:path"
+import { GhQueryCache } from "./commands/daemon/cache/gh-query-cache.ts"
+import {
+  assertGhCallAvailable,
+  GH_CALL_LIMIT_EXIT_CODE,
+  GhCallLimitReached,
+  reserveGhCall,
+  setGhCallWindowForTests,
+} from "./gh-call-window.ts"
+import { runSwizHook } from "./SwizHook.ts"
+import { githubIdentityShellFixture } from "./utils/github-auth-fixture.ts"
+import { useTempDir } from "./utils/test-utils.ts"
+
+const temp = useTempDir("swiz-gh-window-")
+const modulePath = join(import.meta.dir, "gh-call-window.ts")
+const cli = join(import.meta.dir, "../index.ts")
+const shim = join(import.meta.dir, "../hooks/shim.sh")
+
+function fill(slots: number): void {
+  for (let i = 0; i < slots; i++) reserveGhCall()
+}
+
+test("100 calls fit in a rolling minute and only expired slots reopen", () => {
+  const now = spyOn(Date, "now").mockReturnValue(100_000)
+  try {
+    fill(1)
+    now.mockReturnValue(159_999)
+    fill(99)
+    expect(assertGhCallAvailable).toThrow(GhCallLimitReached)
+    expect(reserveGhCall).toThrow(GhCallLimitReached)
+    now.mockReturnValue(160_000)
+    assertGhCallAvailable()
+    fill(1)
+    expect(reserveGhCall).toThrow(GhCallLimitReached)
+    now.mockReturnValue(219_999)
+    fill(99)
+    expect(reserveGhCall).toThrow(GhCallLimitReached)
+  } finally {
+    now.mockRestore()
+  }
+})
+
+async function run(command: string[], home: string) {
+  const proc = Bun.spawn(command, {
+    cwd: home,
+    env: {
+      HOME: home,
+      PATH: `${home}/bin:${process.env.PATH}`,
+      GH_HOST: "github.com",
+      GIT_COMMITTER_NAME: "Fixture",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+      SWIZ_NO_DAEMON: "1",
+      SWIZ_DIRECT: "1",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [code, out, err] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ])
+  return { code, out, err }
+}
+
+test("concurrent processes share exactly 100 admissions across restarts", async () => {
+  const home = await temp.create()
+  const worker = `import { reserveGhCall, GhCallLimitReached } from ${JSON.stringify(modulePath)}
+    let admitted = 0
+    for (let i = 0; i < 60; i++) {
+      try { reserveGhCall(); admitted++ }
+      catch (error) { if (!(error instanceof GhCallLimitReached)) throw error }
+    }
+    process.stdout.write(String(admitted))`
+  const results = await Promise.all(
+    Array.from({ length: 4 }, () => run([process.execPath, "-e", worker], home))
+  )
+  for (const result of results) {
+    expect(result.code).toBe(0)
+    expect(result.err).toBe("")
+  }
+  expect(results.reduce((sum, result) => sum + Number(result.out), 0)).toBe(100)
+  expect(await run([process.execPath, modulePath], home)).toEqual({
+    code: GH_CALL_LIMIT_EXIT_CODE,
+    out: "",
+    err: "",
+  })
+})
+
+async function fixtureHome(slots: number): Promise<string> {
+  const home = await temp.create()
+  setGhCallWindowForTests(join(home, ".cache", "swiz", "gh-calls.db"))
+  fill(slots)
+  await mkdir(join(home, "bin"))
+  const gh = join(home, "bin", "gh")
+  await Bun.write(
+    gh,
+    `#!/bin/sh
+printf '%s\\n' "$1 $2" >> "$HOME/calls"
+${githubIdentityShellFixture()}
+printf '%s\\n' "ran $1 $2"`
+  )
+  await chmod(gh, 0o755)
+  return home
+}
+
+const skipped = { code: GH_CALL_LIMIT_EXIT_CODE, out: "", err: "" }
+
+test("identity probes, the gh wrapper and shell shim share the same budget", async () => {
+  const home = await fixtureHome(94)
+  expect(await run([process.execPath, cli, "gh", "issue", "list"], home)).toEqual({
+    code: 0,
+    out: "ran issue list\n",
+    err: "",
+  })
+  const shell = [
+    "/bin/bash",
+    "--noprofile",
+    "--norc",
+    "-c",
+    'source "$1"; gh repo view',
+    "test",
+    shim,
+  ]
+  expect(await run(shell, home)).toEqual({ code: 0, out: "ran repo view\n", err: "" })
+  expect(await run(shell, home)).toEqual(skipped)
+  expect(await run([process.execPath, cli, "gh", "issue", "close", "1"], home)).toEqual(skipped)
+  expect(
+    await run([process.execPath, cli, "issue", "sync", "fixture/repo", "--force"], home)
+  ).toEqual(skipped)
+  const local = await run(
+    [process.execPath, cli, "issue", "cache-bust", "--repo", "fixture/repo"],
+    home
+  )
+  expect(local.code, local.err).toBe(0)
+  expect(local.out).toContain("Cache cleared for fixture/repo")
+  expect((await Bun.file(join(home, "calls")).text()).trim().split("\n")).toEqual([
+    "auth status",
+    "auth token",
+    "api --hostname",
+    "api --hostname",
+    "issue list",
+    "repo view",
+  ])
+})
+
+test("hitting the limit during identity lookup aborts the mutation quietly", async () => {
+  const home = await fixtureHome(97)
+  expect(await run([process.execPath, cli, "gh", "issue", "close", "1"], home)).toEqual(skipped)
+  expect((await Bun.file(join(home, "calls")).text()).trim().split("\n")).toEqual([
+    "auth status",
+    "auth token",
+    "api --hostname",
+  ])
+})
+
+test("a throttle cannot authorize a gated tool or cache an empty daemon response", async () => {
+  const run = () => {
+    throw new GhCallLimitReached()
+  }
+  const checked = await runSwizHook({ name: "check", event: "preToolUse", run }, {}, {})
+  expect(checked).toMatchObject({
+    suppressOutput: true,
+    hookSpecificOutput: { permissionDecision: "deny" },
+  })
+  expect(checked).not.toHaveProperty("systemMessage")
+  expect(await runSwizHook({ name: "check", event: "stop", run }, {}, {})).toEqual({})
+  let throttled = true
+  const cache = new GhQueryCache(async () => (throttled ? run() : ["fresh"]))
+  await expect(cache.get(["issue", "list"], "/repo")).rejects.toBeInstanceOf(GhCallLimitReached)
+  expect(cache.size).toBe(0)
+  throttled = false
+  expect(await cache.get(["issue", "list"], "/repo")).toEqual({ hit: false, value: ["fresh"] })
+})
+
+test("replay resumes the remaining close after the comment uses the last slot", async () => {
+  const home = await fixtureHome(95)
+  const repo = "fixture/repo"
+  const replay = `import { IssueStore, replayPendingMutations } from ${JSON.stringify(join(import.meta.dir, "issue-store.ts"))}
+    const store = new IssueStore(process.env.HOME + "/issues.db")
+    const repo = ${JSON.stringify(repo)}
+    if (process.argv.at(-1) === "first") store.queueMutation(repo, { type: "resolve", number: 1, body: "fixed" })
+    else { const next = Date.now() + 60_001; Date.now = () => next }
+    const result = await replayPendingMutations(repo, process.cwd(), store)
+    const pending = store.getPendingMutations(repo).map(row => [JSON.parse(row.mutation).type, row.attempts])
+    process.stdout.write(JSON.stringify({ result, pending }))
+    store.close()`
+  const first = await run([process.execPath, "-e", replay, "first"], home)
+  expect(first.code, first.err).toBe(0)
+  expect(first.err).toBe("")
+  expect(JSON.parse(first.out)).toEqual({
+    result: { failed: 0, replayed: 0, discarded: 0 },
+    pending: [["close", 0]],
+  })
+  const next = await run([process.execPath, "-e", replay, "next"], home)
+  expect(next.code, next.err).toBe(0)
+  expect(JSON.parse(next.out)).toEqual({
+    result: { failed: 0, replayed: 1, discarded: 0 },
+    pending: [],
+  })
+  const issues = (await Bun.file(join(home, "calls")).text())
+    .split("\n")
+    .filter((line) => line.startsWith("issue "))
+  expect(issues).toEqual(["issue comment", "issue close"])
+})

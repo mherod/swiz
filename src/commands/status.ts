@@ -4,6 +4,7 @@ import { getAgentSettingsSearchPaths } from "../agent-paths.ts"
 import { AGENTS, type AgentDef } from "../agents.ts"
 import { BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW } from "../ansi.ts"
 import { detectCurrentAgent } from "../detect.ts"
+import { reserveGhCall } from "../gh-call-window.ts"
 import { getHomeDir } from "../home.ts"
 import { readStateData, STATE_TRANSITIONS, TERMINAL_STATES } from "../settings.ts"
 import { HOOKS_DIR, isSwizCommand } from "../swiz-hook-commands.ts"
@@ -256,6 +257,7 @@ async function getLiveCiStatus(
   branch: string
 ): Promise<{ status: string | null; conclusion: string | null }> {
   try {
+    reserveGhCall()
     const ciOut = await spawnLine(
       [
         "gh",

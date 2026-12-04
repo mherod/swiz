@@ -28,6 +28,7 @@ import {
   shouldCaptureIncomingPayloads,
   writeIncomingDispatchCapture,
 } from "./dispatch/incoming-capture.ts"
+import { GhCallLimitReached } from "./gh-call-window.ts"
 import { rephraseHookMessage } from "./hook-message-rephrasing.ts"
 import {
   type FileEditHookInput,
@@ -156,6 +157,22 @@ async function emitHookOutputIfNonEmpty(output: SwizHookOutput): Promise<void> {
   exitWithHookObject(stripInternalDispatchFields(output))
 }
 
+/** Abort only the hook that needed GitHub. A skipped precondition cannot authorize its tool. */
+export async function runSwizHook<T>(
+  hook: SwizHook<T>,
+  input: T,
+  context: SwizHookRunContext
+): Promise<SwizHookOutput> {
+  try {
+    return await hook.run(input, context)
+  } catch (error) {
+    if (!(error instanceof GhCallLimitReached)) throw error
+    return hook.event === "preToolUse"
+      ? { suppressOutput: true, hookSpecificOutput: hsoPreToolUseDeny("") }
+      : {}
+  }
+}
+
 /**
  * Run a SwizHook as a standalone main script (file-based dispatch / manual testing).
  *
@@ -212,7 +229,7 @@ export async function runSwizHookAsMain(
       normalizedPayload: structuredClone(input),
     })
   }
-  const output = await hook.run(input, {
+  const output = await runSwizHook(hook, input, {
     timeoutMs: hook.timeout === undefined ? undefined : hook.timeout * 1000,
   })
   await emitHookOutputIfNonEmpty(output)

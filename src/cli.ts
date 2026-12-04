@@ -2,6 +2,7 @@ import { CONFIGURABLE_AGENTS } from "./agents.ts"
 import { createHelpCommand } from "./commands/help.ts"
 import { stderrLog } from "./debug.ts"
 import { suggest } from "./fuzzy.ts"
+import { GH_CALL_LIMIT_EXIT_CODE, GhCallLimitReached } from "./gh-call-window.ts"
 import { tryReplayPendingMutations } from "./issue-store.ts"
 import { validateDispatchRoutes } from "./manifest.ts"
 import type { Command } from "./types.ts"
@@ -103,6 +104,10 @@ async function run(): Promise<void> {
   try {
     await resolved.command.run(resolved.rest)
   } catch (err) {
+    if (err instanceof GhCallLimitReached) {
+      process.exitCode = GH_CALL_LIMIT_EXIT_CODE
+      return
+    }
     stderrLog("CLI error handler — uncaught exception", String(err))
     process.exitCode = 1
   }

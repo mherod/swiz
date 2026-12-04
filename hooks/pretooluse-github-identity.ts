@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "../src/dispatch/timeouts.ts"
+import { GhCallLimitReached } from "../src/gh-call-window.ts"
 import { signingPreflight } from "../src/git-signing.ts"
 import {
   type GithubInvocation,
@@ -65,6 +66,7 @@ const hook: SwizShellHook = {
           ? preToolUseAllowWithContext("", messages.join("\n"), { rephrase: false })
           : {}
       } catch (error) {
+        if (error instanceof GhCallLimitReached) throw error
         return preToolUseDeny(
           identityRecovery(
             error instanceof Error ? error : new Error("Identity verification failed.")

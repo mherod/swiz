@@ -25,7 +25,7 @@ builtin unalias \
   _swiz_get_project_state _swiz_trunk_mode_enabled _swiz_guard \
   _swiz_trunk_mode_branch_change _swiz_trunk_mode_git_guard \
   _swiz_trunk_mode_has_review_checkout _swiz_trunk_mode_gh_guard \
-  _swiz_pm_guard _swiz_has_function _swiz_chain_existing _swiz_run_git _swiz_run_gh \
+  _swiz_pm_guard _swiz_has_function _swiz_chain_existing _swiz_run_git _swiz_run_gh _swiz_reserve_gh \
   2>/dev/null || true
 
 # Keep Bun intent classification identical to PreToolUse. The installed shim is
@@ -465,6 +465,7 @@ _swiz_trunk_mode_has_review_checkout() {
   [[ "$(_swiz_get_project_state)" == "reviewing" ]] || return 1
 
   local has_open_pr
+  _swiz_reserve_gh || return $?
   has_open_pr="$(command gh pr list --state open --json number --limit 1 --jq 'length > 0' 2>/dev/null)" || return 1
   [[ "$has_open_pr" == "true" ]]
 }
@@ -486,7 +487,10 @@ _swiz_trunk_mode_gh_guard() {
       return $?
       ;;
     checkout)
-      _swiz_trunk_mode_has_review_checkout && return 1
+      local review_status=0
+      _swiz_trunk_mode_has_review_checkout || review_status=$?
+      [[ "$review_status" == 75 ]] && return 75
+      [[ "$review_status" == 0 ]] && return 1
       _swiz_guard "gh pr checkout" "gh pr view <number>" \
         "Trunk mode only permits \`gh pr checkout\` while project state is \`reviewing\` and an open pull request exists. Inspect with \`gh pr view <number>\`, or enter review with \`swiz state set reviewing\`."
       return $?
@@ -757,7 +761,12 @@ _swiz_run_git() {
   fi
 }
 
+_swiz_reserve_gh() {
+  command bun "${_SWIZ_SHIM_SOURCE%/*}/../src/gh-call-window.ts"
+}
+
 _swiz_run_gh() {
+  _swiz_reserve_gh || return $?
   if _swiz_has_function _swiz_chain_gh; then
     _swiz_chain_gh "$@"
   else
@@ -1152,7 +1161,11 @@ git() {
 # ── GitHub CLI security ──────────────────────────────────────────────────────
 
 gh() {
-  [[ -n "${SWIZ_BYPASS:-}" ]] && { command gh "$@"; return $?; }
+  if [[ -n "${SWIZ_BYPASS:-}" ]]; then
+    _swiz_reserve_gh || return $?
+    command gh "$@"
+    return $?
+  fi
 
   # Identify the GitHub CLI command after inherited global options. Reading `$1`/`$2`
   # directly dispatched `gh --repo owner/name pr create` as command `--repo`, subcommand
@@ -1190,7 +1203,10 @@ gh() {
     fi
   done
 
-  _swiz_trunk_mode_gh_guard "$gh_cmd" "$gh_subcmd" && return 1
+  local trunk_status=0
+  _swiz_trunk_mode_gh_guard "$gh_cmd" "$gh_subcmd" || trunk_status=$?
+  [[ "$trunk_status" == 75 ]] && return 75
+  [[ "$trunk_status" == 0 ]] && return 1
   
   if [[ "$gh_cmd" == "issue" && "$gh_subcmd" == "close" ]]; then
     local issue_close_gate

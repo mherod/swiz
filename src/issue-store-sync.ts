@@ -1,4 +1,5 @@
 import { debugLog } from "./debug.ts"
+import { GhCallLimitReached } from "./gh-call-window.ts"
 import { getRepoSlug } from "./git-helpers.ts"
 import type {
   GitHubBranchProtectionRecord,
@@ -223,6 +224,8 @@ export interface UpstreamSyncResult {
    * fully-failed sync (offline, expired gh auth) does not report as fresh (#715).
    */
   fetchOk: boolean
+  /** A locally throttled pass must not advance freshness or trigger replay. */
+  rateLimited?: true
   /** A known repo/cwd mismatch refused the sync before any fetch or store mutation. */
   refused?: { cwdRepo: string; targetRepo: string }
 }
@@ -656,10 +659,15 @@ async function syncComments(
       ctx.store.setSyncCursor(ctx.repo, `${cursorKey}:version`, version)
       ctx.result.comments.upserted += comments.length
     } catch (error) {
-      debugLog(`[issue-sync] comment refresh failed for ${ctx.repo}#${number}: ${String(error)}`)
+      reportCommentFetchError(ctx.repo, number, error)
     }
   })
   await runWithLimit(RAW_ENRICHMENT_CONCURRENCY, tasks)
+}
+
+function reportCommentFetchError(repo: string, number: number, error: unknown): void {
+  if (error instanceof GhCallLimitReached) throw error
+  debugLog(`[issue-sync] comment refresh failed for ${repo}#${number}: ${String(error)}`)
 }
 
 function createInitialSyncResult(): UpstreamSyncResult {
@@ -942,18 +950,31 @@ export async function syncUpstreamState(
 ): Promise<UpstreamSyncResult> {
   const refused = await getRepoSyncRefusal(repo, cwd, Boolean(opts?.client))
   if (refused) return { ...createInitialSyncResult(), refused }
-  const setup = await resolveSyncSetup(repo, cwd, opts)
+  const controller = new AbortController()
+  const signal = opts?.signal
+    ? AbortSignal.any([controller.signal, opts.signal])
+    : controller.signal
+  const setup = await resolveSyncSetup(repo, cwd, { ...opts, signal })
   if (!setup) return createInitialSyncResult()
 
-  const { ctx, signal } = setup
-  const primary = await syncPrimaryData(ctx, signal)
-  if (!primary || signal?.aborted) return ctx.result
+  const { ctx } = setup
+  try {
+    await refreshSyncEntities(ctx, signal)
+  } catch (error) {
+    if (!(error instanceof GhCallLimitReached)) throw error
+    controller.abort()
+    ctx.result.rateLimited = true
+  }
 
-  await syncSecondaryEntities(ctx, primary, signal)
-  if (signal?.aborted) return ctx.result
-
-  updateSyncFreshnessCursor(ctx, primary.payloads.issues !== null && primary.payloads.prs !== null)
   return ctx.result
+}
+
+async function refreshSyncEntities(ctx: SyncContext, signal: AbortSignal): Promise<void> {
+  const primary = await syncPrimaryData(ctx, signal)
+  if (!primary || signal.aborted) return
+  await syncSecondaryEntities(ctx, primary, signal)
+  if (signal.aborted) return
+  updateSyncFreshnessCursor(ctx, primary.payloads.issues !== null && primary.payloads.prs !== null)
 }
 
 /**

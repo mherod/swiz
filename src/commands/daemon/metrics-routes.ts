@@ -4,6 +4,7 @@
  */
 import { readSharedDaemonCircuitState } from "../../dispatch/daemon-client.ts"
 import { getWorkerPoolMetrics } from "../../dispatch/worker-pool.ts"
+import { getGhCallWindowStats } from "../../gh-call-window.ts"
 import { getGhRateLimitStats } from "../../gh-rate-limit.ts"
 import { getHookLogMetrics, readHookLogs } from "../../hook-log.ts"
 import { getCodexPlanSyncMetrics } from "../../tasks/codex-update-plan.ts"
@@ -137,5 +138,5 @@ export async function handleHookLogs(url: URL): Promise<Response> {
 
 export async function handleGhRateLimit(): Promise<Response> {
   const stats = await getGhRateLimitStats()
-  return Response.json(stats)
+  return Response.json({ ...stats, local: getGhCallWindowStats() })
 }

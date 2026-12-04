@@ -11,7 +11,10 @@
  * git query would fail, which silently switches off guards that depend on the origin slug.
  */
 import "../git/client.ts"
-import { afterAll } from "bun:test"
+import { afterAll, beforeEach } from "bun:test"
+import { setGhCallWindowForTests } from "../gh-call-window.ts"
 import { removeTestSandboxHome } from "./test-sandbox-home.ts"
 
+// Unit tests that use an injected GitHub runner must never consume the developer's allowance.
+beforeEach(() => setGhCallWindowForTests(":memory:"))
 afterAll(removeTestSandboxHome)

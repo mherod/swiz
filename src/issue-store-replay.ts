@@ -1,5 +1,6 @@
 import { resolveSpawnCwd } from "./cwd.ts"
 import { debugLog } from "./debug.ts"
+import { GhCallLimitReached } from "./gh-call-window.ts"
 import { githubEnvironment } from "./github-identity.ts"
 import type { IssueStore, MutationPayload, PendingMutation } from "./issue-store.ts"
 import { isGraphQLRateLimited, tryMutationRestFallback } from "./issue-store-rest-fallback.ts"
@@ -15,6 +16,26 @@ export interface ReplayResult {
   replayed: number
   failed: number
   discarded: number
+}
+
+interface ReplayBatch {
+  cwd: string
+  repo: string
+  store: IssueStore
+  signal?: AbortSignal
+  rateLimited: boolean
+}
+
+async function replayMutation(id: number, mutation: MutationPayload, batch: ReplayBatch) {
+  try {
+    return await executeMutation(mutation, batch.cwd, batch.repo, batch.signal, () =>
+      batch.store.updatePendingMutation(id, { type: "close", number: mutation.number })
+    )
+  } catch (error) {
+    if (!(error instanceof GhCallLimitReached)) throw error
+    batch.rateLimited = true
+    return { ok: false, aborted: true }
+  }
 }
 
 /**
@@ -49,9 +70,10 @@ export async function replayPendingMutations(
   }
 
   // 2. Define per-issue worker task
+  const batch: ReplayBatch = { repo, cwd, store: s, signal, rateLimited: false }
   const issueTasks = Array.from(mutationsByIssue.values()).map((rows) => async () => {
     for (const row of rows) {
-      if (signal?.aborted) break
+      if (batch.rateLimited || signal?.aborted) break
 
       const mutation: MutationPayload = JSON.parse(row.mutation)
 
@@ -64,7 +86,7 @@ export async function replayPendingMutations(
         continue
       }
 
-      const outcome = await executeMutation(mutation, cwd, repo, signal)
+      const outcome = await replayMutation(row.id, mutation, batch)
 
       if (outcome.aborted || signal?.aborted) {
         // Interrupted by cancellation: leave mutation queued with same attempt count
@@ -178,7 +200,8 @@ async function executeMutation(
   mutation: MutationPayload,
   cwd: string,
   repo: string,
-  signal?: AbortSignal
+  signal: AbortSignal | undefined,
+  onResolutionComment: () => void
 ): Promise<{ ok: boolean; aborted?: boolean }> {
   const num = String(mutation.number)
   switch (mutation.type) {
@@ -187,7 +210,7 @@ async function executeMutation(
     case "comment":
       return executeCommentMutation(mutation, num, cwd, repo, signal)
     case "resolve":
-      return executeResolveMutation(mutation, num, cwd, repo, signal)
+      return executeResolveMutation(mutation, cwd, repo, signal, onResolutionComment)
     case "label_add":
       return executeLabelAddMutation(mutation, num, cwd, repo, signal)
     case "milestone_set":
@@ -203,11 +226,12 @@ async function executeMutation(
 
 async function executeResolveMutation(
   mutation: MutationPayload,
-  num: string,
   cwd: string,
   repo: string,
-  signal?: AbortSignal
+  signal: AbortSignal | undefined,
+  onResolutionComment: () => void
 ): Promise<{ ok: boolean; aborted?: boolean }> {
+  const num = String(mutation.number)
   if (mutation.body) {
     const commentRes = await runGhCommand(
       ["gh", "issue", "comment", num, "--body", mutation.body],
@@ -218,6 +242,8 @@ async function executeResolveMutation(
     )
     if (commentRes.aborted) return { ok: false, aborted: true }
     if (!commentRes.ok) return { ok: false }
+    // If the close is throttled, the next replay must not post the same comment again.
+    onResolutionComment()
   }
   return runGhCommand(
     ["gh", "issue", "close", num],

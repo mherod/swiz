@@ -5,6 +5,7 @@ import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse as parseYaml } from "yaml"
 import { z } from "zod"
+import { GhCallLimitReached, reserveGhCall } from "./gh-call-window.ts"
 import { acquireGhSlot } from "./gh-rate-limit.ts"
 import { timeIdentityCommand } from "./github-identity-timing.ts"
 import { type SpawnWithTimeoutResult, spawnWithTimeout } from "./utils/process-utils.ts"
@@ -23,10 +24,12 @@ export type IdentityRunner = (
   options: { cwd: string; env: IdentityEnvironment; signal?: AbortSignal; stdin?: string }
 ) => Promise<SpawnWithTimeoutResult>
 
-export const runIdentityCommand: IdentityRunner = (args, options) =>
-  timeIdentityCommand(args, (onSpawn) =>
+export const runIdentityCommand: IdentityRunner = (args, options) => {
+  if (args[0] === "gh" && !options.signal?.aborted) reserveGhCall()
+  return timeIdentityCommand(args, (onSpawn) =>
     spawnWithTimeout(args, { ...options, timeoutMs: 8_000, sigkillGraceMs: 100, onSpawn })
   )
+}
 
 export function identityCommandOutput(result: SpawnWithTimeoutResult, label: string): string {
   if (result.exitCode !== 0 || result.timedOut || result.aborted) {
@@ -367,7 +370,8 @@ async function matchCandidate(
     return (await candidateEmailMatches(ctx, user, env))
       ? { ...candidate, login: user.login }
       : null
-  } catch {
+  } catch (error) {
+    if (error instanceof GhCallLimitReached) throw error
     return null
   }
 }
@@ -529,6 +533,7 @@ export async function verifyDirectGithubAccount(
     )
 }
 
+/** Prepare one gh subprocess. Charge it after identity discovery, which counts its own calls. */
 export async function githubEnvironment(
   args: string[],
   cwd: string,
@@ -540,6 +545,8 @@ export async function githubEnvironment(
     env,
     signal: AbortSignal.any([AbortSignal.timeout(4_000), ...(signal ? [signal] : [])]),
   })
+  signal?.throwIfAborted()
+  reserveGhCall()
   return account.environment(env)
 }
 

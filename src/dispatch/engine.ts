@@ -12,7 +12,7 @@ import { merge } from "lodash-es"
 import { debugLog } from "../debug.ts"
 import { SwizHookExit, withInlineSwizHookRun } from "../inline-hook-context.ts"
 import { evalCondition, type HookGroup, hookIdentifier, isInlineHookDef } from "../manifest.ts"
-import type { SwizHook, SwizHookRunContext } from "../SwizHook.ts"
+import { runSwizHook, type SwizHook, type SwizHookRunContext } from "../SwizHook.ts"
 import { hookBaseSchema, hookOutputSchema } from "../schemas.ts"
 import { swizDispatchLogPath } from "../temp-paths.ts"
 import {
@@ -764,7 +764,7 @@ async function executeInlineHookWithErrorHandling(
     if (!validation.success) {
       throw new Error(`Invalid hook input: ${validation.error}`)
     }
-    const output = await withInlineSwizHookRun(async () => hook.run(input, context))
+    const output = await withInlineSwizHookRun(async () => runSwizHook(hook, input, context))
     if (hasNonEmptyHookOutput(output)) {
       const out = output as Record<string, any>
       const outParsed = hookOutputSchema.safeParse(out)

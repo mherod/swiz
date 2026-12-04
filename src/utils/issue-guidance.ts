@@ -3,6 +3,7 @@
 // (not incomplete current work), so a session can stop cleanly while capturing the
 // finding as a tracked issue. hook-utils.ts re-exports this module so importers stay unchanged.
 
+import { GhCallLimitReached } from "../gh-call-window.ts"
 import { gh, git, hasGhCli } from "../git-helpers.ts"
 import type { HookOutput } from "../schemas.ts"
 import { swizFollowUpIssueBodyPath } from "../temp-paths.ts"
@@ -67,23 +68,17 @@ export async function tryFileFollowUpIssue(
     const match = output.match(/\/issues\/(\d+)/)
     const issueNum = match?.[1] ? Number.parseInt(match[1], 10) : null
 
-    try {
-      await Bun.file(bodyFile).unlink()
-    } catch {
-      // Best-effort cleanup
-    }
-
     return { status: "filed", issueNum }
-  } catch {
-    try {
-      await Bun.file(bodyFile).unlink()
-    } catch {
-      // Best-effort cleanup
-    }
+  } catch (error) {
+    if (error instanceof GhCallLimitReached) throw error
     return {
       status: "blocked",
       output: blockStopObj(`${blockReason}\n\n(Failed to auto-file follow-up issue)`),
     }
+  } finally {
+    await Bun.file(bodyFile)
+      .unlink()
+      .catch(() => {})
   }
 }
 

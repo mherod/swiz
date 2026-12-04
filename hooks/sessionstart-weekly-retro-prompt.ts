@@ -11,6 +11,7 @@
  */
 
 import { stat, writeFile } from "node:fs/promises"
+import { GhCallLimitReached, reserveGhCall } from "../src/gh-call-window.ts"
 import { acquireGhSlot } from "../src/gh-rate-limit.ts"
 import { type GitRepoResolver, isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import type { SwizHook, SwizHookOutput } from "../src/SwizHook.ts"
@@ -32,7 +33,13 @@ function isoWeekKey(now: Date = new Date()): string {
 
 async function countMergedPrsInLast7Days(cwd: string): Promise<number> {
   const since = new Date(Date.now() - 7 * 86400 * 1000).toISOString().slice(0, 10)
-  await acquireGhSlot()
+  try {
+    await acquireGhSlot()
+    reserveGhCall()
+  } catch (error) {
+    if (error instanceof GhCallLimitReached) return 0
+    throw error
+  }
   const result = await spawnWithTimeout(
     ["gh", "pr", "list", "--state", "merged", "--search", `merged:>=${since}`, "--json", "number"],
     { cwd, timeoutMs: 5000 }

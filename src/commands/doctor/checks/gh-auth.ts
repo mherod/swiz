@@ -1,3 +1,4 @@
+import { GhCallLimitReached } from "../../../gh-call-window.ts"
 import { githubIdentities } from "../../../github-identity.ts"
 import type { DiagnosticCheck } from "../types.ts"
 import { whichExists } from "../utils.ts"
@@ -25,6 +26,7 @@ export const ghAuthCheck: DiagnosticCheck = {
         detail: `${account.host}/${account.login} for ${account.email}`,
       }
     } catch (error) {
+      if (error instanceof GhCallLimitReached) return []
       return {
         name: "GitHub CLI auth",
         status: "fail",

@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { resolveSpawnCwd } from "./cwd.ts"
+import { GhCallLimitReached } from "./gh-call-window.ts"
 import { currentEnv } from "./gh-rate-limit"
 import { acquireGhSlot, observeGhApiIncludeOutput } from "./gh-rate-limit.ts"
 import { type GitRunOptions, getGitClient } from "./git/client.ts"
@@ -250,7 +251,8 @@ export async function gh(args: string[], cwd: string): Promise<string> {
       return output.trim()
     }
     return ""
-  } catch {
+  } catch (error) {
+    if (error instanceof GhCallLimitReached) throw error
     return ""
   }
 }
@@ -382,11 +384,13 @@ export async function ghJsonViaDaemon<T>(
       headers: { "Content-Type": "application/json" },
       signal: AbortSignal.timeout(DAEMON_GH_TIMEOUT_MS),
     })
+    if (resp.status === 429) throw new GhCallLimitReached()
     if (!resp.ok) return await ghDirectWithFallbackCache<T>(args, cwd, ttlMs)
     const data = (await resp.json()) as { hit: boolean; value: T | null }
     if (data.value !== null) await writeGhFallbackCache(args, cwd, ttlMs, data.value)
     return data.value
-  } catch {
+  } catch (error) {
+    if (error instanceof GhCallLimitReached) throw error
     return await ghDirectWithFallbackCache<T>(args, cwd, ttlMs)
   }
 }

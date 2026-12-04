@@ -81,7 +81,7 @@ async function runSourcedShim(
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   return await runShell(shell, ["-f", "-c", 'source "$1"; eval "$2"', "swiz", SHIM_PATH, command], {
     cwd,
-    env: { SWIZ_SHIM: "strict", ...env },
+    env: { HOME: cwd, SWIZ_SHIM: "strict", ...env },
   })
 }
 

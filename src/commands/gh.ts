@@ -1,3 +1,4 @@
+import { assertGhCallAvailable, reserveGhCall } from "../gh-call-window.ts"
 import { acquireGhSlot } from "../gh-rate-limit.ts"
 import { signingPostflight, signingPreflight } from "../git-signing.ts"
 import { configureGithubCredentialHelper, githubIdentities } from "../github-identity.ts"
@@ -29,6 +30,7 @@ export const ghCommand: Command = {
     if (special && args.length !== (args[0] === "--verify-signature" ? 2 : 1))
       throw new Error("Unexpected identity/signing arguments.")
     const options = { cwd: process.cwd(), signal: AbortSignal.timeout(25_000) }
+    assertGhCallAvailable()
     const account = await githubIdentities.resolve(special ? [] : args, options)
     if (args[0] === "--identity") {
       console.log(
@@ -46,6 +48,7 @@ export const ghCommand: Command = {
       return
     }
     await acquireGhSlot()
+    reserveGhCall()
     const child = Bun.spawn(["gh", ...args], {
       cwd: options.cwd,
       env: account.environment(),

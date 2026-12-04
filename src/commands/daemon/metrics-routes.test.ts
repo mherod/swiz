@@ -284,6 +284,7 @@ describe("metrics routes", () => {
     expect(await routes.handleGhRateLimit().then((response) => response.json())).toEqual({
       remaining: 4321,
       limit: 5000,
+      local: { limit: 100, windowMs: 60_000, used: 0, remaining: 100 },
     })
   })
 })

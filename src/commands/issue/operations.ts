@@ -1,4 +1,5 @@
 import { debugLog } from "../../debug.ts"
+import { assertGhCallAvailable, GhCallLimitReached } from "../../gh-call-window.ts"
 import { acquireGhSlot, observeGhApiIncludeOutput } from "../../gh-rate-limit.ts"
 import { getRepoSlug, issueState } from "../../git-helpers.ts"
 import { githubEnvironment } from "../../github-identity.ts"
@@ -48,6 +49,7 @@ function resolveDependencies(overrides: IssueOperationDependencies = {}) {
 
 /** Surface domain refusals consistently from explicit and automatic CLI refreshes. */
 export function assertSyncAccepted(result: UpstreamSyncResult): void {
+  if (result.rateLimited) throw new GhCallLimitReached()
   if (!result.refused) return
   const { targetRepo, cwdRepo } = result.refused
   throw new Error(
@@ -62,6 +64,7 @@ export async function ensureFreshData(repo: string, cwd: string): Promise<void> 
   if (store.isNoOp) return
   const fresh = store.listIssues(repo, ONE_HOUR_MS)
   if (fresh.length > 0) return
+  assertGhCallAvailable()
   console.log(`🔄 Data stale (>1h) — syncing ${repo}...`)
   assertSyncAccepted(await syncUpstreamState(repo, cwd))
 }

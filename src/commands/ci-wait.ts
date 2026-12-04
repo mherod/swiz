@@ -1,4 +1,5 @@
 import { stderrLog } from "../debug.ts"
+import { assertGhCallAvailable, GhCallLimitReached } from "../gh-call-window.ts"
 import { acquireGhSlot } from "../gh-rate-limit.ts"
 import { git } from "../git-helpers.ts"
 import { githubEnvironment } from "../github-identity.ts"
@@ -128,7 +129,8 @@ async function runGhJson(args: string[], cwd: string): Promise<unknown | null> {
     await proc.exited
     if (proc.exitCode !== 0) return null
     return JSON.parse(stdout) as unknown
-  } catch {
+  } catch (error) {
+    if (error instanceof GhCallLimitReached) throw error
     return null
   }
 }
@@ -508,6 +510,7 @@ export const ciWaitCommand: Command = {
       return
     }
 
+    assertGhCallAvailable()
     console.log(buildConcurrentWaitGuidance("Waiting for authoritative CI on the target commit."))
     try {
       console.log(`⏳ Waiting for CI run for commit ${commitSha.slice(0, 8)}...`)
@@ -528,6 +531,7 @@ export const ciWaitCommand: Command = {
         process.exitCode = 1
       }
     } catch (err) {
+      if (err instanceof GhCallLimitReached) throw err
       const errMsg = String(err)
       stderrLog("CI failure status reporting with exit codes", `✗ Error: ${errMsg}`)
       process.exitCode = errMsg.includes("timeout") ? 1 : 2

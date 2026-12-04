@@ -911,6 +911,13 @@ export class IssueStore {
       .all(repo) as PendingMutation[]
   }
 
+  /** Persist the remaining action of a partially replayed mutation without changing queue order. */
+  updatePendingMutation(id: number, remaining: MutationPayload): void {
+    this.db
+      .query("UPDATE pending_mutations SET mutation = ? WHERE id = ?")
+      .run(JSON.stringify(remaining), id)
+  }
+
   /** Mark a mutation as attempted (bump attempt count and timestamp). */
   markAttempted(id: number): void {
     this.db
