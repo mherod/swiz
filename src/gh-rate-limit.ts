@@ -7,7 +7,11 @@
  * per-token budget data before falling back.
  */
 
-import { assertGhCallAvailable, GhCallLimitReached } from "./gh-call-window.ts"
+import { abortGhCall, assertGhCallAvailable, GhCallLimitReached } from "./gh-call-window.ts"
+import { parseGhApiIncludeOutput, parseRetryAfter, readGhResult } from "./gh-response.ts"
+
+export { type ParsedGhApiIncludeOutput, parseGhApiIncludeOutput } from "./gh-response.ts"
+
 import { githubEnvironment } from "./github-identity.ts"
 
 const DEFAULT_LIMIT = 5000
@@ -29,12 +33,6 @@ interface ParsedRateLimitHeaders {
   retryAfterUntil: number | null
 }
 
-export interface ParsedGhApiIncludeOutput {
-  status: number | null
-  headers: Record<string, string>
-  body: string
-}
-
 let budget: RateLimitBudget | null = null
 let retryAfterUntil = 0
 let bootstrapInProgress: Promise<void> | null = null
@@ -51,47 +49,6 @@ function parseInteger(value: string | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null
 }
 
-function parseRetryAfter(value: string | undefined, now: number): number | null {
-  if (!value) return null
-  const seconds = parseInteger(value)
-  if (seconds !== null) return now + Math.max(0, seconds) * 1000
-  const asDate = Date.parse(value)
-  return Number.isFinite(asDate) ? asDate : null
-}
-
-function lastHttpHeaderStart(output: string): number {
-  let lastIndex = -1
-  for (const match of output.matchAll(/^HTTP\/\S+\s+\d{3}.*$/gm)) {
-    lastIndex = match.index ?? -1
-  }
-  return lastIndex
-}
-
-export function parseGhApiIncludeOutput(output: string): ParsedGhApiIncludeOutput {
-  const normalized = output.replace(/\r\n/g, "\n")
-  const headerStart = lastHttpHeaderStart(normalized)
-  if (headerStart < 0) return { status: null, headers: {}, body: output }
-
-  const headerEnd = normalized.indexOf("\n\n", headerStart)
-  if (headerEnd < 0) return { status: null, headers: {}, body: output }
-
-  const headerBlock = normalized.slice(headerStart, headerEnd)
-  const body = normalized.slice(headerEnd + 2)
-  const [statusLine = "", ...headerLines] = headerBlock.split("\n")
-  const status = parseInteger(statusLine.match(/^HTTP\/\S+\s+(\d{3})/)?.[1])
-  const headers: Record<string, string> = {}
-
-  for (const line of headerLines) {
-    const separator = line.indexOf(":")
-    if (separator < 0) continue
-    const name = line.slice(0, separator).trim().toLowerCase()
-    const value = line.slice(separator + 1).trim()
-    if (name) headers[name] = value
-  }
-
-  return { status, headers, body }
-}
-
 function setFallbackBudget(now = Date.now()): void {
   budget = {
     limit: DEFAULT_LIMIT,
@@ -103,6 +60,7 @@ function setFallbackBudget(now = Date.now()): void {
 
 async function bootstrapBudget(): Promise<void> {
   try {
+    assertGhCallAvailable()
     const proc = Bun.spawn(
       ["gh", "api", "--include", GH_RATE_LIMIT_ENDPOINT, "--jq", GH_RATE_LIMIT_JQ_QUERY],
       {
@@ -111,11 +69,7 @@ async function bootstrapBudget(): Promise<void> {
         env: await githubEnvironment(["api", GH_RATE_LIMIT_ENDPOINT], process.cwd(), currentEnv()),
       }
     )
-    const [stdout] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ])
-    await proc.exited
+    const { stdout } = await readGhResult(proc, true)
     if (proc.exitCode !== 0) {
       return
     }
@@ -215,46 +169,17 @@ function consumeBudgetSlot(): void {
 /**
  * Acquire a slot before making a GitHub CLI call.
  *
- * The call waits only when GitHub's real headers say the token is exhausted or
- * asked us to respect `Retry-After`. Otherwise it consumes one in-memory slot
- * and lets GitHub remain the final authority for the request.
+ * Known cooldowns immediately skip GitHub work, including identity probes.
  */
 export async function acquireGhSlot(
   options: { identityProbe?: boolean; signal?: AbortSignal } = {}
 ): Promise<void> {
+  options.signal?.throwIfAborted()
   assertGhCallAvailable()
-  if (options.identityProbe) {
-    acquireIdentityProbeSlot(options.signal)
-    return
-  }
-  await ensureBudget()
-
-  const now = Date.now()
-  if (retryAfterUntil > now) {
-    assertGhCallAvailable()
-    await Bun.sleep(retryAfterUntil - now)
-    retryAfterUntil = 0
-    await ensureBudget()
-  }
-
-  if (budget && budget.remaining <= 0 && budget.resetAt > Date.now()) {
-    assertGhCallAvailable()
-    await Bun.sleep(budget.resetAt - Date.now())
-    await ensureBudget()
-  }
-
-  consumeBudgetSlot()
-}
-
-/** Identity discovery cannot bootstrap through itself or wait beyond a hook's deadline. */
-function acquireIdentityProbeSlot(signal?: AbortSignal): void {
-  signal?.throwIfAborted()
+  if (!options.identityProbe) await ensureBudget()
   const now = Date.now()
   if (!budget || budget.resetAt <= now) setFallbackBudget(now)
-  if (retryAfterUntil > now || (budget && budget.remaining <= 0))
-    throw new Error(
-      "GitHub identity verification is rate limited; retry after the account budget resets."
-    )
+  if (retryAfterUntil > now || (budget && budget.remaining <= 0)) abortGhCall()
   consumeBudgetSlot()
 }
 

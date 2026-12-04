@@ -7,6 +7,7 @@ import { parse as parseYaml } from "yaml"
 import { z } from "zod"
 import { GhCallLimitReached, reserveGhCall } from "./gh-call-window.ts"
 import { acquireGhSlot } from "./gh-rate-limit.ts"
+import { observeGhResult } from "./gh-response.ts"
 import { timeIdentityCommand } from "./github-identity-timing.ts"
 import { type SpawnWithTimeoutResult, spawnWithTimeout } from "./utils/process-utils.ts"
 import { quotePosixShellArg } from "./utils/shell-patterns.ts"
@@ -24,11 +25,13 @@ export type IdentityRunner = (
   options: { cwd: string; env: IdentityEnvironment; signal?: AbortSignal; stdin?: string }
 ) => Promise<SpawnWithTimeoutResult>
 
-export const runIdentityCommand: IdentityRunner = (args, options) => {
+export const runIdentityCommand: IdentityRunner = async (args, options) => {
   if (args[0] === "gh" && !options.signal?.aborted) reserveGhCall()
-  return timeIdentityCommand(args, (onSpawn) =>
+  const result = await timeIdentityCommand(args, (onSpawn) =>
     spawnWithTimeout(args, { ...options, timeoutMs: 8_000, sigkillGraceMs: 100, onSpawn })
   )
+  if (args[0] === "gh" && !result.timedOut && !result.aborted) observeGhResult(result)
+  return result
 }
 
 export function identityCommandOutput(result: SpawnWithTimeoutResult, label: string): string {

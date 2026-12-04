@@ -1,6 +1,8 @@
 import { stderrLog } from "../debug.ts"
 import { assertGhCallAvailable, GhCallLimitReached } from "../gh-call-window.ts"
+import { runGhPassthrough } from "../gh-passthrough.ts"
 import { acquireGhSlot } from "../gh-rate-limit.ts"
+import { readGhResult } from "../gh-response.ts"
 import { git } from "../git-helpers.ts"
 import { githubEnvironment } from "../github-identity.ts"
 import { getEffectiveSwizSettings, readProjectSettings, readSwizSettings } from "../settings.ts"
@@ -122,11 +124,7 @@ async function runGhJson(args: string[], cwd: string): Promise<unknown | null> {
       stdout: "pipe",
       stderr: "pipe",
     })
-    const [stdout] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ])
-    await proc.exited
+    const { stdout } = await readGhResult(proc)
     if (proc.exitCode !== 0) return null
     return JSON.parse(stdout) as unknown
   } catch (error) {
@@ -215,16 +213,13 @@ async function readCiRun(runId: number, cwd: string): Promise<GhRunViewResult | 
 }
 
 async function streamCiRun(runId: number, cwd: string, timeoutMs: number): Promise<number> {
-  const proc = Bun.spawn(["gh", "run", "watch", String(runId), "--exit-status"], {
+  const args = ["run", "watch", String(runId), "--exit-status"]
+  return runGhPassthrough(args, {
     cwd,
-    env: await githubEnvironment(["run", "watch", String(runId), "--exit-status"], cwd),
-    stdout: "inherit",
-    stderr: "inherit",
+    env: await githubEnvironment(args, cwd),
+    timeoutMs: Math.max(timeoutMs, 0),
+    stdin: "ignore",
   })
-  const killTimer = setTimeout(() => proc.kill(), Math.max(timeoutMs, 0))
-  await proc.exited
-  clearTimeout(killTimer)
-  return proc.exitCode ?? 1
 }
 
 function resolveCiWaitRuntime(options: CiWaitOptions): CiWaitRuntime {

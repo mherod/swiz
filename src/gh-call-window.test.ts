@@ -90,7 +90,7 @@ test("concurrent processes share exactly 100 admissions across restarts", async 
   })
 })
 
-async function fixtureHome(slots: number): Promise<string> {
+async function fixtureHome(slots: number, business = ""): Promise<string> {
   const home = await temp.create()
   setGhCallWindowForTests(join(home, ".cache", "swiz", "gh-calls.db"))
   fill(slots)
@@ -101,6 +101,7 @@ async function fixtureHome(slots: number): Promise<string> {
     `#!/bin/sh
 printf '%s\\n' "$1 $2" >> "$HOME/calls"
 ${githubIdentityShellFixture()}
+${business}
 printf '%s\\n' "ran $1 $2"`
   )
   await chmod(gh, 0o755)
@@ -108,6 +109,100 @@ printf '%s\\n' "ran $1 $2"`
 }
 
 const skipped = { code: GH_CALL_LIMIT_EXIT_CODE, out: "", err: "" }
+
+test("a CLI failure and a shell failure pause GitHub across processes while local work continues", async () => {
+  const home = await fixtureHome(
+    0,
+    `case "$1" in
+    issue|repo) printf '%s\\n' 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
+  esac`
+  )
+  const shell = [
+    "/bin/bash",
+    "--noprofile",
+    "--norc",
+    "-c",
+    'source "$1"; gh repo view',
+    "test",
+    shim,
+  ]
+  expect(await run([process.execPath, cli, "gh", "issue", "list"], home)).toEqual({
+    code: 1,
+    out: "",
+    err: "gh: Bad Gateway (HTTP 502)\n",
+  })
+  expect(await run(shell, home)).toEqual(skipped)
+  const calls = await Bun.file(join(home, "calls")).text()
+  expect(await run([process.execPath, cli, "gh", "--identity"], home)).toEqual(skipped)
+  expect(await run(shell, home)).toEqual(skipped)
+  const local = await run(
+    [process.execPath, cli, "issue", "cache-bust", "--repo", "fixture/repo"],
+    home
+  )
+  expect(local.code, local.err).toBe(0)
+  expect(local.out).toContain("Cache cleared for fixture/repo")
+  expect(await Bun.file(join(home, "calls")).text()).toBe(calls)
+})
+
+test("a chained shell function reports 429 to the same limiter and keeps its shell state", async () => {
+  const home = await fixtureHome(0)
+  const script = `gh() { observed=1; printf '%s\\n' 'gh: Too Many Requests (HTTP 429)' >&2; return 1; }
+    source "$1"; code=0; gh repo view || code=$?
+    [[ $observed == 1 && $code == 75 ]] || exit 1
+    gh repo view`
+  expect(
+    await run(["/bin/bash", "--noprofile", "--norc", "-c", script, "test", shim], home)
+  ).toEqual(skipped)
+  expect(await run([process.execPath, cli, "gh", "issue", "list"], home)).toEqual(skipped)
+})
+
+test("an incident during replay keeps the mutation pending for recovery in a new process", async () => {
+  const home = await fixtureHome(
+    0,
+    `if [ "$1 $2" = "issue close" ] && [ ! -f "$HOME/incident-seen" ]; then
+    touch "$HOME/incident-seen"
+    printf '%s\\n' 'gh: Gone (HTTP 410)' >&2
+    exit 1
+  fi`
+  )
+  const replay = `import { IssueStore, replayPendingMutations } from ${JSON.stringify(join(import.meta.dir, "issue-store.ts"))}
+    const store = new IssueStore(process.env.HOME + "/issues.db")
+    const repo = "fixture/repo"
+    if (process.argv.at(-1) === "first") store.queueMutation(repo, { type: "close", number: 1 })
+    if (process.argv.at(-1) === "recovered") { const now = Date.now() + 60_001; Date.now = () => now }
+    const result = await replayPendingMutations(repo, process.cwd(), store)
+    console.log(JSON.stringify({ result, attempts: store.getPendingMutations(repo).map(row => row.attempts) }))
+    store.close()`
+  for (const step of ["first", "paused", "recovered"]) {
+    const observed = await run([process.execPath, "-e", replay, step], home)
+    expect(observed.code, observed.err).toBe(0)
+    expect(observed.err).toBe("")
+    expect(JSON.parse(observed.out)).toEqual({
+      result: { failed: 0, replayed: step === "recovered" ? 1 : 0, discarded: 0 },
+      attempts: step === "recovered" ? [] : [0],
+    })
+  }
+  const issues = (await Bun.file(join(home, "calls")).text())
+    .split("\n")
+    .filter((line) => line.startsWith("issue "))
+  expect(issues).toEqual(["issue close", "issue close"])
+})
+
+test("a chained API response supplies its retry deadline even with an empty error stream", async () => {
+  const home = await fixtureHome(0)
+  const script = `gh() { printf 'HTTP/2 429 Too Many Requests\\r\\nRetry-After: 180\\r\\n\\r\\n{}'; return 1; }
+    source "$1"; gh api -i user`
+  expect(await run(["/bin/zsh", "-f", "-c", script, "test", shim], home)).toEqual(skipped)
+  const stats = await run(
+    [
+      process.execPath,
+      "-e",
+      `import { getGhCallWindowStats } from ${JSON.stringify(modulePath)}; console.log(JSON.stringify(getGhCallWindowStats()))`,
+    ],
+    home
+  )
+  expect(JSON.parse(stats.out).incident.retryAt).toBeGreaterThan(Date.now() + 170_000)
+})
 
 test("identity probes, the gh wrapper and shell shim share the same budget", async () => {
   const home = await fixtureHome(94)

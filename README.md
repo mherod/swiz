@@ -775,6 +775,8 @@ swiz doctor clean --project myrepo          # limit Claude cleanup to a specific
 
 Swiz allows up to 100 `gh` subprocess calls in any rolling 60 seconds per user. The daemon, hooks, CLI, and shell shim share the allowance across repositories. Identity probes, retries, and CI watches each count when they launch `gh`. When the allowance runs out, Swiz skips the call immediately. Foreground GitHub commands exit silently with status 75, and capacity returns as earlier calls reach 60 seconds old.
 
+Swiz also pauses GitHub calls for 60 seconds after HTTP 429, HTTP 410, or an explicit GitHub quota error. Two HTTP 5xx responses, request timeouts, or GitHub connection failures within one minute trigger the same pause. Swiz honors a longer `Retry-After` or exhausted-quota reset reported by GitHub. Local operations continue, queued issue changes keep their place, and the next eligible GitHub operation runs automatically once the pause expires.
+
 Run GitHub CLI with the account verified for the checkout's effective Git committer email. Swiz's own GitHub subprocesses use the same resolver, including daemon issue synchronization and CI watching. Account selection respects Git config scopes and command-level committer overrides; it never changes `user.email` to fit an available account.
 
 ```bash

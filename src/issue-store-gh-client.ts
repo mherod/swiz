@@ -6,6 +6,7 @@
  */
 
 import { acquireGhSlot, observeGhApiIncludeOutput } from "./gh-rate-limit.ts"
+import { readGhResult } from "./gh-response.ts"
 import { githubEnvironment } from "./github-identity.ts"
 import { fetchIssueDiscussion } from "./issue-discussion-fetch.ts"
 import type {
@@ -188,11 +189,7 @@ export class GhCliGitHubClient implements GitHubClient {
         signal: this.signal,
       }
     )
-    const [stdout, stderr] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ])
-    await proc.exited
+    const { stdout, stderr } = await readGhResult(proc, true, this.signal)
     if (this.signal?.aborted || proc.exitCode !== 0) {
       // 404 = no protection rules configured; 403 = insufficient permissions
       if (stdout.trim()) observeGhApiIncludeOutput(stdout)
@@ -234,11 +231,7 @@ export class GhCliGitHubClient implements GitHubClient {
       stderr: "pipe",
       signal: this.signal,
     })
-    const [stdout, stderr] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ])
-    await proc.exited
+    const { stdout, stderr } = await readGhResult(proc, true, this.signal)
     if (this.signal?.aborted || proc.exitCode !== 0) {
       if (stdout.trim()) observeGhApiIncludeOutput(stdout)
       void stderr

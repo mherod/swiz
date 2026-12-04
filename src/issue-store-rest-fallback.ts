@@ -4,6 +4,7 @@ import {
   observeGhApiIncludeOutput,
   parseGhApiIncludeOutput,
 } from "./gh-rate-limit.ts"
+import { readGhResult } from "./gh-response.ts"
 import { githubEnvironment, githubIdentityCacheKey } from "./github-identity.ts"
 import type { IssueStore, MutationPayload } from "./issue-store.ts"
 
@@ -530,11 +531,7 @@ export async function fetchViaRest(
     stderr: "pipe",
     signal,
   })
-  const [stdout] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ])
-  await proc.exited
+  const { stdout } = await readGhResult(proc, true, signal)
   if (signal?.aborted) return null
   return parseRestResponse(proc.exitCode, stdout)
 }
@@ -778,11 +775,7 @@ async function executeMutationCommand(
     ...(stdin && { stdin }),
     signal,
   })
-  const [stdout] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ])
-  await proc.exited
+  const { stdout } = await readGhResult(proc, true, signal)
   if (signal?.aborted) return false
   if (stdout.trim()) observeGhApiIncludeOutput(stdout)
   return proc.exitCode === 0

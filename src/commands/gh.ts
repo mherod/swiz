@@ -1,4 +1,5 @@
 import { assertGhCallAvailable, reserveGhCall } from "../gh-call-window.ts"
+import { runGhPassthrough } from "../gh-passthrough.ts"
 import { acquireGhSlot } from "../gh-rate-limit.ts"
 import { signingPostflight, signingPreflight } from "../git-signing.ts"
 import { configureGithubCredentialHelper, githubIdentities } from "../github-identity.ts"
@@ -49,13 +50,9 @@ export const ghCommand: Command = {
     }
     await acquireGhSlot()
     reserveGhCall()
-    const child = Bun.spawn(["gh", ...args], {
+    process.exitCode = await runGhPassthrough(args, {
       cwd: options.cwd,
       env: account.environment(),
-      stdin: "inherit",
-      stdout: "inherit",
-      stderr: "inherit",
     })
-    process.exitCode = await child.exited
   },
 }

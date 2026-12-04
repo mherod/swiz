@@ -1,5 +1,6 @@
 import { homedir } from "node:os"
 import { acquireGhSlot, observeGhApiIncludeOutput } from "../gh-rate-limit.ts"
+import { readGhResult } from "../gh-response.ts"
 import { githubEnvironment } from "../github-identity.ts"
 import { getIssueStore, isGraphQLRateLimited } from "../issue-store.ts"
 import type { Command } from "../types.ts"
@@ -169,11 +170,7 @@ async function tryRestFallbackCreate(
       stdin: new Response(JSON.stringify({ title, body })),
     }
   )
-  const [restOut] = await Promise.all([
-    new Response(restProc.stdout).text(),
-    new Response(restProc.stderr).text(),
-  ])
-  await restProc.exited
+  const { stdout: restOut } = await readGhResult(restProc, true)
   if (restProc.exitCode !== 0) return false
   const restBody = observeGhApiIncludeOutput(restOut)
   try {
@@ -243,11 +240,7 @@ export const crossRepoIssueCommand: Command = {
         stderr: "pipe",
       }
     )
-    const [output, stderr] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ])
-    await proc.exited
+    const { stdout: output, stderr } = await readGhResult(proc)
 
     const fileRef = `${relativeFilePath(opts.filePath)}${opts.line != null ? `:${opts.line}` : ""}`
 

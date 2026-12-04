@@ -11,6 +11,7 @@ import { resolveSpawnCwd } from "./cwd.ts"
 import { abortGhCall, GhCallLimitReached } from "./gh-call-window.ts"
 import { currentEnv } from "./gh-rate-limit"
 import { acquireGhSlot, observeGhApiIncludeOutput } from "./gh-rate-limit.ts"
+import { readGhResult } from "./gh-response.ts"
 import { type GitRunOptions, getGitClient } from "./git/client.ts"
 import { githubEnvironment, githubIdentityCacheKey } from "./github-identity.ts"
 import { getHomeDirOrNull } from "./home.ts"
@@ -240,12 +241,9 @@ export async function gh(args: string[], cwd: string): Promise<string> {
       killed = true
       proc.kill()
     }, 3000)
-    const [stdout] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ])
-    await proc.exited
-    clearTimeout(killTimer)
+    const { stdout } = await readGhResult(proc, effectiveArgs[0] === "api").finally(() =>
+      clearTimeout(killTimer)
+    )
     if (!killed && proc.exitCode === 0) {
       const output = effectiveArgs[0] === "api" ? observeGhApiIncludeOutput(stdout) : stdout
       return output.trim()
@@ -499,11 +497,7 @@ export async function detectForkTopology(cwd: string): Promise<ForkTopology | nu
         env: await githubEnvironment(["api", `repos/${originSlug}`], cwd, currentEnv()),
       }
     )
-    const [output] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ])
-    await proc.exited
+    const { stdout: output } = await readGhResult(proc, true)
     if (proc.exitCode === 0 && output.trim()) {
       const body = observeGhApiIncludeOutput(output).trim()
       const info = JSON.parse(body) as { fork: boolean; parent: string | null }
@@ -511,7 +505,8 @@ export async function detectForkTopology(cwd: string): Promise<ForkTopology | nu
         return { originSlug, upstreamSlug: info.parent, hasUpstreamRemote: false }
       }
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof GhCallLimitReached) throw error
     // gh unavailable or API error — skip gracefully
   }
 

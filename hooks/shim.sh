@@ -25,7 +25,7 @@ builtin unalias \
   _swiz_get_project_state _swiz_trunk_mode_enabled _swiz_guard \
   _swiz_trunk_mode_branch_change _swiz_trunk_mode_git_guard \
   _swiz_trunk_mode_has_review_checkout _swiz_trunk_mode_gh_guard \
-  _swiz_pm_guard _swiz_has_function _swiz_chain_existing _swiz_run_git _swiz_run_gh _swiz_reserve_gh \
+  _swiz_pm_guard _swiz_has_function _swiz_chain_existing _swiz_run_git _swiz_run_gh _swiz_native_gh \
   2>/dev/null || true
 
 # Keep Bun intent classification identical to PreToolUse. The installed shim is
@@ -465,8 +465,7 @@ _swiz_trunk_mode_has_review_checkout() {
   [[ "$(_swiz_get_project_state)" == "reviewing" ]] || return 1
 
   local has_open_pr
-  _swiz_reserve_gh || return $?
-  has_open_pr="$(command gh pr list --state open --json number --limit 1 --jq 'length > 0' 2>/dev/null)" || return 1
+  has_open_pr="$(_swiz_native_gh pr list --state open --json number --limit 1 --jq 'length > 0' 2>/dev/null)" || return $?
   [[ "$has_open_pr" == "true" ]]
 }
 
@@ -761,17 +760,50 @@ _swiz_run_git() {
   fi
 }
 
-_swiz_reserve_gh() {
-  command bun "${_SWIZ_SHIM_SOURCE%/*}/../src/gh-call-window.ts"
+_swiz_native_gh() {
+  command bun "${_SWIZ_SHIM_SOURCE%/*}/../src/gh-passthrough.ts" run "$@"
 }
 
 _swiz_run_gh() {
-  _swiz_reserve_gh || return $?
-  if _swiz_has_function _swiz_chain_gh; then
-    _swiz_chain_gh "$@"
-  else
-    command gh "$@"
+  local subcommand="$1"
+  shift
+  if ! _swiz_has_function _swiz_chain_gh; then
+    _swiz_native_gh "$@"
+    return $?
   fi
+  # zsh otherwise renices every background job, even noninteractive pipe readers.
+  if [[ -n "${ZSH_VERSION:-}" ]]; then setopt localoptions nobgnice; fi
+  command bun "${_SWIZ_SHIM_SOURCE%/*}/../src/gh-call-window.ts" || return $?
+  # Keep the existing function in this shell. Only noninteractive API output and
+  # stderr travel through the observer. The status file contains one integer.
+  local pipe_dir stdout_pipe=/dev/null child_status=0 observer_status=0 observer_pid
+  pipe_dir="$(command mktemp -d "${TMPDIR:-/tmp}/swiz-gh.XXXXXXXX")" || return 75
+  if ! command mkfifo "$pipe_dir/stderr"; then
+    command rmdir "$pipe_dir"
+    return 75
+  fi
+  if [[ "$subcommand" == api && ! -t 1 ]]; then
+    stdout_pipe="$pipe_dir/stdout"
+    if ! command mkfifo "$stdout_pipe"; then
+      command rm -f -- "$pipe_dir/stderr"
+      command rmdir "$pipe_dir"
+      return 75
+    fi
+  fi
+  command bun "${_SWIZ_SHIM_SOURCE%/*}/../src/gh-passthrough.ts" observe-chain "$pipe_dir/status" "$subcommand" "$@" <"$pipe_dir/stderr" 3<"$stdout_pipe" &
+  observer_pid=$!
+  {
+    if [[ "$stdout_pipe" == /dev/null ]]; then
+      _swiz_chain_gh "$@" || child_status=$?
+    else
+      _swiz_chain_gh "$@" >"$stdout_pipe" || child_status=$?
+    fi
+    printf '%s\n' "$child_status" >"$pipe_dir/status"
+  } 2>"$pipe_dir/stderr"
+  wait "$observer_pid" || observer_status=$?
+  command rm -f -- "$pipe_dir/stderr" "$pipe_dir/stdout" "$pipe_dir/status"
+  command rmdir "$pipe_dir"
+  return "$observer_status"
 }
 
 # Save existing wrappers before we override them
@@ -1162,8 +1194,7 @@ git() {
 
 gh() {
   if [[ -n "${SWIZ_BYPASS:-}" ]]; then
-    _swiz_reserve_gh || return $?
-    command gh "$@"
+    _swiz_native_gh "$@"
     return $?
   fi
 
@@ -1237,7 +1268,7 @@ gh() {
       ;;
   esac
 
-  _swiz_run_gh "$@"
+  _swiz_run_gh "$gh_cmd" "$@"
 }
 
 # ── Daemon health ────────────────────────────────────────────────────────────

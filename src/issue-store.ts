@@ -16,6 +16,7 @@ import { dirname, join } from "node:path"
 
 import { debugLog } from "./debug.ts"
 import { acquireGhSlot, observeGhApiIncludeOutput } from "./gh-rate-limit.ts"
+import { readGhResult } from "./gh-response.ts"
 import { githubEnvironment } from "./github-identity.ts"
 import { getHomeDirWithFallback } from "./home.ts"
 import {
@@ -1614,11 +1615,7 @@ async function spawnGhJsonProcess(
     stderr: "pipe",
     signal,
   })
-  const [stdout, stderr] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ])
-  await proc.exited
+  const { stdout, stderr } = await readGhResult(proc, effectiveArgs[0] === "api", signal)
   if (signal?.aborted || proc.exitCode !== 0) {
     return handleGhFetchFailure(args, proc.exitCode, stderr, signal)
   }

@@ -1,6 +1,7 @@
 import { resolveSpawnCwd } from "./cwd.ts"
 import { debugLog } from "./debug.ts"
 import { GhCallLimitReached } from "./gh-call-window.ts"
+import { readGhResult } from "./gh-response.ts"
 import { githubEnvironment } from "./github-identity.ts"
 import type { IssueStore, MutationPayload, PendingMutation } from "./issue-store.ts"
 import { isGraphQLRateLimited, tryMutationRestFallback } from "./issue-store-rest-fallback.ts"
@@ -300,11 +301,7 @@ async function runGhCommand(
     stderr: "pipe",
     signal,
   })
-  const [, stderr] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ])
-  await proc.exited
+  const { stderr } = await readGhResult(proc, false, signal)
 
   if (signal?.aborted) return { ok: false, aborted: true }
 

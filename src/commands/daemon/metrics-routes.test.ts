@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, mock, test } from "bun:test"
+import { observeGhResult } from "../../gh-response.ts"
 import type { HookLogEntry } from "../../hook-log.ts"
 import { RpcFailure } from "./cache/worker-rpc.ts"
 import type { MetricsRoutesContext } from "./metrics-routes.ts"
@@ -286,5 +287,15 @@ describe("metrics routes", () => {
       limit: 5000,
       local: { limit: 100, windowMs: 60_000, used: 0, remaining: 100 },
     })
+  })
+
+  test("reports the active incident and retry time without spending another call", async () => {
+    const before = Date.now()
+    expect(() =>
+      observeGhResult({ exitCode: 1, stderr: "gh: HTTP 429: Too Many Requests", stdout: "" })
+    ).toThrow()
+    const stats = await routes.handleGhRateLimit().then((response) => response.json())
+    expect(stats.local).toMatchObject({ used: 0, remaining: 0, incident: { reason: "HTTP 429" } })
+    expect(stats.local.incident.retryAt).toBeGreaterThanOrEqual(before + 60_000)
   })
 })

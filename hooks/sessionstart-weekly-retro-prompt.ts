@@ -13,6 +13,7 @@
 import { stat, writeFile } from "node:fs/promises"
 import { GhCallLimitReached, reserveGhCall } from "../src/gh-call-window.ts"
 import { acquireGhSlot } from "../src/gh-rate-limit.ts"
+import { observeGhResult } from "../src/gh-response.ts"
 import { type GitRepoResolver, isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import type { SwizHook, SwizHookOutput } from "../src/SwizHook.ts"
 import { buildContextHookOutput, runSwizHookAsMain } from "../src/SwizHook.ts"
@@ -44,6 +45,7 @@ async function countMergedPrsInLast7Days(cwd: string): Promise<number> {
     ["gh", "pr", "list", "--state", "merged", "--search", `merged:>=${since}`, "--json", "number"],
     { cwd, timeoutMs: 5000 }
   )
+  if (!result.timedOut && !result.aborted) observeGhResult(result)
   if (result.exitCode !== 0) return 0
   try {
     const arr = JSON.parse(result.stdout) as unknown[]

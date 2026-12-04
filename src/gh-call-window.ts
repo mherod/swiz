@@ -49,6 +49,9 @@ function database(): Database {
   try {
     db.exec("PRAGMA busy_timeout = 100")
     db.exec("CREATE TABLE IF NOT EXISTS gh_calls (started_at INTEGER NOT NULL)")
+    db.exec(`CREATE TABLE IF NOT EXISTS gh_incident (
+      id INTEGER PRIMARY KEY CHECK (id = 1), last_failure INTEGER, retry_at INTEGER NOT NULL, reason TEXT
+    )`)
   } catch (error) {
     db.close()
     throw error
@@ -62,15 +65,25 @@ export function getGhCallWindowStats(): {
   windowMs: number
   used: number | null
   remaining: number
+  incident?: { reason: string; retryAt: number }
 } {
   let used: number | null = null
+  let incident: { reason: string; retryAt: number } | undefined
   try {
+    const db = database()
+    const now = Date.now()
+    incident =
+      db
+        .query<{ reason: string; retryAt: number }, [number]>(
+          "SELECT reason, retry_at AS retryAt FROM gh_incident WHERE retry_at > ?"
+        )
+        .get(now) ?? undefined
     used =
-      database()
+      db
         .query<{ count: number }, [number]>(
           "SELECT count(*) AS count FROM gh_calls WHERE started_at > ?"
         )
-        .get(Date.now() - WINDOW_MS)?.count ?? null
+        .get(now - WINDOW_MS)?.count ?? null
   } catch {
     // Without shared state we cannot safely admit another subprocess.
   }
@@ -78,7 +91,34 @@ export function getGhCallWindowStats(): {
     limit: MAX_CALLS,
     windowMs: WINDOW_MS,
     used,
-    remaining: used === null ? 0 : MAX_CALLS - used,
+    remaining: used === null || incident ? 0 : MAX_CALLS - used,
+    ...(incident && { incident }),
+  }
+}
+
+/** Share only the classification and timestamps; never persist command output or credentials. */
+export function recordGhIncident(reason: string, immediate: boolean, retryAt = 0): boolean {
+  try {
+    const db = database()
+    return db
+      .transaction(() => {
+        const now = Date.now()
+        const previous = db
+          .query<{ last_failure: number | null; retry_at: number }, []>(
+            "SELECT last_failure, retry_at FROM gh_incident WHERE id = 1"
+          )
+          .get()
+        const repeated = previous?.last_failure != null && previous.last_failure > now - WINDOW_MS
+        const blocked = immediate || repeated || (previous?.retry_at ?? 0) > now
+        const until = blocked ? Math.max(now + WINDOW_MS, retryAt, previous?.retry_at ?? 0) : 0
+        db.query(
+          "INSERT OR REPLACE INTO gh_incident (id, last_failure, retry_at, reason) VALUES (1, ?, ?, ?)"
+        ).run(now, until, reason)
+        return blocked
+      })
+      .immediate()
+  } catch {
+    return true
   }
 }
 
@@ -96,8 +136,9 @@ export function reserveGhCall(): void {
         const now = Date.now()
         db.query("DELETE FROM gh_calls WHERE started_at <= ?").run(now - WINDOW_MS)
         return db
-          .query("INSERT INTO gh_calls SELECT ? WHERE (SELECT count(*) FROM gh_calls) < ?")
-          .run(now, MAX_CALLS).changes
+          .query(`INSERT INTO gh_calls SELECT ? WHERE (SELECT count(*) FROM gh_calls) < ?
+            AND NOT EXISTS (SELECT 1 FROM gh_incident WHERE retry_at > ?)`)
+          .run(now, MAX_CALLS, now).changes
       })
       .immediate()
     if (admitted) return

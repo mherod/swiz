@@ -5,6 +5,7 @@ import { AGENTS, type AgentDef } from "../agents.ts"
 import { BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW } from "../ansi.ts"
 import { detectCurrentAgent } from "../detect.ts"
 import { reserveGhCall } from "../gh-call-window.ts"
+import { observeGhResult } from "../gh-response.ts"
 import { getHomeDir } from "../home.ts"
 import { readStateData, STATE_TRANSITIONS, TERMINAL_STATES } from "../settings.ts"
 import { HOOKS_DIR, isSwizCommand } from "../swiz-hook-commands.ts"
@@ -210,13 +211,14 @@ async function spawnLine(cmd: string[], options: { timeoutMs?: number } = {}): P
     timedOut = true
     proc.kill()
   }, options.timeoutMs ?? STATUS_DEFAULT_SPAWN_TIMEOUT_MS)
-  const [out] = await Promise.all([
+  const [out, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
   ])
   await proc.exited
   clearTimeout(killTimer)
   if (timedOut) return ""
+  if (cmd[0] === "gh") observeGhResult({ stdout: out, stderr, exitCode: proc.exitCode })
   return out.trim()
 }
 

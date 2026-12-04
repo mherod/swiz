@@ -1,6 +1,7 @@
 import { debugLog } from "../../debug.ts"
 import { abortGhCall, assertGhCallAvailable } from "../../gh-call-window.ts"
 import { acquireGhSlot, observeGhApiIncludeOutput } from "../../gh-rate-limit.ts"
+import { readGhResult } from "../../gh-response.ts"
 import { getRepoSlug, issueState } from "../../git-helpers.ts"
 import { githubEnvironment } from "../../github-identity.ts"
 import { getIssueStore, isGraphQLRateLimited } from "../../issue-store.ts"
@@ -29,11 +30,10 @@ async function runGhCommand(args: string[], cwd: string): Promise<GhCommandResul
     stdout: "pipe",
     stderr: "pipe",
   })
-  const [stdout, stderr] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ])
-  await proc.exited
+  const { stdout, stderr } = await readGhResult(
+    proc,
+    args[0] === "api" && args.includes("--include")
+  )
   return { exitCode: proc.exitCode ?? 1, stdout, stderr }
 }
 

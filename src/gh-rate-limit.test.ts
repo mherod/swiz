@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
+import { GhCallLimitReached } from "./gh-call-window.ts"
 import {
   acquireGhSlot,
   getGhRateLimitStats,
@@ -172,7 +173,7 @@ describe("gh-rate-limit", () => {
     expect(spawned).toBe(false)
     expect((await getGhRateLimitStats()).remaining).toBe(4999)
     observeGhApiIncludeOutput(includeResponse({ "Retry-After": "60" }))
-    await expect(acquireGhSlot({ identityProbe: true })).rejects.toThrow("rate limited")
+    await expect(acquireGhSlot({ identityProbe: true })).rejects.toBeInstanceOf(GhCallLimitReached)
     await expect(
       acquireGhSlot({ identityProbe: true, signal: AbortSignal.abort() })
     ).rejects.toThrow()
