@@ -46,6 +46,7 @@ export interface ShipChecklistContext {
  * If any workflows are blocking, blocked=true and steps contain all relevant concerns.
  */
 export interface ShipChecklistResult {
+  githubDeferred?: boolean
   blocked: boolean
   steps: WorkflowStep[]
   context?: string

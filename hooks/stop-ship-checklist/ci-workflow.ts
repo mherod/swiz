@@ -7,6 +7,7 @@
 
 import type { ActionPlanItem } from "../../src/action-plan.ts"
 import { getRepoSlug, ghJsonViaDaemon as ghJson } from "../../src/git-helpers.ts"
+import { noteUnavailableGithubAdvice } from "../../src/github-advisories.ts"
 import { getIssueStore, getIssueStoreReader } from "../../src/issue-store.ts"
 import type { StopHookInput } from "../../src/schemas.ts"
 import { skillExistsForHookPayload } from "../../src/skill-utils.ts"
@@ -54,11 +55,14 @@ async function fetchRuns(branch: string, cwd: string): Promise<CIRun[]> {
     ["run", "list", "--branch", branch, "--limit", "5", "--json", CI_RUN_FIELDS],
     cwd
   )
-  const fresh = runs ?? []
-  if (repo) {
-    getIssueStore().upsertCiBranchRuns(repo, branch, fresh)
+  if (runs === null) {
+    noteUnavailableGithubAdvice()
+    return []
   }
-  return fresh.filter((r) => r.event !== "dynamic" && r.event !== "workflow_run")
+  if (repo) {
+    getIssueStore().upsertCiBranchRuns(repo, branch, runs)
+  }
+  return runs.filter((r) => r.event !== "dynamic" && r.event !== "workflow_run")
 }
 
 function findActive(runs: CIRun[]): CIRun[] {

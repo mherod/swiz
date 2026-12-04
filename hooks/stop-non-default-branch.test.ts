@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { executeDispatch } from "../src/dispatch/execute.ts"
+import { recordGhIncident } from "../src/gh-call-window.ts"
 import * as gitHelpers from "../src/git-helpers.ts"
 import { hookOutputSchema, stopHookOutputSchema } from "../src/schemas.ts"
 import * as ownershipUtils from "../src/utils/session-file-ownership.ts"
@@ -383,6 +384,30 @@ describe("nonDefaultBranchGate setting", () => {
       _effectiveSettings: { nonDefaultBranchGate: false },
     } as never)
     expect(result).toEqual({})
+  })
+
+  test("an outage keeps unpublished work in place while respecting an explicit branch gate", async () => {
+    const cwd = await createGitRepo("feature/saved")
+    await gitHelpers.git(["remote", "add", "origin", "git@github.com:fixture/saved.git"], cwd)
+    const input = { cwd, session_id: "offline-branch" }
+    using peerLookup = spyOn(ownershipUtils, "resolvePeerHeldFiles").mockResolvedValue({
+      known: true,
+      files: [],
+    })
+    using query = spyOn(gitHelpers, "ghJsonViaDaemon").mockResolvedValue(null)
+    using fork = spyOn(gitHelpers, "detectForkTopology").mockResolvedValue(null)
+    recordGhIncident("HTTP 410", true)
+    expect(
+      await evaluateStopNonDefaultBranch({ ...input, _stopContinuationMode: "delivery" })
+    ).toEqual({})
+    const required = hookOutputSchema.parse(await evaluateStopNonDefaultBranch(input))
+    expect(required.decision).toBe("block")
+    expect(required.reason).toContain("Hosted PR status is unverified")
+    expect(required.reason).not.toContain("gh pr create")
+    expect(await gitHelpers.git(["branch", "--show-current"], cwd)).toBe("feature/saved")
+    expect(peerLookup).toHaveBeenCalled()
+    expect(query).not.toHaveBeenCalled()
+    expect(fork).not.toHaveBeenCalled()
   })
 
   test("control: gate on still blocks the feature branch", async () => {

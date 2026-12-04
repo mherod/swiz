@@ -16,10 +16,11 @@
 // Dual-mode: SwizToolHook + runSwizHookAsMain.
 
 import { getCollaborationModePolicy } from "../src/collaboration-policy.ts"
+import { githubVerificationCooldownMessage } from "../src/gh-call-window.ts"
 import {
-  getOpenPrForBranch,
   getRepoSlug,
   ghJsonViaDaemon as ghJson,
+  ghJson as ghJsonDirect,
   git,
 } from "../src/git-helpers.ts"
 import { getIssueStore, getIssueStoreReader } from "../src/issue-store.ts"
@@ -60,13 +61,16 @@ function buildMergeBlockReason(remaining: string, graceMinutes: number): string 
   )
 }
 
+const PR_AGE_UNAVAILABLE =
+  "The required PR age could not be verified. Check the target pull request with swiz gh pr view --json createdAt before retrying the merge."
+
 function checkPrAge(
   createdAtStr: string,
   gracePeriodMs: number,
   graceMinutes: number
 ): SwizHookOutput | null {
   const createdAt = new Date(createdAtStr).getTime()
-  if (Number.isNaN(createdAt)) return null
+  if (Number.isNaN(createdAt)) return preToolUseDeny(PR_AGE_UNAVAILABLE)
 
   const elapsed = Date.now() - createdAt
 
@@ -121,7 +125,7 @@ async function evaluateGhPrMerge(
 ): Promise<SwizHookOutput | null> {
   const prNumber = extractPrNumber(command)
   const createdAtStr = await fetchGhPrMergeCreatedAt(prNumber, cwd)
-  if (!createdAtStr) return {}
+  if (!createdAtStr) return preToolUseDeny(PR_AGE_UNAVAILABLE)
   return checkPrAge(createdAtStr, gracePeriodMs, graceMinutes)
 }
 
@@ -137,9 +141,13 @@ async function checkGitMergeBranch(command: string, cwd: string): Promise<string
   return branchName
 }
 
-async function fetchGitMergePrCreatedAt(branchName: string, cwd: string): Promise<string | null> {
+/** Undefined means there is no applicable PR. Null means the lookup could not verify one. */
+async function fetchGitMergePrCreatedAt(
+  branchName: string,
+  cwd: string
+): Promise<string | null | undefined> {
   const branchRepo = await getRepoSlug(cwd)
-  if (!branchRepo) return null
+  if (!branchRepo) return undefined
 
   const stored = await getIssueStoreReader().listPullRequests<{
     number: number
@@ -149,15 +157,24 @@ async function fetchGitMergePrCreatedAt(branchName: string, cwd: string): Promis
   const cached = stored.find((p) => p.headRefName === branchName)
   if (cached?.createdAt) return cached.createdAt
 
-  const pr = await getOpenPrForBranch<{ number: number; createdAt: string }>(
-    branchName,
-    cwd,
-    "number,title,state,headRefName,author,reviewDecision,mergeable,url,createdAt,updatedAt"
+  const prs = await ghJsonDirect<Array<{ number: number; createdAt: string }>>(
+    [
+      "pr",
+      "list",
+      "--head",
+      branchName,
+      "--state",
+      "open",
+      "--json",
+      "number,title,state,headRefName,author,reviewDecision,mergeable,url,createdAt,updatedAt",
+    ],
+    cwd
   )
-  if (pr) {
-    getIssueStore().upsertPullRequests(branchRepo, [pr])
-  }
-  return pr?.createdAt ?? null
+  if (!Array.isArray(prs)) return null
+  const pr = prs[0]
+  if (!pr) return undefined
+  getIssueStore().upsertPullRequests(branchRepo, [pr])
+  return pr.createdAt || null
 }
 
 async function evaluateGitMerge(
@@ -170,7 +187,8 @@ async function evaluateGitMerge(
   if (!branchName) return {}
 
   const prCreatedAt = await fetchGitMergePrCreatedAt(branchName, cwd)
-  if (!prCreatedAt) return {}
+  if (prCreatedAt === undefined) return {}
+  if (prCreatedAt === null) return preToolUseDeny(PR_AGE_UNAVAILABLE)
 
   return checkPrAge(prCreatedAt, gracePeriodMs, graceMinutes)
 }
@@ -225,6 +243,8 @@ const pretoolusePrAgeGate: SwizToolHook = {
   name: "pretooluse-pr-age-gate",
   event: "preToolUse",
   timeout: 10,
+  githubCooldownReason: () =>
+    githubVerificationCooldownMessage("Checking the required PR age before merge"),
 
   run(input) {
     return evaluatePretoolusePrAgeGate(input)

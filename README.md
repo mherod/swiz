@@ -781,6 +781,8 @@ To sign commits offline, run `swiz gh --enable-offline-signing` once per reposit
 
 For `git fetch origin` and other single-remote Git operations, Swiz checks the effective URL for that operation. An approved SSH destination uses Git’s own authentication. The skills launcher accepts `github-delivery.sh git --offline fetch origin` and `github-delivery.sh git --offline push <remote> <refspec>`. HTTPS requires live account verification, and pushes to the `openai` owner require HTTPS. A blocked mandatory check reports when to retry. PR status, CI status and verification of enrolled outgoing signatures each still require the GitHub API.
 
+Optional PR, issue and CI lookups pause during a shared cooldown or after an explicit offline delivery command in the current session. A later online GitHub command resumes session lookups once the cooldown expires. The stop checklist still reports local Git work, identifies deferred hosted checks, and records a pass only after it can evaluate them.
+
 If a GitHub API request times out during an identity check, Swiz reports that verification is unavailable. Parallel probes for saved accounts count as one timed-out check. A second timeout or another transient GitHub failure within 60 seconds opens the shared cooldown. Local credential timeouts and caller cancellations leave the cooldown unchanged.
 
 `swiz gh` verifies the checkout's effective Git committer email over HTTPS. It reads credentials from the environment or the saved host configuration and uses `gh auth token` to retrieve a saved account's keyring credential when needed. Swiz's GitHub subprocesses use the same identity resolver, including daemon issue synchronization and CI watching.

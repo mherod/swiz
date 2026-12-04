@@ -1,12 +1,86 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
+import { abortGhCall, recordGhIncident } from "../src/gh-call-window.ts"
+import { noteUnavailableGithubAdvice } from "../src/github-advisories.ts"
+import * as git from "./stop-git-status.ts"
+import * as issues from "./stop-personal-repo-issues/evaluate.ts"
 import { buildUnifiedActionPlan, formatStopMessage } from "./stop-ship-checklist/action-plan.ts"
-import { settleShipChecklistTask } from "./stop-ship-checklist/evaluate.ts"
+import * as ci from "./stop-ship-checklist/ci-workflow.ts"
+import * as checklist from "./stop-ship-checklist/context.ts"
+import {
+  collectShipChecklistStopParsed,
+  evaluateStopShipChecklist,
+  settleShipChecklistTask,
+} from "./stop-ship-checklist/evaluate.ts"
 import type { WorkflowStep } from "./stop-ship-checklist/types.ts"
 
 describe("stop-ship-checklist modular structure", () => {
-  test("orchestrates git, CI, and issues workflows", () => {
-    // Integration test placeholder — full test suite added in task #82
-    expect(true).toBe(true)
+  const input = { cwd: "/repo", session_id: "checklist-incident" }
+  const context = {
+    cwd: input.cwd,
+    sessionId: input.session_id,
+    gates: { git: true, ci: true, issues: true },
+  }
+
+  test("reports a shared incident once, retains local blockers and never marks deferred checks passed", async () => {
+    using resolution = spyOn(checklist, "resolveShipChecklistContext").mockResolvedValue(context)
+    using local = spyOn(git, "collectGitWorkflowStop").mockResolvedValue({ kind: "ok" })
+    using ciReads = spyOn(ci, "collectCiWorkflow").mockResolvedValue(null)
+    using issueReads = spyOn(issues, "collectPersonalRepoIssuesStopParsed").mockResolvedValue(null)
+    recordGhIncident("HTTP 503", true)
+    const first = await evaluateStopShipChecklist(input)
+    expect(first).toEqual({ systemMessage: expect.stringContaining("deferred") })
+    expect(await evaluateStopShipChecklist(input)).toEqual({})
+    const result = await collectShipChecklistStopParsed(input)
+    expect(result?.githubDeferred).toBe(true)
+    expect(
+      await settleShipChecklistTask(input, result, () => {
+        throw new Error("false pass")
+      })
+    ).toBe(false)
+    local.mockResolvedValue({
+      kind: "hookOutput",
+      output: { reason: "Commit the remaining local edits." },
+    })
+    expect(await collectShipChecklistStopParsed(input)).toMatchObject({
+      blocked: true,
+      githubDeferred: true,
+      steps: [{ kind: "git", summary: "Commit the remaining local edits." }],
+    })
+    expect(resolution).toHaveBeenCalled()
+    expect(ciReads).not.toHaveBeenCalled()
+    expect(issueReads).not.toHaveBeenCalled()
+  })
+
+  test("a hosted read becoming unavailable mid-check preserves the independent local finding", async () => {
+    using resolution = spyOn(checklist, "resolveShipChecklistContext").mockResolvedValue(context)
+    using local = spyOn(git, "collectGitWorkflowStop").mockResolvedValue({
+      kind: "hookOutput",
+      output: { reason: "Unpublished local commits." },
+    })
+    using ciReads = spyOn(ci, "collectCiWorkflow").mockImplementation(() => {
+      try {
+        abortGhCall()
+      } catch {
+        return Promise.resolve(null)
+      }
+    })
+    using issueReads = spyOn(issues, "collectPersonalRepoIssuesStopParsed").mockResolvedValue(null)
+    const collect = () => collectShipChecklistStopParsed(input)
+    expect(await collect()).toMatchObject({
+      blocked: true,
+      githubDeferred: true,
+      steps: [{ kind: "git" }],
+    })
+    ciReads.mockImplementation(() => {
+      noteUnavailableGithubAdvice()
+      return Promise.resolve(null)
+    })
+    expect((await collect())?.githubDeferred).toBe(true)
+    ciReads.mockResolvedValue(null)
+    expect((await collect())?.githubDeferred).toBe(false)
+    expect(resolution).toHaveBeenCalledTimes(3)
+    expect(local).toHaveBeenCalledTimes(3)
+    expect(issueReads).toHaveBeenCalledTimes(3)
   })
 
   test("formats workflow groups as numbered top-level steps", () => {

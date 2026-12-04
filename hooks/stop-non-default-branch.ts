@@ -21,6 +21,11 @@ import {
   git,
   hasGhCli,
 } from "../src/git-helpers.ts"
+import {
+  deferGithubAdvice,
+  deferredGithubCheck,
+  optionalGithubCheck,
+} from "../src/github-advisories.ts"
 import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import type { SwizHookOutput, SwizStopHook } from "../src/SwizHook.ts"
 import { runSwizHookAsMain } from "../src/SwizHook.ts"
@@ -59,14 +64,17 @@ export interface OpenBranchPrState {
 
 const BRANCH_PR_CACHE_TTL_MS = 30_000
 
-async function getOpenBranchPrState(branch: string, cwd: string): Promise<OpenBranchPrState> {
+async function getOpenBranchPrState(
+  branch: string,
+  cwd: string
+): Promise<OpenBranchPrState | typeof deferredGithubCheck> {
   if (!hasGhCli() || !branch || !(await getRepoSlug(cwd))) return { known: false, pr: null }
   const prs = await ghJsonViaDaemon<OpenBranchPr[]>(
     ["pr", "list", "--head", branch, "--state", "open", "--json", "mergeable,number"],
     cwd,
     { ttlMs: BRANCH_PR_CACHE_TTL_MS }
   )
-  if (!Array.isArray(prs)) return { known: false, pr: null }
+  if (!Array.isArray(prs)) return deferredGithubCheck
   return { known: true, pr: prs[0] ?? null }
 }
 
@@ -265,11 +273,46 @@ export async function evaluateStopNonDefaultBranch(input: StopHookInput): Promis
   const ownershipOutput = await peerOwnershipStopOutput(cwd, parsed.session_id, peerHeldFiles)
   if (ownershipOutput) return ownershipOutput
 
+  const result = (await deferGithubAdvice(parsed))
+    ? deferredGithubCheck
+    : await optionalGithubCheck(() =>
+        evaluateBranchPrs(input, cwd, branch, defaultBranch, peerHeldFiles)
+      )
+  if (result !== deferredGithubCheck) return result
+  return await deferredBranchOutput(input, cwd, branch, defaultBranch, peerHeldFiles)
+}
+
+async function deferredBranchOutput(
+  input: StopHookInput,
+  cwd: string,
+  branch: string,
+  defaultBranch: string,
+  peerHeldFiles: PeerHeldFilesResult
+): Promise<SwizHookOutput> {
+  if (isBranchGateRelaxed(input, { known: false, pr: null })) return {}
+  if ((await readProjectSettings(cwd))?.trunkMode)
+    return buildTrunkModeOutput(branch, defaultBranch, peerHeldFiles)
+  if ((await resolveWorktreePreservation(cwd, branch, defaultBranch, null)).preserveViaPr) return {}
+  return blockStopObj(
+    `The local branch gate requires '${defaultBranch}'. Hosted PR status is unverified. Preserve '${branch}' and return to '${defaultBranch}' when the checkout is clean.`
+  )
+}
+
+async function evaluateBranchPrs(
+  input: StopHookInput,
+  cwd: string,
+  branch: string,
+  defaultBranch: string,
+  peerHeldFiles: PeerHeldFilesResult
+): Promise<SwizHookOutput | typeof deferredGithubCheck> {
   const prState = await getOpenBranchPrState(branch, cwd)
+  if (prState === deferredGithubCheck) return deferredGithubCheck
   const pr = prState.pr
   // The merged-PR and no-open-PR blocks always run; nonDefaultBranchGate and the
   // continuation mode only relax branches with an open PR (or unknown PR state).
-  const mergedBlock = await resolveMergedPrBlock(branch, defaultBranch, pr, cwd)
+  const mergedBlock = prState.known
+    ? await resolveMergedPrBlock(branch, defaultBranch, pr, cwd)
+    : null
   if (mergedBlock) return mergedBlock
   if (isBranchGateRelaxed(input, prState)) return {}
 

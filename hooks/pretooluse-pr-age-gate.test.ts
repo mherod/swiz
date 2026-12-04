@@ -1,14 +1,18 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test"
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test"
 import { mkdir, mkdtemp } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { abortGhCall, recordGhIncident } from "../src/gh-call-window.ts"
+import * as gitHelpers from "../src/git-helpers.ts"
+import { runSwizHook } from "../src/SwizHook.ts"
+import { hookOutputSchema } from "../src/schemas.ts"
 import {
   extractMergeBranch,
   extractPrNumber,
   GH_PR_MERGE_RE,
   GIT_MERGE_RE,
 } from "../src/utils/git-utils.ts"
-import { evaluatePretoolusePrAgeGate, formatRemaining } from "./pretooluse-pr-age-gate.ts"
+import prAge, { evaluatePretoolusePrAgeGate, formatRemaining } from "./pretooluse-pr-age-gate.ts"
 
 // ── collab-mode bypass ───────────────────────────────────────────────────────
 
@@ -54,6 +58,29 @@ describe("collab-mode bypass", () => {
     expect(result).toEqual({})
   })
 
+  it("requires a known age to merge under team policy, including during a cooldown", async () => {
+    const cwd = await makeProjectDir("team")
+    const verify = async () =>
+      hookOutputSchema.parse(
+        await runSwizHook(
+          prAge,
+          {
+            tool_name: "Bash",
+            cwd,
+            tool_input: { command: "swiz gh pr merge --squash" },
+          },
+          {}
+        )
+      ).hookSpecificOutput
+    using slug = spyOn(gitHelpers, "getRepoSlug").mockResolvedValue("fixtures/pr-age")
+    using probe = spyOn(gitHelpers, "ghJsonViaDaemon").mockResolvedValue(null)
+    expect((await verify())?.permissionDecision).toBe("deny")
+    recordGhIncident("HTTP 429", true)
+    probe.mockImplementation(() => abortGhCall())
+    expect((await verify())?.permissionDecisionReason).toContain("Retry after")
+    expect(slug).toHaveBeenCalled()
+  })
+
   it("bypasses grace period when collab-mode is auto", async () => {
     const projectDir = await makeProjectDir("auto")
     const result = await evaluatePretoolusePrAgeGate(
@@ -61,6 +88,19 @@ describe("collab-mode bypass", () => {
     )
     // Auto mode: prHooksActive=false → early return {}
     expect(result).toEqual({})
+  })
+
+  it("distinguishes no matching PR from an unavailable branch lookup before git merge", async () => {
+    const cwd = await makeProjectDir("team")
+    using repo = spyOn(gitHelpers, "getRepoSlug").mockResolvedValue("fixtures/raw-merge")
+    using probe = spyOn(gitHelpers, "ghJson").mockResolvedValue(null)
+    const check = () => evaluatePretoolusePrAgeGate(makeInput("git merge topic", cwd))
+    expect(hookOutputSchema.parse(await check()).hookSpecificOutput?.permissionDecision).toBe(
+      "deny"
+    )
+    probe.mockResolvedValue([])
+    expect(await check()).toEqual({})
+    expect(repo).toHaveBeenCalled()
   })
 
   it("does not bypass grace period for non-merge commands even in solo mode", async () => {

@@ -29,6 +29,7 @@ import {
   writeIncomingDispatchCapture,
 } from "./dispatch/incoming-capture.ts"
 import { GhCallLimitReached, withGhCallLimit } from "./gh-call-window.ts"
+import { deferGithubAdviceHook } from "./github-advisories.ts"
 import { rephraseHookMessage } from "./hook-message-rephrasing.ts"
 import {
   type FileEditHookInput,
@@ -48,6 +49,7 @@ import {
   messageFromUnknownError,
 } from "./utils/hook-json-helpers.ts"
 import {
+  hsoPostToolUseDenyBlock,
   hsoPreToolUseAllow,
   hsoPreToolUseAllowContextual,
   hsoPreToolUseDeny,
@@ -163,12 +165,15 @@ export async function runSwizHook<T>(
   input: T,
   context: SwizHookRunContext
 ): Promise<SwizHookOutput> {
+  if (await deferGithubAdviceHook(hook.name, input)) return {}
   try {
     return await withGhCallLimit(() => hook.run(input, context))
   } catch (error) {
     if (!(error instanceof GhCallLimitReached)) throw error
     const reason = hook.githubCooldownReason?.(input)
     if (hook.event === "preToolUse" && reason) return preToolUseDeny(reason)
+    if (hook.event === "postToolUse" && reason)
+      return { decision: "block", reason, hookSpecificOutput: hsoPostToolUseDenyBlock(reason) }
     return hook.event === "preToolUse"
       ? { suppressOutput: true, hookSpecificOutput: hsoPreToolUseDeny("") }
       : {}
@@ -500,7 +505,7 @@ export interface SwizHookRunContext {
  *   ToolHookInput envelope. Use event-specific aliases for narrower types.
  */
 export interface SwizHook<TInput = ToolHookInput> extends SwizHookMeta {
-  /** Explain a mandatory precondition when the shared GitHub cooldown prevents verification. */
+  /** Explain a mandatory check when the shared GitHub cooldown prevents verification. */
   githubCooldownReason?(input: TInput): string | undefined
   /**
    * Execute the hook logic.

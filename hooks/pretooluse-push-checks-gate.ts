@@ -17,8 +17,8 @@
 
 import { formatActionPlan } from "../src/action-plan.ts"
 import { getCollaborationModePolicy } from "../src/collaboration-policy.ts"
-import { GhCallLimitReached, withGhCallLimit } from "../src/gh-call-window.ts"
 import { detectForkTopology, git } from "../src/git-helpers.ts"
+import { deferredGithubCheck, optionalGithubCheck } from "../src/github-advisories.ts"
 import { usesGithubSsh } from "../src/github-git-transport.ts"
 import { githubInvocations } from "../src/github-hook-identity.ts"
 import {
@@ -74,15 +74,6 @@ async function usesSshPush(command: string, cwd: string): Promise<boolean> {
   return true
 }
 
-async function advisoryFork(cwd: string, lookup: typeof detectForkTopology) {
-  try {
-    return await withGhCallLimit(() => lookup(cwd))
-  } catch (error) {
-    if (error instanceof GhCallLimitReached) return undefined
-    throw error
-  }
-}
-
 // eslint-disable-next-line complexity
 export async function evaluatePretoolusePushChecksGate(
   input: unknown,
@@ -135,8 +126,10 @@ export async function evaluatePretoolusePushChecksGate(
   if (largeFileResult.block) return largeFileResult.block
 
   const sshOnly = await usesSshPush(command, cwd)
-  const forkInfo = sshOnly ? undefined : await advisoryFork(cwd, dependencies.detectForkTopology)
-  if (forkInfo === undefined) {
+  const forkInfo = sshOnly
+    ? deferredGithubCheck
+    : await optionalGithubCheck(() => dependencies.detectForkTopology(cwd))
+  if (forkInfo === deferredGithubCheck) {
     const messages = [
       `Local push checks completed. GitHub PR and CI status are unverified ${sshOnly ? "in SSH-only mode" : "during the GitHub cooldown"}.`,
       ...largeFileResult.warn,

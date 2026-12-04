@@ -6,6 +6,11 @@
  */
 
 import { detectForkTopology, forkRemoteRef, git } from "../../src/git-helpers.ts"
+import {
+  deferGithubAdvice,
+  deferredGithubCheck,
+  optionalGithubCheck,
+} from "../../src/github-advisories.ts"
 import { isGitRepoForHookPayload } from "../../src/repository-capability.ts"
 import type { StopHookInput } from "../../src/schemas.ts"
 import { getDefaultBranch, isDefaultBranch } from "../../src/utils/git-utils.ts"
@@ -24,7 +29,10 @@ export async function resolveBranchCheckContext(
   const defaultBranch = await getDefaultBranch(cwd)
   if (isDefaultBranch(branch, defaultBranch)) return null
 
-  const fork = await detectForkTopology(cwd)
+  const forkCheck = (await deferGithubAdvice(input))
+    ? deferredGithubCheck
+    : await optionalGithubCheck(() => detectForkTopology(cwd))
+  const fork = forkCheck === deferredGithubCheck ? null : forkCheck
   const preferredRemoteRef = forkRemoteRef(defaultBranch, fork)
   const defaultRemoteRef = (await git(["rev-parse", "--verify", preferredRemoteRef], cwd))
     ? preferredRemoteRef
@@ -36,5 +44,6 @@ export async function resolveBranchCheckContext(
     defaultBranch,
     defaultRemoteRef,
     forkTopology: fork,
+    githubDeferred: forkCheck === deferredGithubCheck,
   }
 }

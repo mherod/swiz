@@ -88,13 +88,19 @@ const hook: SwizHook<Record<string, any>> = {
   timeout: GITHUB_IDENTITY_HOOK_TIMEOUT_SEC,
   sideEffect: true,
   runDuringSkills: true,
+  githubCooldownReason(input) {
+    const sha = createdCommitSha(input.tool_response)
+    if (!sha || !identityHookTargets(input).some((target) => target.kind === "commit"))
+      return undefined
+    return `Commit ${sha} was created locally. GitHub signature verification is unavailable during the shared cooldown. Before publishing, retry swiz gh --verify-signature ${sha} when GitHub is available.`
+  },
   async run(input, context) {
     if (!isShellTool(input.tool_name ?? "")) return {}
     return await withIdentityTiming(async () => {
       try {
         return await processResult(input, identityHookSignal(context?.signal))
       } catch (error) {
-        if (error instanceof GhCallLimitReached) return {}
+        if (error instanceof GhCallLimitReached) throw error
         const reason = identityRecovery(
           error instanceof Error ? error : new Error("Identity verification failed.")
         )

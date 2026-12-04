@@ -17,6 +17,7 @@
 import { describe, expect, spyOn, test } from "bun:test"
 import { recordGhIncident } from "../../src/gh-call-window.ts"
 import * as gitHelpers from "../../src/git-helpers.ts"
+import { deferredGithubCheck, optionalGithubCheck } from "../../src/github-advisories.ts"
 import * as issueStore from "../../src/issue-store.ts"
 import {
   resolveCurrentFeatureBranch,
@@ -33,6 +34,28 @@ import {
 } from "./ci-workflow.ts"
 
 const tempDirs = useTempDir("idle-delivery-ci-")
+
+test("a failed CI read stays unverified and leaves the cached runs intact", async () => {
+  const cwd = await tempDirs.create()
+  using slug = spyOn(gitHelpers, "getRepoSlug").mockResolvedValue("fixtures/failed-ci-read")
+  const cache = new issueStore.IssueStore(":memory:")
+  using reader = spyOn(issueStore, "getIssueStoreReader").mockReturnValue(cache.asReader())
+  using writer = spyOn(issueStore, "getIssueStore").mockReturnValue(cache)
+  using query = spyOn(gitHelpers, "ghJsonViaDaemon").mockResolvedValue(null)
+  const poll = () => optionalGithubCheck(() => pollUntilComplete("main", cwd))
+  try {
+    expect(await poll()).toBe(deferredGithubCheck)
+    expect(cache.getCiBranchRuns("fixtures/failed-ci-read", "main")).toBeNull()
+    expect(writer).not.toHaveBeenCalled()
+    query.mockResolvedValue([])
+    expect(await poll()).toEqual([])
+    expect(writer).toHaveBeenCalledTimes(1)
+    expect(reader).toHaveBeenCalledTimes(2)
+    expect(slug).toHaveBeenCalledTimes(2)
+  } finally {
+    cache.close()
+  }
+})
 
 for (const conclusion of ["success", "failure"]) {
   test(`refreshes incomplete cached CI metadata before reporting ${conclusion}`, async () => {

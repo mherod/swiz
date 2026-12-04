@@ -52,6 +52,9 @@ function database(): Database {
     db.exec(`CREATE TABLE IF NOT EXISTS gh_incident (
       id INTEGER PRIMARY KEY CHECK (id = 1), last_failure INTEGER, retry_at INTEGER NOT NULL, reason TEXT
     )`)
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS gh_advice_notice (session_hash TEXT PRIMARY KEY, reported_at INTEGER NOT NULL)"
+    )
   } catch (error) {
     db.close()
     throw error
@@ -160,6 +163,34 @@ export function setGhCallWindowForTests(path?: string): void {
   store?.db.close()
   store = undefined
   testPath = path
+}
+
+/** Daemon workers and standalone Stop hooks share one notice per session and checkout. */
+export function shouldAnnounceGithubDeferral(
+  sessionId: string | undefined,
+  cwd: string,
+  deferred: boolean
+): boolean {
+  if (!sessionId) return deferred
+  const key = Bun.hash(JSON.stringify([sessionId, cwd])).toString(16)
+  try {
+    const db = database()
+    if (!deferred) {
+      db.query("DELETE FROM gh_advice_notice WHERE session_hash = ?").run(key)
+      return false
+    }
+    return db
+      .transaction(() => {
+        const now = Date.now()
+        db.query("DELETE FROM gh_advice_notice WHERE reported_at < ?").run(now - 86_400_000)
+        return (
+          db.query("INSERT OR IGNORE INTO gh_advice_notice VALUES (?, ?)").run(key, now).changes > 0
+        )
+      })
+      .immediate()
+  } catch {
+    return deferred
+  }
 }
 
 // The sourced shell shim uses the same atomic reservation before invoking its gh command.

@@ -96,6 +96,25 @@ test("concurrent processes share exactly 100 admissions across restarts", async 
   })
 })
 
+test("standalone Stop workers announce each deferral once and resume after recovery", async () => {
+  const home = await temp.create()
+  const check = (deferred: boolean) =>
+    run(
+      [
+        process.execPath,
+        "-e",
+        `import { shouldAnnounceGithubDeferral } from ${JSON.stringify(modulePath)};
+    process.stdout.write(String(shouldAnnounceGithubDeferral('session', '/repo', ${deferred})))`,
+      ],
+      home
+    )
+  const notices = await Promise.all([check(true), check(true)])
+  for (const result of notices) expect(result.code, result.err).toBe(0)
+  expect(notices.map((result) => result.out).sort()).toEqual(["false", "true"])
+  expect((await check(false)).out).toBe("false")
+  expect((await check(true)).out).toBe("true")
+})
+
 async function fixtureHome(slots: number, business = "", httpResponse = ""): Promise<string> {
   const home = await temp.create()
   setGhCallWindowForTests(join(home, ".cache", "swiz", "gh-calls.db"))

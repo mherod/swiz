@@ -12,6 +12,7 @@ export interface BranchCheckContext {
   defaultBranch: string
   defaultRemoteRef: string
   forkTopology: ForkTopology | null
+  githubDeferred?: boolean
 }
 
 export interface GitMergeState {

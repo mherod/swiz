@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import postIdentity from "../hooks/posttooluse-github-identity.ts"
+import prContext from "../hooks/posttooluse-pr-context.ts"
 import pretool from "../hooks/pretooluse-github-identity.ts"
 import { abortGhCall, recordGhIncident } from "./gh-call-window.ts"
+import * as gitHelpers from "./git-helpers.ts"
 import { githubInvocations } from "./github-hook-identity.ts"
 import { githubIdentities } from "./github-identity.ts"
 import { runSwizHook } from "./SwizHook.ts"
@@ -37,6 +40,61 @@ beforeEach(async () => {
   lookup = spyOn(githubIdentities, "resolve").mockImplementation(async () => abortGhCall())
 })
 afterEach(() => lookup.mockRestore())
+
+test("post-tool keeps the committed SHA and reports missing signature verification", async () => {
+  const sha = "a".repeat(40)
+  recordGhIncident("HTTP 503", true)
+  const post = (command: string) =>
+    runSwizHook(
+      postIdentity,
+      {
+        tool_name: "Bash",
+        cwd,
+        tool_input: { command },
+        tool_response: { sha },
+      },
+      {}
+    )
+  const output = hookOutputSchema.parse(await post("git commit -m saved"))
+  expect(output.decision).toBe("block")
+  expect(output.reason).toContain(`swiz gh --verify-signature ${sha}`)
+  expect(output.reason).toContain("unavailable")
+  expect(await post("git status")).toEqual({})
+  expect(lookup).toHaveBeenCalledTimes(1)
+})
+
+test("optional PR context follows recent offline delivery and resumes after an online command", async () => {
+  using prLookup = spyOn(gitHelpers, "ghJson").mockResolvedValue(null)
+  const checkout = (...commands: string[]) =>
+    runSwizHook(
+      prContext,
+      {
+        tool_name: "Bash",
+        cwd,
+        tool_input: { command: "git checkout topic" },
+        _currentSessionToolUsage: {
+          toolNames: ["Bash"],
+          skillInvocations: [],
+          events: commands.map((value, turnIndex) => ({
+            kind: "bash-command",
+            value,
+            turnIndex,
+            timestamp: new Date().toISOString(),
+          })),
+        },
+      },
+      {}
+    )
+  const offline = `${launcher} git --offline fetch origin`
+  expect(await checkout(offline, "git status")).toEqual({})
+  expect(prLookup).not.toHaveBeenCalled()
+  await checkout(offline, "swiz gh pr list")
+  await checkout(`echo "${offline}"`)
+  expect(prLookup).toHaveBeenCalledTimes(2)
+  recordGhIncident("HTTP 429", true)
+  await checkout("swiz gh pr list")
+  expect(prLookup).toHaveBeenCalledTimes(2)
+})
 
 test("plain and wrapped SSH operations avoid the API even during a shared incident", async () => {
   recordGhIncident("HTTP 429", true)

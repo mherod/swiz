@@ -6,6 +6,12 @@
  */
 
 import { mergeActionPlanIntoTasks } from "../../src/action-plan.ts"
+import { shouldAnnounceGithubDeferral } from "../../src/gh-call-window.ts"
+import {
+  deferGithubAdvice,
+  deferredGithubCheck,
+  optionalGithubCheck,
+} from "../../src/github-advisories.ts"
 import type { SwizHookOutput } from "../../src/SwizHook.ts"
 import type { StopHookInput } from "../../src/schemas.ts"
 import { stopActionPriority } from "../../src/stop-actions.ts"
@@ -15,7 +21,10 @@ import type { GitWorkflowCollectResult } from "../stop-git-status/types.ts"
 import { collectGitWorkflowStop, markPushPrompted } from "../stop-git-status.ts"
 import { buildIssueStopAction } from "../stop-personal-repo-issues/action-plan.ts"
 import { updateCooldown } from "../stop-personal-repo-issues/cooldown.ts"
-import { collectPersonalRepoIssuesStopParsed } from "../stop-personal-repo-issues/evaluate.ts"
+import {
+  collectPersonalRepoIssuesStopParsed,
+  type PersonalRepoIssuesCollect,
+} from "../stop-personal-repo-issues/evaluate.ts"
 import { formatStopMessage } from "./action-plan.ts"
 import { collectCiWorkflow } from "./ci-workflow.ts"
 import { resolveShipChecklistContext } from "./context.ts"
@@ -88,47 +97,53 @@ export async function prepareBlockingChecklistTasks(
   }
 }
 
-/**
- * Evaluate all three ship checklist workflows in parallel and unify results.
- * Returns structured workflow steps if any are blocking, null otherwise.
- *
- * Fail-open: any errors are caught and return null/empty.
- */
+async function collectHosted<T>(
+  enabled: boolean,
+  deferred: boolean,
+  read: () => Promise<T>
+): Promise<T | typeof deferredGithubCheck | null> {
+  if (!enabled) return null
+  return deferred ? deferredGithubCheck : await optionalGithubCheck(read)
+}
+
+function issueWorkflowStep(
+  result: PersonalRepoIssuesCollect | null | typeof deferredGithubCheck
+): WorkflowStep | null {
+  if (!result || result === deferredGithubCheck) return null
+  return {
+    kind: "issues",
+    summary: "Found unresolved issues that need attention.",
+    planSteps: result.planSteps,
+    action: buildIssueStopAction(result.stopCtx),
+  }
+}
+
+/** Collect independent local and hosted findings, retaining unverified results. */
 export async function collectShipChecklistStopParsed(
   input: StopHookInput
 ): Promise<ShipChecklistResult | null> {
   // Load context and prerequisite settings
   const context = await resolveShipChecklistContext(input)
   if (!context) return null
+  const deferred = (context.gates.ci || context.gates.issues) && (await deferGithubAdvice(input))
 
   // Collect all three workflows in parallel
   const [gitResult, ciResult, issuesResult] = await Promise.all([
     context.gates.git ? collectGitWorkflowStop(input, context.deliveryOnly) : Promise.resolve(null),
-    context.gates.ci ? collectCiWorkflow(input, context.deliveryOnly) : Promise.resolve(null),
-    context.gates.issues ? collectPersonalRepoIssuesStopParsed(input) : Promise.resolve(null),
+    collectHosted(context.gates.ci, deferred, () => collectCiWorkflow(input, context.deliveryOnly)),
+    collectHosted(context.gates.issues, deferred, () => collectPersonalRepoIssuesStopParsed(input)),
   ])
 
   // Determine which are blocking
-  const steps: WorkflowStep[] = []
-
-  const gitStep = collectGitStep(gitResult)
-  if (gitStep) steps.push(gitStep)
-
-  if (ciResult) {
-    steps.push(ciResult)
-  }
-
-  if (issuesResult) {
-    steps.push({
-      kind: "issues",
-      summary: "Found unresolved issues that need attention.",
-      planSteps: issuesResult.planSteps,
-      action: buildIssueStopAction(issuesResult.stopCtx),
-    })
-  }
+  const steps = [
+    collectGitStep(gitResult),
+    ciResult === deferredGithubCheck ? null : ciResult,
+    issueWorkflowStep(issuesResult),
+  ].filter((step) => step !== null)
 
   return {
     blocked: steps.length > 0,
+    githubDeferred: ciResult === deferredGithubCheck || issuesResult === deferredGithubCheck,
     steps,
     context: gitResult?.kind === "ok" ? gitResult.context : undefined,
   }
@@ -142,12 +157,15 @@ export async function evaluateStopShipChecklist(input: StopHookInput): Promise<S
   try {
     const result = await collectShipChecklistStopParsed(input)
     if (!result) return {}
+    const context = [result.context, githubDeferralNotice(input, result)]
+      .filter(Boolean)
+      .join("\n\n")
     if (!result.blocked || result.steps.length === 0) {
       await settleShipChecklistTask(input, result)
-      return result.context ? { systemMessage: result.context } : {}
+      return context ? { systemMessage: context } : {}
     }
 
-    const message = [result.context, formatStopMessage(result.steps)].filter(Boolean).join("\n\n")
+    const message = [context, formatStopMessage(result.steps)].filter(Boolean).join("\n\n")
     const sessionId = input.session_id
     const cwd = input.cwd ?? process.cwd()
     if (sessionId) {
@@ -168,13 +186,35 @@ export async function evaluateStopShipChecklist(input: StopHookInput): Promise<S
 
 type CompleteShipChecklistTask = typeof completeSessionTask
 
+function githubDeferralNotice(
+  input: StopHookInput,
+  result: ShipChecklistResult
+): string | undefined {
+  if (
+    shouldAnnounceGithubDeferral(
+      input.session_id,
+      input.cwd ?? process.cwd(),
+      !!result.githubDeferred
+    )
+  ) {
+    return "GitHub issue, PR and CI checks are deferred. Resume hosted verification with swiz gh --identity when the API is available."
+  }
+  return undefined
+}
+
 /** Complete the hook-owned task only after a successfully evaluated clean checklist. */
 export async function settleShipChecklistTask(
   input: StopHookInput,
   result: ShipChecklistResult | null,
   completeTask: CompleteShipChecklistTask = completeSessionTask
 ): Promise<boolean> {
-  if (!result || result.blocked || result.steps.length > 0 || !input.session_id) {
+  if (
+    !result ||
+    result.githubDeferred ||
+    result.blocked ||
+    result.steps.length > 0 ||
+    !input.session_id
+  ) {
     return false
   }
 

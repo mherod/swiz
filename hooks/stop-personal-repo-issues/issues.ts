@@ -1,5 +1,6 @@
 import { orderBy } from "lodash-es"
 import { getRepoSlug, ghJsonViaDaemon as ghJson } from "../../src/git-helpers.ts"
+import { noteUnavailableGithubAdvice } from "../../src/github-advisories.ts"
 import { canonicalReadiness, normaliseLabel } from "../../src/issue-refinement.ts"
 import {
   getDaemonBackedStore,
@@ -195,6 +196,8 @@ export async function getAllOpenIssues(
 
   if (liveIssues) {
     await cacheIssuesAndReplayMutations(repoSlug, liveIssues, cwd)
+  } else {
+    noteUnavailableGithubAdvice()
   }
 
   return { issues: liveIssues ?? [], repoSlug }

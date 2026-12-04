@@ -468,7 +468,8 @@ const GRAPHQL_ENDPOINT_RE = /(?:^|\/)graphql(?:[?#].*)?$/i
 
 function commandTokens(segment: string): string[] {
   const tokens = tokenizeShellSegment(segment)
-  return tokens[0] === "command" ? tokens.slice(1) : tokens
+  const args = tokens[0] === "command" ? tokens.slice(1) : tokens
+  return args[0] === "swiz" && args[1] === "gh" ? args.slice(1) : args
 }
 
 function hasExplicitGetMethod(args: string[], shortFlag: string, longFlag: string): boolean {

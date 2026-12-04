@@ -4,6 +4,7 @@
  * Resolves context, runs validators, and returns blocking output or empty object.
  */
 
+import { deferredGithubCheck, optionalGithubCheck } from "../../src/github-advisories.ts"
 import type { SwizHookOutput } from "../../src/SwizHook.ts"
 import type { StopHookInput } from "../../src/schemas.ts"
 import { readProjectSettings } from "../../src/settings.ts"
@@ -35,15 +36,16 @@ async function preservesConflictViaPr(ctx: BranchCheckContext): Promise<boolean>
   return decision.preserveViaPr
 }
 
-/**
- * Evaluate branch conflicts and return blocking output or empty object.
- */
+async function readBranchPr(ctx: BranchCheckContext) {
+  if (ctx.githubDeferred) return null
+  const hosted = await optionalGithubCheck(() => getGitHubPRState(ctx))
+  return hosted === deferredGithubCheck ? null : hosted
+}
+
 export async function evaluateStopBranchConflicts(input: StopHookInput): Promise<SwizHookOutput> {
   const ctx = await resolveBranchCheckContext(input)
   if (!ctx) return {}
-
-  // Check GitHub PR state first (authoritative)
-  const pr = await getGitHubPRState(ctx)
+  const pr = await readBranchPr(ctx)
   if (isPRConflicting(pr)) {
     if (await preservesConflictViaPr(ctx)) return {}
     return buildPRConflictOutput(ctx, pr!)
