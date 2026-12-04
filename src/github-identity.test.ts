@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { GhQueryCache } from "./commands/daemon/cache/gh-query-cache.ts"
@@ -431,6 +431,28 @@ describe("GitHub identity selection", () => {
         /No authenticated|More than one/
       )
     }
+  })
+
+  test("an expired account proof cannot authorize HTTPS when REST stops responding", async () => {
+    const { run } = fixture()
+    let available = true
+    let failedProfiles = 0
+    const resolver = new GithubIdentityResolver((args, options) => {
+      if (!available && args[1] === "api" && args[4] === "user") {
+        failedProfiles++
+        return Promise.resolve(timeout)
+      }
+      return run(args, options)
+    })
+    const start = Date.now()
+    using now = spyOn(Date, "now").mockReturnValue(start)
+    expect((await resolver.resolve([], lookup)).login).toBe("work")
+    now.mockReturnValue(start + 60_000)
+    available = false
+    await expect(resolver.resolve([], lookup)).rejects.toThrow(unavailable)
+    expect(failedProfiles).toBeGreaterThan(0)
+    available = true
+    expect((await resolver.resolve([], lookup)).login).toBe("work")
   })
 
   test("uses verified GPG email only when the email endpoint is unavailable", async () => {

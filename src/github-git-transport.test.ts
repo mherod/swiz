@@ -4,8 +4,10 @@ import prContext from "../hooks/posttooluse-pr-context.ts"
 import pretool from "../hooks/pretooluse-github-identity.ts"
 import { abortGhCall, recordGhIncident } from "./gh-call-window.ts"
 import * as gitHelpers from "./git-helpers.ts"
-import { githubInvocations } from "./github-hook-identity.ts"
+import { githubCredential } from "./github-credential.ts"
+import { githubInvocations, unverifiedIdentityResponse } from "./github-hook-identity.ts"
 import { githubIdentities } from "./github-identity.ts"
+import { GithubIdentityTimeout } from "./github-identity-probe.ts"
 import { runSwizHook } from "./SwizHook.ts"
 import { hookOutputSchema } from "./schemas.ts"
 import {
@@ -136,6 +138,62 @@ test("a distinct SSH push URL never qualifies an HTTPS fetch", async () => {
   )
   expect(lookup).toHaveBeenCalledTimes(1)
   expect((await check("swiz gh pr list")).suppressOutput).toBe(true)
+})
+
+test("an unavailable account proof holds the HTTPS fetch and gives one fetch-specific retry", async () => {
+  await git("remote", "set-url", "origin", https)
+  lookup.mockRejectedValueOnce(new GithubIdentityTimeout(true))
+  const denied = (await check("git fetch origin")).hookSpecificOutput
+  expect(denied?.permissionDecision).toBe("deny")
+  expect(denied?.permissionDecisionReason).toContain("GitHub API request timed out")
+  expect(denied?.permissionDecisionReason).toContain("Retry the original fetch")
+  expect(denied?.permissionDecisionReason).not.toContain("--check-signing")
+  const fetchAndPush = "git fetch origin && git push origin HEAD"
+  lookup.mockRejectedValueOnce(new GithubIdentityTimeout(true))
+  const compoundTimeout = (await check(fetchAndPush)).hookSpecificOutput
+  expect(compoundTimeout?.permissionDecision).toBe("deny")
+  expect(compoundTimeout?.permissionDecisionReason).not.toContain("original fetch")
+  const deadline = unverifiedIdentityResponse(
+    "preToolUse",
+    JSON.stringify({
+      tool_name: "Bash",
+      cwd,
+      tool_input: { command: "git fetch origin" },
+    })
+  )
+  expect(hookOutputSchema.parse(deadline).hookSpecificOutput?.permissionDecisionReason).toContain(
+    "Retry the original fetch"
+  )
+  recordGhIncident("GitHub identity verification timeout", true)
+  const limited = (await check("git fetch origin")).hookSpecificOutput
+  expect(limited?.permissionDecision).toBe("deny")
+  expect(limited?.permissionDecisionReason).toContain("Retry after")
+  expect(limited?.permissionDecisionReason).toContain("original fetch")
+  expect(limited?.permissionDecisionReason).not.toContain("--identity")
+  const offline = (await check(`${launcher} git --offline fetch origin`)).hookSpecificOutput
+  expect(offline?.permissionDecision).toBe("deny")
+  expect(offline?.permissionDecisionReason).toContain("without --offline")
+  expect(offline?.permissionDecisionReason).not.toContain("Retry the original fetch")
+  const compound = (await check(fetchAndPush)).hookSpecificOutput
+  expect(compound?.permissionDecision).toBe("deny")
+  expect(compound?.permissionDecisionReason).not.toContain("original fetch")
+})
+
+test("HTTPS credentials are supplied only for the verified account Git requested", async () => {
+  lookup.mockResolvedValue({
+    host: "github.com",
+    login: "fixture",
+    email: "fixture@example.test",
+    environment: () => ({ GH_TOKEN: "synthetic-fixture-value" }),
+    api: () => {
+      throw new Error("Unexpected API call")
+    },
+  })
+  const request = "protocol=https\nhost=github.com\n"
+  expect(await githubCredential("get", `${request}username=another\n\n`)).toBe("quit=true\n\n")
+  const verified = "username=fixture\npassword=synthetic-fixture-value\n\n"
+  expect(await githubCredential("get", `${request}username=FiXtUrE\n\n`)).toBe(verified)
+  expect(await githubCredential("get", `${request}\n`)).toBe(verified)
 })
 
 test("Git's effective push URLs retain organization policy and enrolled verification", async () => {

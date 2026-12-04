@@ -14,6 +14,7 @@ import {
   identityHookTargets,
   identityRecovery,
   rememberSigningReceipt,
+  singleGitTransport,
 } from "../src/github-hook-identity.ts"
 import {
   configureGithubCredentialHelper,
@@ -77,19 +78,26 @@ const hook: SwizShellHook = {
   matcher: "Bash",
   timeout: GITHUB_IDENTITY_HOOK_TIMEOUT_SEC,
   githubCooldownReason(input) {
-    const target = identityHookTargets(input).find(
-      (item) => item.transport || item.kind === "commit"
-    )
-    return target
-      ? githubVerificationCooldownMessage(`Git ${target.transport?.command ?? "commit"}`)
-      : undefined
+    const targets = identityHookTargets(input).filter((item) => item.kind !== "config")
+    const target = targets.find((item) => item.transport || item.kind === "commit")
+    if (!target) return undefined
+    if (targets.length > 1) return githubVerificationCooldownMessage("This command")
+    if (target.transport?.command === "fetch") {
+      return githubVerificationCooldownMessage(
+        "Git fetch",
+        "The original fetch will verify the selected account before reading remote refs."
+      )
+    }
+    return githubVerificationCooldownMessage(`Git ${target.transport?.command ?? "commit"}`)
   },
   async run(input, context) {
     if (!isShellTool(input.tool_name ?? "")) return {}
     return await withIdentityTiming(async () => {
+      let transport: GitTransport | undefined
       try {
         const targets = identityHookTargets(input).filter((target) => target.kind !== "config")
         if (!targets.length) return {}
+        transport = singleGitTransport(targets)
         const signal = identityHookSignal(context?.signal)
         const messages: string[] = []
         for (const target of targets) {
@@ -103,7 +111,8 @@ const hook: SwizShellHook = {
         if (error instanceof GhCallLimitReached) throw error
         return preToolUseDeny(
           identityRecovery(
-            error instanceof Error ? error : new Error("Identity verification failed.")
+            error instanceof Error ? error : new Error("Identity verification failed."),
+            transport
           )
         )
       }

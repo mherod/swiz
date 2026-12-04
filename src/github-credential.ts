@@ -18,6 +18,11 @@ export async function githubCredential(operation: string, input: string): Promis
     cwd: process.cwd(),
     signal: AbortSignal.timeout(8_000),
   })
+  if (
+    fields.username !== undefined &&
+    fields.username.toLowerCase() !== account.login.toLowerCase()
+  )
+    return "quit=true\n\n"
   const env = account.environment()
   const token = env.GH_TOKEN ?? env.GH_ENTERPRISE_TOKEN
   return `username=${account.login}\npassword=${token}\n\n`

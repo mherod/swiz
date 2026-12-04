@@ -264,9 +264,19 @@ export function createdCommitSha(response: ResponseValue): string | undefined {
   )
 }
 
-export function identityRecovery(error: Error): string {
+export function singleGitTransport(targets: GithubInvocation[]): GitTransport | undefined {
+  return targets.length === 1 ? targets[0]?.transport : undefined
+}
+
+export function identityRecovery(error: Error, transport?: GitTransport): string {
   const timing = identityTimingSummary()
-  return `${error.message}\n${timing ? `${timing}\n` : ""}Run swiz gh --identity to inspect the selected account; run swiz gh --check-signing for a longer signing check. Keep the intended Git email and use swiz gh for account-scoped GitHub commands. Do not disable signing or switch the global account to bypass this check.`
+  if (transport?.command === "fetch" && transport.offline)
+    return [error.message, timing].filter(Boolean).join("\n")
+  const recovery =
+    transport?.command === "fetch"
+      ? "Git fetch did not run. Retry the original fetch from this checkout when the selected account can be verified."
+      : "Run swiz gh --identity to inspect the selected account; run swiz gh --check-signing for a longer signing check. Keep the intended Git email and use swiz gh for account-scoped GitHub commands. Do not disable signing or switch the global account to bypass this check."
+  return [error.message, timing, recovery].filter(Boolean).join("\n")
 }
 
 export function identityHookSignal(signal?: AbortSignal): AbortSignal {
@@ -297,22 +307,29 @@ function postflightApplies(targets: GithubInvocation[], response: ResponseValue)
   return target?.kind === "config" || (target?.kind === "commit" && !!createdCommitSha(response))
 }
 
-/** Share the hook's command recognition with transport deadline selection. */
-export function identityHookApplies(canonicalEvent: string, payloadStr?: string): boolean {
-  if (!payloadStr || !["preToolUse", "postToolUse"].includes(canonicalEvent)) return false
+function applicableIdentityTargets(
+  canonicalEvent: string,
+  payloadStr?: string
+): GithubInvocation[] {
+  if (!payloadStr || !["preToolUse", "postToolUse"].includes(canonicalEvent)) return []
   try {
     const input = JSON.parse(payloadStr) as ReceiptInput & {
       tool_name?: string
       tool_response?: ResponseValue
     }
-    if (!isShellTool(input.tool_name ?? "")) return false
+    if (!isShellTool(input.tool_name ?? "")) return []
     const targets = identityHookTargets(input)
-    if (canonicalEvent === "preToolUse") return targets.some((target) => target.kind !== "config")
-    return postflightApplies(targets, input.tool_response)
+    if (canonicalEvent === "preToolUse") return targets.filter((target) => target.kind !== "config")
+    return postflightApplies(targets, input.tool_response) ? targets : []
   } catch {
     // Invalid/unsafe commands are rejected immediately by the hook itself.
-    return false
+    return []
   }
+}
+
+/** Share the hook's command recognition with transport deadline selection. */
+export function identityHookApplies(canonicalEvent: string, payloadStr?: string): boolean {
+  return applicableIdentityTargets(canonicalEvent, payloadStr).length > 0
 }
 
 /** An unfinished identity check must produce an event-appropriate denial. */
@@ -321,14 +338,16 @@ export function unverifiedIdentityResponse(
   payloadStr: string,
   failure: "timeout" | "unavailable" = "timeout"
 ): HookOutput | null {
-  if (!identityHookApplies(canonicalEvent, payloadStr)) return null
+  const targets = applicableIdentityTargets(canonicalEvent, payloadStr)
+  if (!targets.length) return null
   const reason =
     failure === "unavailable"
       ? "The Swiz daemon is unavailable for GitHub identity verification. Authentication/signing remains unverified. Run swiz daemon status and retry when the daemon is ready."
       : identityRecovery(
           new Error(
             "GitHub identity verification is unavailable because the dispatch deadline expired. Authentication/signing remains unverified."
-          )
+          ),
+          singleGitTransport(targets)
         )
   return canonicalEvent === "preToolUse"
     ? { hookSpecificOutput: hsoPreToolUseDeny(reason) }

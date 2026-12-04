@@ -128,11 +128,13 @@ export async function usesGithubSsh(
   )
   if (ssh.length && ssh.every(Boolean)) return true
   if (request.offline) {
-    const detail = urls.some((url) => url.startsWith("https://"))
-      ? "The effective destination uses HTTPS and requires live GitHub account verification."
-      : "Swiz could not establish a single SSH transport for this operation. Specify the configured SSH remote explicitly."
+    if (urls.some((url) => url.startsWith("https://"))) {
+      throw new Error(
+        `The effective destination uses HTTPS and requires live GitHub account verification. Keep the configured HTTPS remote and retry the ${request.command} without --offline when verification is available.`
+      )
+    }
     throw new Error(
-      `Offline Git ${request.command} requires an approved SSH destination. ${detail}`
+      `Offline Git ${request.command} requires an approved SSH destination. Swiz could not establish a single SSH transport for this operation. Specify the configured SSH remote explicitly.`
     )
   }
   return false
