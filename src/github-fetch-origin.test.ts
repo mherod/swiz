@@ -14,7 +14,7 @@ import { githubCredentialHelper } from "./github-identity.ts"
 import { runSwizHook } from "./SwizHook.ts"
 import { hookOutputSchema } from "./schemas.ts"
 import { installGithubFetchFixture } from "./utils/github-auth-fixture.ts"
-import { useTempDir } from "./utils/test-utils.ts"
+import { makeTempGitRepo, useTempDir } from "./utils/test-utils.ts"
 
 const temp = useTempDir("swiz-fetch-origin-")
 const origin = "https://github.com/org/fixture.git"
@@ -56,10 +56,9 @@ function saveToken(value: string) {
 }
 
 beforeEach(async () => {
-  cwd = await temp.create()
+  cwd = await makeTempGitRepo(temp, { seedCommits: 0 })
   process.env.GH_CONFIG_DIR = cwd
   process.env.GIT_COMMITTER_EMAIL = email
-  await git("init", "--quiet")
   await git("remote", "add", "origin", origin)
   await git("config", "credential.https://github.com.helper", "")
   await git("config", "--add", "credential.https://github.com.helper", githubCredentialHelper())

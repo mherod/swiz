@@ -15,7 +15,7 @@ import {
   isGitPushCommand,
   isGitPushDeletion,
 } from "./utils/shell-patterns.ts"
-import { useTempDir } from "./utils/test-utils.ts"
+import { makeTempGitRepo, useTempDir } from "./utils/test-utils.ts"
 
 const temporary = useTempDir("swiz-git-transport-")
 const https = "https://github.com/example-org/fixture.git"
@@ -36,8 +36,7 @@ const check = async (command: string) =>
   )
 
 beforeEach(async () => {
-  cwd = await temporary.create()
-  await git("init", "--quiet")
+  cwd = await makeTempGitRepo(temporary, { seedCommits: 0 })
   await git("remote", "add", "origin", ssh)
   lookup = spyOn(githubIdentities, "resolve").mockImplementation(async () => abortGhCall())
 })

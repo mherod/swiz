@@ -10,7 +10,7 @@ import {
 import { githubCredential } from "./github-credential.ts"
 import { githubIdentities } from "./github-identity.ts"
 import { installGithubFetchFixture } from "./utils/github-auth-fixture.ts"
-import { useTempDir } from "./utils/test-utils.ts"
+import { makeTempGitRepo, useTempDir } from "./utils/test-utils.ts"
 
 const temp = useTempDir("swiz-git-credentials-")
 const origin = "https://github.com/org/example.git"
@@ -42,7 +42,7 @@ function get(username?: string) {
 }
 
 beforeEach(async () => {
-  cwd = await temp.create()
+  cwd = await makeTempGitRepo(temp, { seedCommits: 0 })
   process.chdir(cwd)
   Object.assign(process.env, {
     GH_CONFIG_DIR: cwd,
@@ -54,7 +54,6 @@ beforeEach(async () => {
   for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "GIT_EXEC_PATH"]) delete process.env[name]
   setGhCallWindowForTests(":memory:")
   githubIdentities.clear()
-  await git("init", "--quiet")
   await git("remote", "add", "origin", origin)
   await git("config", pin, login)
   await accounts({ [login]: { oauth_token: token } })
@@ -163,13 +162,19 @@ test.each([
   "403",
 ])("the requested account's %s holds even if another account times out", async (cause) => {
   await accounts({ [login]: { oauth_token: token }, second: { oauth_token: "fixture-second" } })
-  restore = installGithubFetchFixture(login, email, async (_url, init) => {
-    if (new Headers(init?.headers).get("authorization") === `Bearer ${token}`)
+  const namedRequests: string[] = []
+  restore = installGithubFetchFixture(login, email, async (url, init) => {
+    if (new Headers(init?.headers).get("authorization") === `Bearer ${token}`) {
+      namedRequests.push(url.pathname)
       return cause === "wrong login"
         ? Response.json({ login: "unexpected", id: 9 })
         : new Response("Rejected", { status: Number(cause) })
+    }
     await Bun.sleep(25)
     throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })
   })
-  await expect(get(login)).rejects.toThrow(/account|credential|verified/i)
+  await expect(get(login)).rejects.toThrow(
+    `GitHub did not verify the configured account ${login} for ${email}.`
+  )
+  expect(namedRequests).toEqual(["/user"])
 })
