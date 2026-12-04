@@ -1,0 +1,175 @@
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { chmod, mkdir, symlink } from "node:fs/promises"
+import { join } from "node:path"
+import {
+  getGhCallWindowStats,
+  recordGhIncident,
+  reserveGhCall,
+  setGhCallWindowForTests,
+} from "./gh-call-window.ts"
+import { githubCredential } from "./github-credential.ts"
+import { githubIdentities } from "./github-identity.ts"
+import { installGithubFetchFixture } from "./utils/github-auth-fixture.ts"
+import { useTempDir } from "./utils/test-utils.ts"
+
+const temp = useTempDir("swiz-git-credentials-")
+const origin = "https://github.com/org/example.git"
+const pin = `credential.${origin}.username`
+const login = "work-user"
+const token = "fixture-saved-token"
+const email = "person@example.test"
+const original = process.cwd()
+const environment = { ...process.env }
+let cwd: string
+let restore: (() => void) | undefined
+
+async function git(...args: string[]) {
+  const p = Bun.spawn(["git", ...args], { cwd, stdout: "ignore", stderr: "pipe" })
+  expect(await p.exited, await new Response(p.stderr).text()).toBe(0)
+}
+
+function accounts(users: Record<string, { oauth_token?: string }>, active = login) {
+  return Bun.write(
+    join(cwd, "hosts.yml"),
+    JSON.stringify({ "github.com": { user: active, users } })
+  )
+}
+
+function get(username?: string) {
+  const fields = ["protocol=https", "host=github.com"]
+  if (username) fields.push(`username=${username}`)
+  return githubCredential("get", `${fields.join("\n")}\n\n`)
+}
+
+beforeEach(async () => {
+  cwd = await temp.create()
+  process.chdir(cwd)
+  Object.assign(process.env, {
+    GH_CONFIG_DIR: cwd,
+    GIT_COMMITTER_EMAIL: email,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    PATH: `${cwd}:${environment.PATH}`,
+  })
+  for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "GIT_EXEC_PATH"]) delete process.env[name]
+  setGhCallWindowForTests(":memory:")
+  githubIdentities.clear()
+  await git("init", "--quiet")
+  await git("remote", "add", "origin", origin)
+  await git("config", pin, login)
+  await accounts({ [login]: { oauth_token: token } })
+  const gh = join(cwd, "gh")
+  await Bun.write(
+    gh,
+    `#!/bin/sh
+case "$*" in
+  "auth token --hostname github.com --user work-user") printf '%s\\n' 'fixture-saved-token' ;;
+  "auth git-credential get") cat >/dev/null; printf 'username=work-user\\npassword=fixture-saved-token\\n\\n' ;;
+  *) exit 1 ;;
+esac
+`
+  )
+  await chmod(gh, 0o755)
+})
+
+afterEach(() => {
+  restore?.()
+  restore = undefined
+  githubIdentities.clear()
+  setGhCallWindowForTests()
+  process.chdir(original)
+  for (const name of [
+    "GH_CONFIG_DIR",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_NOSYSTEM",
+    "PATH",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GIT_EXEC_PATH",
+  ]) {
+    if (environment[name] === undefined) delete process.env[name]
+    else process.env[name] = environment[name]
+  }
+})
+
+test("Git can use its named saved credential during a connection cooldown", async () => {
+  recordGhIncident("GitHub connection failure", true)
+  expect(await get(login)).toBe(`username=${login}\npassword=${token}\n\n`)
+  await expect(get("other-user")).rejects.toThrow(/conflict|different|same/i)
+})
+
+test("an account-specific local keychain lookup still counts against the call budget", async () => {
+  await accounts({ [login]: {} })
+  recordGhIncident("GitHub connection failure", true)
+  expect(await get(login)).toContain(`password=${token}`)
+  expect(getGhCallWindowStats().used).toBeGreaterThan(0)
+})
+
+test("an unpinned checkout can use the configured Git credential provider", async () => {
+  await git("config", "--unset", pin)
+  recordGhIncident("GitHub connection failure", true)
+  expect(await get()).toBe(`username=${login}\npassword=${token}\n\n`)
+})
+
+test("Git can continue to its next credential helper when gh is absent", async () => {
+  await git("config", "--unset", pin)
+  const bin = join(cwd, "git-only-bin")
+  await mkdir(bin)
+  await symlink(Bun.which("git")!, join(bin, "git"))
+  process.env.PATH = bin
+  recordGhIncident("GitHub connection failure", true)
+  expect(await get()).toBe("")
+})
+
+test("a second configured remote can select its own saved account on the same host", async () => {
+  const other = "https://github.com/team/second.git"
+  await git("remote", "add", "upstream", other)
+  await git("config", `credential.${other}.username`, "second")
+  await accounts({ [login]: { oauth_token: token }, second: { oauth_token: "fixture-second" } })
+  recordGhIncident("GitHub connection failure", true)
+  expect(await get("second")).toBe("username=second\npassword=fixture-second\n\n")
+  await expect(get("unknown")).rejects.toThrow(/conflict/)
+})
+
+test("an exhausted call budget leaves the next configured Git helper available", async () => {
+  await git("config", "--unset", pin)
+  for (let call = 0; call < 100; call++) reserveGhCall()
+  expect(await get()).toBe("")
+  expect(getGhCallWindowStats().used).toBe(100)
+})
+
+test("a missing named credential leaves Git's next helper available", async () => {
+  await accounts({ second: { oauth_token: "fixture-second" } }, "second")
+  recordGhIncident("GitHub connection failure", true)
+  expect(await get()).toBe("")
+  expect(getGhCallWindowStats().used).toBe(0)
+})
+
+test("a different verified account cannot replace the URL-scoped login", async () => {
+  await accounts({ second: { oauth_token: "fixture-second" } }, "second")
+  restore = installGithubFetchFixture("second", email)
+  expect(await get()).toBe("quit=true\n\n")
+})
+
+test("an unrelated host never receives a GitHub credential", async () => {
+  expect(await githubCredential("get", "protocol=https\nhost=elsewhere.example\n\n")).toBe("")
+  expect(getGhCallWindowStats().used).toBe(0)
+})
+
+test.each([
+  "wrong login",
+  "401",
+  "403",
+])("the requested account's %s holds even if another account times out", async (cause) => {
+  await accounts({ [login]: { oauth_token: token }, second: { oauth_token: "fixture-second" } })
+  restore = installGithubFetchFixture(login, email, async (_url, init) => {
+    if (new Headers(init?.headers).get("authorization") === `Bearer ${token}`)
+      return cause === "wrong login"
+        ? Response.json({ login: "unexpected", id: 9 })
+        : new Response("Rejected", { status: Number(cause) })
+    await Bun.sleep(25)
+    throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })
+  })
+  await expect(get(login)).rejects.toThrow(/account|credential|verified/i)
+})

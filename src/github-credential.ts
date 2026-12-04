@@ -1,8 +1,14 @@
 /** Git credential protocol entrypoint. Its stdout is consumed only by Git. */
 import { GH_CALL_LIMIT_EXIT_CODE, GhCallLimitReached } from "./gh-call-window.ts"
+import {
+  configuredCredentialDuringIncident,
+  credentialHost,
+  verifiedRequestedCredential,
+} from "./github-credential-incident.ts"
 import { configuredFetchOrigin, configuredOriginAccount } from "./github-fetch-origin.ts"
 import { fetchProcessContext } from "./github-fetch-process.ts"
-import { githubIdentities, type IdentityOptions } from "./github-identity.ts"
+import type { IdentityOptions } from "./github-identity.ts"
+import { isGithubIncidentError } from "./github-incident.ts"
 
 async function namedFetchCredential(
   options: IdentityOptions,
@@ -33,17 +39,27 @@ export async function githubCredential(operation: string, input: string): Promis
     cwd: process.cwd(),
     signal: AbortSignal.timeout(8_000),
   }
+  try {
+    return await verifiedCredential(options, fields)
+  } catch (error) {
+    if (
+      !isGithubIncidentError(error) &&
+      !(options.signal.aborted && error === options.signal.reason)
+    )
+      throw error
+    return configuredCredentialDuringIncident(fields, options.cwd)
+  }
+}
+
+async function verifiedCredential(
+  options: IdentityOptions,
+  fields: Record<string, string>
+): Promise<string> {
+  const host = await credentialHost(fields, options)
+  if (!host) return ""
   const selected = await namedFetchCredential(options, fields)
   if (selected) return selected
-  const account = await githubIdentities.resolve(["--hostname", fields.host], options)
-  if (
-    fields.username !== undefined &&
-    fields.username.toLowerCase() !== account.login.toLowerCase()
-  )
-    return "quit=true\n\n"
-  const env = account.environment()
-  const token = env.GH_TOKEN ?? env.GH_ENTERPRISE_TOKEN
-  return `username=${account.login}\npassword=${token}\n\n`
+  return verifiedRequestedCredential(fields, host, options)
 }
 
 async function main(): Promise<void> {
