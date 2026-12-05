@@ -94,6 +94,87 @@ async function createMockGitProject(suffix: string) {
 
 describe("shell shim runtime", () => {
   for (const shellPath of ["/bin/bash", ...(ZSH_PATH ? [ZSH_PATH] : [])]) {
+    test(`${shellPath} runs installed Codex plugin hooks in a Bun workspace`, async () => {
+      const project = await tmp.create("swiz-shim-codex-project-")
+      const codexHome = await tmp.create("swiz-shim-codex-home-")
+      const cache = join(codexHome, "plugins/cache/openai-codex/codex")
+      const pluginRoot = join(cache, "1.0.6")
+      const stopHook = join(pluginRoot, "scripts/stop-review-gate-hook.mjs")
+      const lifecycleHook = join(pluginRoot, "scripts/session-lifecycle-hook.mjs")
+      await Bun.write(
+        join(project, "package.json"),
+        JSON.stringify({ packageManager: "bun@1.3.14" })
+      )
+      await mkdir(join(pluginRoot, "scripts"), { recursive: true })
+      await Bun.write(stopHook, "")
+      await Bun.write(lifecycleHook, "")
+      const binDir = await createShimCommandStub(
+        project,
+        "node",
+        '#!/bin/sh\nprintf "%s\\n" "$@"\n'
+      )
+      const env = {
+        CODEX_HOME: codexHome,
+        PLUGIN_ROOT: pluginRoot,
+        CLAUDE_PLUGIN_ROOT: pluginRoot,
+        PATH: `${binDir}:${process.env.PATH}`,
+        SWIZ_BYPASS: "",
+      }
+
+      for (const args of [
+        [stopHook],
+        [lifecycleHook, "SessionStart"],
+        [lifecycleHook, "SessionEnd"],
+      ]) {
+        const command = `node ${args.map(quotePosixShellArg).join(" ")}`
+        const result = await runSourcedShim(project, command, env, shellPath)
+        expect(result.exitCode, result.stderr).toBe(0)
+        expect(result.stdout).toBe(`${args.join("\n")}\n`)
+      }
+
+      const canonical = await runShell("/usr/bin/env", ["realpath", pluginRoot])
+      expect(canonical.exitCode, canonical.stderr).toBe(0)
+      const canonicalRoot = canonical.stdout.trim()
+      const canonicalHook = join(canonicalRoot, "scripts/stop-review-gate-hook.mjs")
+      const aliased = await runSourcedShim(
+        project,
+        `node ${quotePosixShellArg(canonicalHook)}`,
+        {
+          ...env,
+          CODEX_HOME: `${codexHome}/.`,
+          PLUGIN_ROOT: canonicalRoot,
+          CLAUDE_PLUGIN_ROOT: canonicalRoot,
+        },
+        shellPath
+      )
+      expect(aliased.exitCode, aliased.stderr).toBe(0)
+      expect(aliased.stdout).toBe(`${canonicalHook}\n`)
+
+      const linkedRoot = join(cache, "2.0.0")
+      await mkdir(join(linkedRoot, "scripts"), { recursive: true })
+      const externalHook = join(project, "stop-review-gate-hook.mjs")
+      const linkedHook = join(linkedRoot, "scripts/stop-review-gate-hook.mjs")
+      await Bun.write(externalHook, "")
+      const link = await runShell("/bin/ln", ["-s", externalHook, linkedHook])
+      expect(link.exitCode, link.stderr).toBe(0)
+
+      for (const [command, overrides] of [
+        [`node ${quotePosixShellArg(externalHook)}`, {}],
+        [`node ${quotePosixShellArg(stopHook)}`, { PLUGIN_ROOT: "" }],
+        [`node ${quotePosixShellArg(stopHook)} extra`, {}],
+        [`node ${quotePosixShellArg(lifecycleHook)} OtherEvent`, {}],
+        [
+          `node ${quotePosixShellArg(linkedHook)}`,
+          { PLUGIN_ROOT: linkedRoot, CLAUDE_PLUGIN_ROOT: linkedRoot },
+        ],
+      ] as const) {
+        const result = await runSourcedShim(project, command, { ...env, ...overrides }, shellPath)
+        expect(result.exitCode).toBe(1)
+        expect(result.stderr).toContain("This project uses `bun`")
+        expect(result.stdout).toBe("")
+      }
+    })
+
     test(`${shellPath} honors the daemon opt-out without disabling shell guards`, async () => {
       const home = await tmp.create("swiz-shim-daemon-opt-out-")
       const binDir = await createShimCommandStub(
@@ -148,7 +229,10 @@ describe("shell shim runtime", () => {
         [
           "-f",
           "-c",
-          'unset _SWIZ_BUN_POLICY _SWIZ_SHIM_SOURCE; source "$1"; declare -f; export -p | command grep -E "_SWIZ_(BUN_POLICY|SHIM_SOURCE)=" || true',
+          [
+            'unset _SWIZ_BUN_POLICY _SWIZ_SHIM_SOURCE; source "$1"; declare -f;',
+            'export -p | command grep -E "_SWIZ_(BUN_POLICY|SHIM_SOURCE)=" || true',
+          ].join(" "),
           "swiz",
           SHIM_PATH,
         ],
@@ -175,7 +259,10 @@ describe("shell shim runtime", () => {
         [
           "-f",
           "-c",
-          'unset _SWIZ_BUN_POLICY _SWIZ_SHIM_SOURCE; source "$1"; if _swiz_pm_guard bun install; then printf "guarded\\n"; else printf "unguarded\\n"; fi',
+          [
+            'unset _SWIZ_BUN_POLICY _SWIZ_SHIM_SOURCE; source "$1";',
+            'if _swiz_pm_guard bun install; then printf "guarded\\n"; else printf "unguarded\\n"; fi',
+          ].join(" "),
           "swiz",
           snapshot,
         ],
@@ -441,7 +528,10 @@ describe("shell shim runtime", () => {
       await Bun.write(join(project, "second.txt"), "second")
       const added = await runSourcedShim(
         project,
-        '_swiz_get_setting() { [[ "$1" == "largeFileSizeBlockKb" ]] && printf "1024\\n"; }; git add first.txt second.txt',
+        [
+          '_swiz_get_setting() { [[ "$1" == "largeFileSizeBlockKb" ]] && printf "1024\\n"; };',
+          "git add first.txt second.txt",
+        ].join(" "),
         env
       )
       expect(added.exitCode).toBe(0)
@@ -455,7 +545,10 @@ describe("shell shim runtime", () => {
       [
         "-f",
         "-c",
-        'source "$1"; invoked="$2"; shift 2; _swiz_pm_guard "$invoked" "$@"; guard_exit=$?; [[ "$guard_exit" -eq 1 ]]',
+        [
+          'source "$1"; invoked="$2"; shift 2; _swiz_pm_guard "$invoked" "$@";',
+          'guard_exit=$?; [[ "$guard_exit" -eq 1 ]]',
+        ].join(" "),
         "swiz",
         SHIM_PATH,
         invoked,
@@ -994,7 +1087,10 @@ describe("shell shim runtime", () => {
         [
           "-f",
           "-c",
-          'alias unalias="echo fake"; alias grep="grep --color=auto"; alias cd="cd -P"; alias git="hub"; source "$1"; grep --version >/dev/null 2>&1 || true',
+          [
+            'alias unalias="echo fake"; alias grep="grep --color=auto"; alias cd="cd -P"; alias git="hub";',
+            'source "$1"; grep --version >/dev/null 2>&1 || true',
+          ].join(" "),
           "swiz",
           SHIM_PATH,
         ],

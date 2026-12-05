@@ -20,7 +20,7 @@ builtin unalias \
   npm npx yarn pnpm bun node ts-node python python3 touch rm git gh \
   _swiz_ensure_bun_path _swiz_declared_pm _swiz_is_global_pm_operation \
   _swiz_package_dir _swiz_detect_pm \
-  _swiz_detect_runtime _swiz_detect_runner \
+  _swiz_detect_runtime _swiz_detect_runner _swiz_is_codex_plugin_hook \
   _swiz_is_agent_process _swiz_is_agent_env _swiz_project_dir _swiz_get_setting \
   _swiz_get_project_state _swiz_trunk_mode_enabled _swiz_guard \
   _swiz_trunk_mode_branch_change _swiz_trunk_mode_git_guard \
@@ -681,7 +681,38 @@ bun() {
 # Only block node/ts-node if the project uses bun. Python is always redirected
 # to the project's runtime.
 
+_swiz_is_codex_plugin_hook() {
+  [[ $# -gt 0 ]] || return 1
+
+  local plugin_root="${PLUGIN_ROOT:-}"
+  [[ -n "$plugin_root" && "$plugin_root" == "${CLAUDE_PLUGIN_ROOT:-}" ]] || return 1
+
+  local entrypoint="${1##*/}"
+  case "$entrypoint:$#:${2:-}" in
+    stop-review-gate-hook.mjs:1:|session-lifecycle-hook.mjs:2:SessionStart|session-lifecycle-hook.mjs:2:SessionEnd) ;;
+    *) return 1 ;;
+  esac
+
+  [[ "$1" == "$plugin_root/scripts/$entrypoint" && -f "$1" ]] || return 1
+  local codex_home="${CODEX_HOME:-${HOME:-}/.codex}"
+  local version="${plugin_root##*/}"
+  [[ "$version" =~ ^[[:alnum:]][[:alnum:].+_-]*$ ]] || return 1
+
+  local cache_entry="plugins/cache/openai-codex/codex/$version"
+  local resolved_home resolved_script
+  resolved_home="$(command realpath "$codex_home" 2>/dev/null)" || return 1
+  [[ "$plugin_root" == "${codex_home%/}/$cache_entry" || "$plugin_root" == "${resolved_home%/}/$cache_entry" ]] || return 1
+  resolved_script="$(command realpath "$1" 2>/dev/null)" || return 1
+  [[ "$resolved_script" == "${resolved_home%/}/$cache_entry/scripts/$entrypoint" ]]
+}
+
 node() {
+  # Codex runs its installed hook scripts from the user's workspace directory.
+  if _swiz_is_codex_plugin_hook "$@"; then
+    command node "$@"
+    return $?
+  fi
+
   local rt
   rt="$(_swiz_detect_runtime)"
   [[ "$rt" == "node" ]] && { command node "$@"; return $?; }
