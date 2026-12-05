@@ -5,12 +5,11 @@ import {
   type DiskHeavyCategory,
   evaluateLowDiskSpace,
   findDiskHeavyCommand,
-  MIN_FREE_DISK_BYTES,
 } from "./pretooluse-low-disk-space.ts"
 
 const HOOK = "hooks/pretooluse-low-disk-space.ts"
-const LOW_DISK_BYTES = 512 * 1024 * 1024 // 512 MiB (< 1 GiB)
-const HEALTHY_DISK_BYTES = 2 * 1024 * 1024 * 1024 // 2 GiB (>= 1 GiB)
+const LOW_DISK_BYTES = 2 * 1024 ** 3
+const REQUIRED_DISK_BYTES = 3 * 1024 ** 3
 
 function shellInput(command: string, toolName = "Bash") {
   return {
@@ -285,36 +284,42 @@ describe("pretooluse-low-disk-space", () => {
   })
 
   describe("evaluateLowDiskSpace — threshold and fail-open behavior", () => {
-    test("denies when free space is below 1 GiB", async () => {
-      const result = await evaluateLowDiskSpace(shellInput("pnpm build"), () =>
+    test.each([
+      "pnpm dev",
+      "pnpm build",
+      "pnpm typecheck",
+      "pnpm lint",
+    ])("denies %s when only 2 GiB is available", async (command) => {
+      const result = await evaluateLowDiskSpace(shellInput(command), () =>
         Promise.resolve(LOW_DISK_BYTES)
       )
-      expect("hookSpecificOutput" in result).toBe(true)
       const hso = "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined
       expect(hso?.permissionDecision).toBe("deny")
-      expect(hso?.permissionDecisionReason).toContain("512 MiB")
-      expect(hso?.permissionDecisionReason).toContain("1 GiB")
-      expect(hso?.permissionDecisionReason).toContain("pnpm build")
+      expect(hso?.permissionDecisionReason).toContain("2048 MiB (2.00 GiB)")
+      expect(hso?.permissionDecisionReason).toContain("3 GiB (3072 MiB) minimum")
+      expect(hso?.permissionDecisionReason).toContain(
+        `Re-run \`${command}\` once at least 3 GiB is free.`
+      )
     })
 
-    test("denies at 1 byte below 1 GiB", async () => {
+    test("denies at 1 byte below 3 GiB", async () => {
       const result = await evaluateLowDiskSpace(shellInput("pnpm dev"), () =>
-        Promise.resolve(MIN_FREE_DISK_BYTES - 1)
+        Promise.resolve(REQUIRED_DISK_BYTES - 1)
       )
       const hso = "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined
       expect(hso?.permissionDecision).toBe("deny")
     })
 
-    test("allows at exactly 1 GiB free space", async () => {
+    test("allows at exactly 3 GiB free space", async () => {
       const result = await evaluateLowDiskSpace(shellInput("pnpm build"), () =>
-        Promise.resolve(MIN_FREE_DISK_BYTES)
+        Promise.resolve(REQUIRED_DISK_BYTES)
       )
       expect(result).toEqual({})
     })
 
-    test("allows when free space exceeds 1 GiB", async () => {
+    test("allows when free space exceeds 3 GiB", async () => {
       const result = await evaluateLowDiskSpace(shellInput("pnpm lint"), () =>
-        Promise.resolve(HEALTHY_DISK_BYTES)
+        Promise.resolve(REQUIRED_DISK_BYTES + 1)
       )
       expect(result).toEqual({})
     })
@@ -336,9 +341,9 @@ describe("pretooluse-low-disk-space", () => {
       expect(called).toBe(false)
     })
 
-    test("ignores non-shell tools", async () => {
+    test.each(["Read", "TaskCreate", "TaskUpdate"])("ignores non-shell tool %s", async (tool) => {
       let called = false
-      const result = await evaluateLowDiskSpace(shellInput("pnpm build", "Read"), () => {
+      const result = await evaluateLowDiskSpace(shellInput("pnpm build", tool), () => {
         called = true
         return Promise.resolve(0)
       })

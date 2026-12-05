@@ -94,7 +94,7 @@ alwaysApply: false
 - DO NOT run branch/collaboration/open-PR checks after push.
 - DO NOT add `Co-Authored-By` or AI attribution in commits/PR descriptions.
 - DO NOT use destructive git: `revert`, `restore`, `stash`, `reset --hard`, `checkout -- <file>`; use `reflog`. Exception: `stash list`/`stash show` (read-only).
-- **DO**: Run each permission-sensitive command as one literal invocation in its own tool call. Establish its exact sandbox failure before requesting escalation; helper-spawned or batched output is not attributable. For `.git/index.lock: Operation not permitted`, keep explicit paths, auth, options, and hooks; retry only as the guard permits. Never broaden the operation, delete locks, change permissions, or repush a landed update to repair local metadata.
+- **DO**: Invoke each permission-sensitive command literally in its own tool call. Verify the exact sandbox failure before requesting escalation. Helper and batch output cannot establish it. For `.git/index.lock: Operation not permitted`, preserve explicit paths, auth, options, and hooks. Retry only as permitted. Never broaden operations, delete locks, change permissions, or repush landed updates to repair local metadata.
 ## Source components
 - Read [src/CLAUDE.md](src/CLAUDE.md) before daemon, settings, or CLI work.
 ## Conventions
@@ -102,9 +102,9 @@ alwaysApply: false
 - No ESC (0x1b) in regex literals (Biome `no-control-regex`). Construct at runtime: `new RegExp(String.fromCharCode(27) + "\\[[0-9;]*[a-zA-Z]", "g")`. Reference: `hooks/posttooluse-task-output.ts`.
 - When parsing bun test output, check `/\bRan \d+ tests? across \d+ files?\./`; if absent, emit "unknown number of". Strip ANSI before matching.
 - Multiline TOML strings via `Bun.TOML.parse()`: `.trim()` parsed values; Bun 1.4+ trims the newline after `"""`, Bun ≤1.3 keeps it.
-- **DO**: Rename declarations and all usages in one edit — splits in PreToolUse hooks cause deadlocks. **DON'T** add unrequested renames; change only what was asked for.
+- **DO**: Rename declarations and usages in one edit to avoid PreToolUse deadlocks. **DON'T** add unrequested renames.
 - **DO**: Remove utility functions atomically with all grepped usages; a lone definition removal breaks imports.
-- DO: Read every file in full before editing or reverting — snippets miss conflicts and patterns, and Biome reformats other sections.
+- Read full files before editing or reverting to catch conflicts, patterns, and Biome's changes across sections.
 - Use ANSI escape codes directly; do not add color libraries.
 - Prefer `Bun.spawn(["sh", "-c", cmd])` in skills/hooks.
 - Piped `Bun.spawn`: drain stdout/stderr concurrently via `Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])` before `await proc.exited`.
