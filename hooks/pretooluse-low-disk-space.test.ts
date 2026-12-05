@@ -302,6 +302,29 @@ describe("pretooluse-low-disk-space", () => {
       )
     })
 
+    test("suggests cleanup candidates for the affected filesystem", async () => {
+      const result = await evaluateLowDiskSpace(shellInput("pnpm build"), () =>
+        Promise.resolve(LOW_DISK_BYTES)
+      )
+      const reason =
+        "hookSpecificOutput" in result ? result.hookSpecificOutput?.permissionDecisionReason : ""
+      expect(reason).toContain("affected filesystem")
+      expect(reason).toContain("`.turbo/cache`")
+      expect(reason).toContain("`~/.npm/_npx`")
+
+      const macOS = process.platform === "darwin"
+      for (const suggestion of [
+        "`~/Library/Caches/lima`",
+        "`~/Library/Caches/Google/Chrome`",
+        "`~/Library/Caches/Homebrew`",
+        "`~/Library/Caches/bun`",
+        "`~/Library/Application Support/Slack/Cache`",
+        "`mo clean --dry-run`",
+      ]) {
+        expect(reason?.includes(suggestion)).toBe(macOS)
+      }
+    })
+
     test("denies at 1 byte below 3 GiB", async () => {
       const result = await evaluateLowDiskSpace(shellInput("pnpm dev"), () =>
         Promise.resolve(REQUIRED_DISK_BYTES - 1)
@@ -331,9 +354,12 @@ describe("pretooluse-low-disk-space", () => {
       expect(result).toEqual({})
     })
 
-    test("does not query disk space for unrelated commands", async () => {
+    test.each([
+      "pnpm store prune",
+      "mo clean --dry-run",
+    ])("does not query disk space for %s", async (command) => {
       let called = false
-      const result = await evaluateLowDiskSpace(shellInput("pnpm store prune"), () => {
+      const result = await evaluateLowDiskSpace(shellInput(command), () => {
         called = true
         return Promise.resolve(0)
       })

@@ -862,8 +862,14 @@ function buildDenyMessage(match: MatchedDiskHeavyCommand, freeBytes: number): st
     `Available free disk space is ${formatFreeSpace(freeBytes)}, which is below the ${MIN_FREE_DISK_SPACE} (${MIN_FREE_DISK_BYTES / BYTES_PER_MIB} MiB) minimum required to run dev, build, typecheck, or lint commands safely.`,
     "Do not try to work around this check with an alternative package manager, task runner, or direct binary (e.g. `npm`, `yarn`, `bun`, `npx`, `turbo`, `nx`, `tsc`, `eslint`, `biome`, `next`, `vite`).",
     formatActionPlan([
-      "Check available disk space (`df -h`) and identify large caches or build outputs.",
-      `Free up disk space until ${MIN_FREE_DISK_SPACE} is available (e.g. remove \`.next\`/\`dist\`/\`.turbo\`, run \`pnpm store prune\` or \`bun pm cache rm\`, or ask the user to free disk space).`,
+      "Check available disk space (`df -h`) and size cleanup candidates on the affected filesystem (`du -sh PATH`).",
+      "Review generated `.next`, `dist`, and `.turbo/cache` directories and the npm cache at `~/.npm/_npx`. For pnpm or Bun caches, use `pnpm store prune` or `bun pm cache rm` as appropriate.",
+      ...(process.platform === "darwin"
+        ? [
+            "Check macOS cache sizes at `~/Library/Caches/lima`, `~/Library/Caches/Google/Chrome`, `~/Library/Caches/Homebrew`, `~/Library/Caches/bun`, and `~/Library/Application Support/Slack/Cache`. If Mole is installed, preview cleanup with `mo clean --dry-run`.",
+          ]
+        : []),
+      `Free up space on the affected filesystem until ${MIN_FREE_DISK_SPACE} is available, or ask the user to review cleanup candidates.`,
       `Re-run \`${match.invocation}\` once at least ${MIN_FREE_DISK_SPACE} is free.`,
     ]),
   ].join("\n\n")
