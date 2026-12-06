@@ -49,6 +49,7 @@ describe("pretooluse-guardian-awareness", () => {
     expect(specific?.permissionDecision).toBe("deny")
     expect(specific?.permissionDecisionReason).toContain("already completed successfully")
     expect(specific?.permissionDecisionReason).toContain("incidental warning")
+    expect(specific?.permissionDecisionReason).not.toContain("Retry without")
   })
 
   test("allows narrowly scoped escalation after a proven sandbox restriction", async () => {
@@ -123,6 +124,7 @@ describe("git-sandbox-enforcement setting", () => {
     "git -c credential.helper= fetch origin",
     "git fetch origin && git rev-parse HEAD origin/main",
     "git status --short; git add -- src/app.ts",
+    "git branch -d -- topic",
   ])("disables Git checks and advice for %s", async (command) => {
     const output = await evaluateGuardianAwareness({
       _agent: "codex",
@@ -209,6 +211,65 @@ describe("Codex Git sandbox context", () => {
   test("keeps Codex-specific advice out of other agents", async () => {
     const command = "git fetch origin && git rev-parse HEAD"
     expect((await advise(command, "claude"))?.additionalContext).toBeUndefined()
+  })
+
+  test.each([
+    "git worktree list --porcelain && git rev-parse HEAD",
+    "git -C '/repo with spaces' worktree prune --dry-run --verbose --expire now",
+    "git worktree prune -n && git status --short",
+    "git branch --list -- '-d'",
+    "git branch --format='%(refname:short) -D'",
+    "git -C '/repo with spaces' branch --format -d",
+    "printf '%s' 'git branch -D topic'",
+  ])("keeps ref inventory read-only: %s", async (command) => {
+    expect((await advise(command))?.additionalContext).toBeUndefined()
+  })
+
+  test.each([
+    "git worktree prune --expire now && git worktree list",
+    "git worktree prune --dry-run --no-dry-run && git worktree list",
+  ])("retains write guidance for a real worktree prune: %s", async (command) => {
+    const context = (await advise(command))?.additionalContext
+    expect(context).toContain("Codex Git sandbox guidance")
+  })
+
+  test.each([
+    "git branch -d -- topic other",
+    "git -C '/repo with spaces' branch -D -- topic",
+    "git branch --delete topic || git for-each-ref refs/heads",
+    "git branch -rd -- origin/topic",
+  ])("gives a readback after a branch ref denial: %s", async (command) => {
+    const advice = (await advise(command))?.additionalContext
+    expect(advice).toContain("git for-each-ref")
+    expect(advice).toContain("packed-refs")
+    expect(advice).toContain("do not retry")
+    expect(advice).not.toContain("ordinary sandbox first")
+    const reviewed = getHookSpecificOutput(await evaluate("permission-failed", command))
+    expect(reviewed?.additionalContext).toContain("git for-each-ref")
+    expect(reviewed?.additionalContext).not.toContain("ordinary sandbox first")
+    expect(reviewed?.permissionDecision).toBeUndefined()
+  })
+
+  test("keeps the git add ownership gate on compound deletion commands", async () => {
+    const output = getHookSpecificOutput(
+      await evaluate("permission-failed", "git add -- ours && git branch -d -- topic")
+    )
+    expect(output?.permissionDecision).toBe("deny")
+    expect(output?.permissionDecisionReason).toContain("swiz:guardian-git-add-denial")
+  })
+
+  test("reconciles an interrupted deletion before another attempt", async () => {
+    const output = getHookSpecificOutput(await evaluate("unknown", "git branch -d -- topic"))
+    expect(output?.additionalContext).toContain("outcome is unknown")
+    expect(output?.additionalContext).toContain("git for-each-ref")
+    expect(output?.permissionDecision).toBeUndefined()
+  })
+
+  test("keeps an ordinary branch refusal out of permission recovery", async () => {
+    const output = getHookSpecificOutput(await evaluate("failed", "git branch -d -- topic"))
+    expect(output?.permissionDecision).toBe("deny")
+    expect(output?.permissionDecisionReason).toContain("integration and PR history")
+    expect(output?.permissionDecisionReason).not.toContain("Retry without")
   })
 
   test("explains recovery for an isolated Git permission failure", async () => {

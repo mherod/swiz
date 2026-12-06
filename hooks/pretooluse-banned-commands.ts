@@ -4,7 +4,8 @@
 // Rules with severity "warn" allow the command through with a gentle nudge.
 // Rules with severity "deny" (default) block the command entirely.
 
-import { stat } from "node:fs/promises"
+import type { Stats } from "node:fs"
+import { lstat, realpath, stat } from "node:fs/promises"
 import { basename, resolve } from "node:path"
 import {
   extractExecutableSubcommands,
@@ -13,6 +14,7 @@ import {
   normalizeCommand,
 } from "../src/command-utils.ts"
 import { resolveShellCwd } from "../src/cwd.ts"
+import { isPathWithinRoot, resolveProjectIdentity } from "../src/project-identity.ts"
 import {
   preToolUseAllow,
   preToolUseDeny,
@@ -320,6 +322,38 @@ export function isSafeTempPath(target: string): boolean {
   return SAFE_TEMP_PREFIXES.some((prefix) => target.startsWith(prefix))
 }
 
+function isPrivateEmptyFile(file: Stats): boolean {
+  return (
+    file.isFile() &&
+    file.size === 0 &&
+    file.nlink === 1 &&
+    file.uid === process.getuid?.() &&
+    (file.mode & 0o077) === 0
+  )
+}
+
+/** A single stdout redirect to a literal, preallocated report (e.g. a path from mktemp). */
+async function isFreshQuotedTempReport(command: string, cwd: string): Promise<boolean> {
+  const target = /^[^<>&|;()`\\#\r\n]*[ \t]>[ \t]*(["'])(\/[\w./ -]+)\1[ \t]*$/.exec(command)?.[2]
+  const root = target && SAFE_TEMP_PREFIXES.find((prefix) => target.startsWith(prefix))
+  if (!target || !root || target.split("/").includes("..")) return false
+  try {
+    const [file, path, tempRoot, project] = await Promise.all([
+      lstat(target),
+      realpath(target),
+      realpath(root),
+      resolveProjectIdentity(cwd),
+    ])
+    return (
+      isPrivateEmptyFile(file) &&
+      isPathWithinRoot(path, tempRoot) &&
+      !isPathWithinRoot(path, project.canonicalRoot)
+    )
+  } catch {
+    return false
+  }
+}
+
 function isShellFileWrite(c: string): boolean {
   return (
     SHELL_REDIRECT_PLAIN_RE.test(c) ||
@@ -392,7 +426,7 @@ function buildShellToolRules(payload: Record<string, unknown>): Rule[] {
     {
       match: isShellFileWrite,
       message:
-        "Do not use shell redirects (`>`, `>>`, `>|`, `&>`, `&>>`, `N>`, `N>>`) or `tee` to write files. These produce unreviewed, out-of-band changes.\n\nUse the Edit or Write tools instead:\n  • Write tool: create or overwrite a file with specific content\n  • Edit tool:  modify an existing file with targeted changes\n\nSafe fd-to-fd redirects (`2>&1`, `>&2`) and output to `/dev/null` are still allowed.",
+        "Do not use shell redirects (`>`, `>>`, `>|`, `&>`, `&>>`, `N>`, `N>>`) or `tee` to write files. These produce unreviewed, out-of-band changes.\n\nUse the Edit or Write tools instead:\n  • Write tool: create or overwrite a file with specific content\n  • Edit tool:  modify an existing file with targeted changes\n\nFor a generated report, use stdout or a single stdout redirect to the literal path of an empty private file from mktemp. If an inventory result is unavailable, use the workflow's read-only fallback before acting.\n\nSafe fd-to-fd redirects (`2>&1`, `>&2`) and output to `/dev/null` are still allowed.",
     },
     {
       match: isDestructiveDelete,
@@ -609,19 +643,29 @@ function evaluateRules(rules: Rule[], command: string, strippedCommand: string):
   return { ok: true, warnings }
 }
 
+function redirectTarget(command: string, cwd: string): string | null {
+  return (
+    extractPlainRedirectTarget(command, cwd) ??
+    extractTeeTarget(command, cwd) ??
+    extractBothRedirectTarget(command, cwd) ??
+    extractNumberedRedirectTarget(command, cwd)
+  )
+}
+
 async function isRedirectExempt(
+  command: string,
   strippedCommand: string,
   cwd: string,
   transcriptPath: string
 ): Promise<boolean> {
   if (!isShellFileWrite(strippedCommand)) return false
+  // Quote stripping identifies shell operators but erases the destination. Use
+  // the original literal only for a private, empty report outside the checkout.
+  if (/>{1,2}\s*(?:""|'')(?=\s|$)/.test(strippedCommand)) {
+    return await isFreshQuotedTempReport(command, cwd)
+  }
 
-  // Try all redirect target extractors for temp path exemption
-  const target =
-    extractPlainRedirectTarget(strippedCommand, cwd) ??
-    extractTeeTarget(strippedCommand, cwd) ??
-    extractBothRedirectTarget(strippedCommand, cwd) ??
-    extractNumberedRedirectTarget(strippedCommand, cwd)
+  const target = redirectTarget(strippedCommand, cwd)
 
   // Allow any redirect form targeting well-known temp directories
   if (target && isSafeTempPath(target)) return true
@@ -1014,7 +1058,7 @@ export async function evaluatePretooluseBannedCommands(input: unknown): Promise<
     return preToolUseDeny(buildCdDenyMessage(cwd))
   }
 
-  const isRedirectExempted = await isRedirectExempt(strippedCommand, cwd, transcriptPath)
+  const isRedirectExempted = await isRedirectExempt(command, strippedCommand, cwd, transcriptPath)
   const isRestoreExempt =
     isGitRestoreCommand(command) && (await isPermittedGitRestore(command, cwd))
 

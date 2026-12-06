@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdir } from "node:fs/promises"
+import { chmod, link, mkdir, open, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { runBashHook, runHookInProcess, useTempDir } from "../src/utils/test-utils.ts"
 import {
@@ -1418,6 +1418,66 @@ describe("pretooluse-banned-commands", () => {
   })
 
   describe("temp-path redirect edge cases", () => {
+    const tmp = useTempDir("swiz-inventory-report-")
+
+    test("accepts a quoted fresh temporary report as a single stdout redirect", async () => {
+      const report = join(await tmp.create(), "branch inventory.json")
+      await (await open(report, "wx", 0o600)).close()
+      for (const quote of ["'", '"']) {
+        const command = `bun "/opt/skills/branch-inventory.mjs" --repo "/repo with spaces" --json > ${quote}${report}${quote}`
+        expect((await runHook(command)).decision).toBeUndefined()
+      }
+    })
+
+    test("offers stdout or read-only inventory when the output path cannot be checked", async () => {
+      const result = await runHook('bun inventory.mjs > "$INVENTORY_REPORT"')
+      expect(result.decision).toBe("deny")
+      expect(result.reason).toContain("mktemp")
+      expect(result.reason).toContain("read-only fallback")
+    })
+
+    test("limits quoted report output to one fresh, literal, private regular file", async () => {
+      const dir = await tmp.create()
+      const report = join(dir, "fresh.json")
+      const used = join(dir, "used.json")
+      const publicFile = join(dir, "public.json")
+      const shared = join(dir, "shared.json")
+      const symlinked = join(dir, "linked.json")
+      await (await open(report, "wx", 0o600)).close()
+      await Bun.write(used, "existing report", { mode: 0o600 })
+      await (await open(publicFile, "wx", 0o600)).close()
+      await chmod(publicFile, 0o644)
+      await (await open(shared, "wx", 0o600)).close()
+      await link(shared, join(dir, "second-name"))
+      await symlink(report, symlinked)
+      for (const command of [
+        `bun inventory.mjs > '${used}'`,
+        `bun inventory.mjs > '${publicFile}'`,
+        `bun inventory.mjs > '${shared}'`,
+        `bun inventory.mjs > '${symlinked}'`,
+        `bun inventory.mjs > '${dir}/missing'`,
+        `bun inventory.mjs > '${dir}'`,
+        `bun inventory.mjs > '${dir}/../${dir.split("/").at(-1)}/fresh.json'`,
+        `bun inventory.mjs > "${report}" > other.json`,
+        `bun inventory.mjs > other.json; echo status > '${report}'`,
+        `bun inventory.mjs >> '${report}'`,
+        'bun inventory.mjs > "$REPORT"',
+      ]) {
+        expect((await runHook(command)).decision).toBe("deny")
+      }
+    })
+
+    test("keeps a temp-hosted checkout and sibling paths in that checkout protected", async () => {
+      const repo = await tmp.create()
+      const nested = join(repo, "nested")
+      await mkdir(join(repo, ".git"))
+      await mkdir(nested)
+      const report = join(repo, "report.json")
+      await (await open(report, "wx", 0o600)).close()
+      const result = await runBashHook(HOOK, `bun inventory.mjs > '${report}'`, { cwd: nested })
+      expect(result.decision).toBe("deny")
+    })
+
     test("&> redirect to /tmp/ passes through", async () => {
       const result = await runHook("command &> /tmp/output.log")
       expect(result.decision).toBeUndefined()
