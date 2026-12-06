@@ -60,7 +60,14 @@ function sanitizeCodexHookOutput(output: HookOutputLike): HookOutputLike {
     const reason = nonEmptyString(hookSpecificOutput.permissionDecisionReason)
     if (reason) appendAdditionalContext(hookSpecificOutput, reason)
 
-    delete hookSpecificOutput.permissionDecision
+    // Codex requires an explicit allow for updatedInput. Advice without a rewrite
+    // must remain undecided so it cannot override the caller's permission mode.
+    const rewrite = hookSpecificOutput.updatedInput ?? hookSpecificOutput.modifiedInput
+    if (decision === "allow" && isPlainObject(rewrite)) {
+      hookSpecificOutput.updatedInput = rewrite
+    } else {
+      delete hookSpecificOutput.permissionDecision
+    }
     delete hookSpecificOutput.permissionDecisionReason
   } else if (decision === "deny") {
     const reason = codexDenyReason(output, hookSpecificOutput)

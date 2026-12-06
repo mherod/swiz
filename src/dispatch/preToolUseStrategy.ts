@@ -194,6 +194,17 @@ interface PreToolAccumulator {
   downgradeMode: FileEditDenyDowngrade
   finalResponse: Record<string, any>
   firstDeny?: PreToolHookResult
+  updatedInput?: Record<string, any>
+}
+
+/** Keep the last complete rewrite in manifest order, never deep-merge separate argument objects. */
+function collectInputRewrite(resp: Record<string, any> | null, acc: PreToolAccumulator): void {
+  const specific = resp && getHookSpecificOutput(resp)
+  if (specific?.permissionDecision !== "allow") return
+  const input = specific.updatedInput ?? specific.modifiedInput
+  if (input && typeof input === "object" && !Array.isArray(input)) {
+    acc.updatedInput = structuredClone(input)
+  }
 }
 
 function downgradesDeny(mode: FileEditDenyDowngrade, hookFile: string): boolean {
@@ -266,6 +277,7 @@ export function collectPreToolResults(
       merge(finalResponse, resp)
       break
     }
+    collectInputRewrite(resp, acc)
   }
 }
 
@@ -336,16 +348,25 @@ export class PreToolUseStrategy implements HookExecutionStrategy {
         }
       },
       processResults: async (results, executions) => {
-        collectPreToolResults(results, executions, {
+        const accumulator: PreToolAccumulator = {
           hints,
           contexts,
           downgradeMode,
           finalResponse,
           firstDeny,
-        })
+        }
+        collectPreToolResults(results, executions, accumulator)
         if (!isDeny(finalResponse)) {
           const response = buildPreToolResponse(hints, contexts)
           merge(finalResponse, response)
+          if (accumulator.updatedInput !== undefined) {
+            finalResponse.hookSpecificOutput = {
+              ...finalResponse.hookSpecificOutput,
+              hookEventName: "PreToolUse",
+              permissionDecision: "allow",
+              updatedInput: accumulator.updatedInput,
+            }
+          }
         }
         return finalResponse
       },

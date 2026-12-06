@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { tmpdir } from "node:os"
+import { CodexPreToolUseStdoutSchema } from "agent-hook-schemas/codex"
 import stopLifecycleTasks from "../../../hooks/stop-lifecycle-tasks.ts"
 import type { HookGroup } from "../../manifest.ts"
 import type { SwizHook } from "../../SwizHook.ts"
@@ -197,6 +198,56 @@ describe("handleDispatchActive", () => {
 })
 
 describe("handleDispatchRoute", () => {
+  test("selects the caller's Codex wire contract independently of the daemon environment", async () => {
+    const priorClaude = process.env.CLAUDECODE
+    process.env.CLAUDECODE = "1"
+    const guard: SwizHook = {
+      name: "test-native-codex-denial",
+      event: "preToolUse",
+      run: () => ({
+        decision: "block",
+        reason: "Resolve the policy requirement.",
+        resolution: "human-required",
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: "Resolve the policy requirement.",
+          denialCategory: "task-file-access",
+        },
+      }),
+    }
+    const ctx = createDispatchContext([
+      { event: "preToolUse", matcher: "Bash", hooks: [{ hook: guard }] },
+    ])
+    const url = new URL("http://daemon/dispatch?event=preToolUse&hookEventName=PreToolUse")
+    try {
+      const response = await handleDispatchRoute(
+        new Request(url, {
+          method: "POST",
+          body: JSON.stringify({
+            _agent: "codex",
+            cwd: await temp.create(),
+            session_id: crypto.randomUUID(),
+            tool_name: "Bash",
+            tool_input: { command: "echo test" },
+          }),
+        }),
+        url,
+        ctx
+      )
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(CodexPreToolUseStdoutSchema.safeParse(body).success).toBe(true)
+      expect(body.decision).toBe("block")
+      expect(body.reason).toBe("Resolve the policy requirement.")
+      expect(body.resolution).toBeUndefined()
+      expect(body.hookSpecificOutput.denialCategory).toBeUndefined()
+    } finally {
+      if (priorClaude === undefined) delete process.env.CLAUDECODE
+      else process.env.CLAUDECODE = priorClaude
+    }
+  })
+
   test("cancels response bookkeeping without recording late session activity", async () => {
     const ctx = createDispatchContext()
     let started!: () => void

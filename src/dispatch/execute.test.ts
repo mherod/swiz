@@ -309,7 +309,7 @@ describe("dispatch execute integration", () => {
       expect(() => coerceDispatchAgentEnvelopeInPlace(r, "stop", "Stop")).toThrow()
     })
 
-    it("sanitizes Codex-unsupported preToolUse allow fields during coercion", () => {
+    it("keeps Codex rewrite approval while sanitizing advisory fields during coercion", () => {
       const prevCodexThreadId = process.env.CODEX_THREAD_ID
       const prevClaudeCode = process.env.CLAUDECODE
       process.env.CODEX_THREAD_ID = "codex-dispatch-test"
@@ -327,7 +327,7 @@ describe("dispatch execute integration", () => {
         }
         coerceDispatchAgentEnvelopeInPlace(r, "preToolUse", "PreToolUse")
         expect(r).not.toHaveProperty("suppressOutput")
-        expect(r.hookSpecificOutput.permissionDecision).toBeUndefined()
+        expect(r.hookSpecificOutput.permissionDecision).toBe("allow")
         expect(r.hookSpecificOutput.permissionDecisionReason).toBeUndefined()
         expect(r.hookSpecificOutput.additionalContext).toBe("Heads up")
         expect(r.systemMessage).toContain("Heads up")

@@ -31,6 +31,7 @@ import {
   sanitizeHookOutputForCurrentAgent,
 } from "../utils/hook-output-agent-compat.ts"
 import { formatAntigravityToolOutput } from "./antigravity-output.ts"
+import { formatCodexHookOutput } from "./codex-output.ts"
 import { stripInternalDispatchFields } from "./dispatch-wire.ts"
 import { isStopLikeDispatchEvent } from "./stop-response.ts"
 
@@ -190,7 +191,7 @@ export function coerceDispatchAgentEnvelopeInPlace(
 export function parseValidatedAgentDispatchWireJson(
   response: Record<string, any>,
   canonicalEvent: string,
-  _hookEventName: string,
+  hookEventName: string,
   agentId?: string | null
 ): Record<string, any> {
   if (typeof response.error === "string" && response.error.length > 0) {
@@ -202,5 +203,6 @@ export function parseValidatedAgentDispatchWireJson(
     : sanitizeHookOutputForCurrentAgent(stripped)
   const schema = isStopLikeDispatchEvent(canonicalEvent) ? stopHookOutputSchema : hookOutputSchema
   const parsed = schema.parse(agent) as Record<string, any>
+  if (agentId === "codex") return formatCodexHookOutput(parsed, canonicalEvent, hookEventName)
   return agentId === "antigravity" ? formatAntigravityToolOutput(parsed, canonicalEvent) : parsed
 }

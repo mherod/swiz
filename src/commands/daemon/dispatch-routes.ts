@@ -1,5 +1,6 @@
 /** HTTP adapter for dispatch; execution and session policy live in dedicated modules. */
 import { ZodError } from "zod"
+import { detectCurrentAgentFromHookPayload } from "../../agent-paths.ts"
 import { debugLog } from "../../debug.ts"
 import { ensureDispatchId } from "../../dispatch/dispatch-id.ts"
 import {
@@ -367,12 +368,19 @@ async function completeDaemonDispatch(options: {
   scope.signal.throwIfAborted()
 
   try {
+    maybeSuppressDuplicateAllowMessage(
+      ctx,
+      parsedPayload,
+      canonicalEvent,
+      hookEventName,
+      raceResult.response
+    )
     const response = parseValidatedAgentDispatchWireJson(
       raceResult.response,
       canonicalEvent,
-      hookEventName
+      hookEventName,
+      detectCurrentAgentFromHookPayload(parsedPayload)?.id
     )
-    maybeSuppressDuplicateAllowMessage(ctx, parsedPayload, canonicalEvent, hookEventName, response)
     if (shouldCaptureIncomingPayloads()) scheduleStaleIncomingCapturePrune()
     const httpResponse = Response.json(response)
     const persistenceMs = performance.now() - persistenceStartedAt
