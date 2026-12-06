@@ -159,16 +159,19 @@ async function fetchOnce(
     void response.body?.cancel().catch(() => {})
     observeGithubResponse({ status: response.status, headers: metadata, body: "" }, false)
   }
-  const bytes = await response.bytes().catch((error: Error) => {
-    // The server already returned a client error. Its body only supplies more detail.
-    if (
-      response.status >= 400 &&
-      response.status < 500 &&
-      (!signal.aborted || signal.reason?.name === "TimeoutError")
-    )
-      return new Uint8Array()
-    return failed(error)
-  })
+  // Bun 1.3 can throw synchronously when an already-errored body is read.
+  const bytes = await Promise.resolve()
+    .then(() => response.bytes())
+    .catch((error: Error) => {
+      // The server already returned a client error. Its body only supplies more detail.
+      if (
+        response.status >= 400 &&
+        response.status < 500 &&
+        (!signal.aborted || signal.reason?.name === "TimeoutError")
+      )
+        return new Uint8Array()
+      return failed(error)
+    })
   return inspectResponse(url, response, bytes, request)
 }
 
