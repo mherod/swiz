@@ -79,6 +79,8 @@ import {
   InstructionsLoadedInputSchema as PkgInstructionsLoadedInputSchema,
   NotificationInputSchema as PkgNotificationInputSchema,
   PermissionRequestInputSchema as PkgPermissionRequestInputSchema,
+  PermissionUpdateEntrySchema as PkgPermissionUpdateEntrySchema,
+  PermissionUpdateSetModeSchema as PkgPermissionUpdateSetModeSchema,
   PostCompactInputSchema as PkgPostCompactInputSchema,
   PostToolUseFailureInputSchema as PkgPostToolUseFailureInputSchema,
   PostToolUseInputSchema as PkgPostToolUseInputSchema,
@@ -746,11 +748,20 @@ export const notificationHookInputSchema = z.union([
 
 export type NotificationHookInput = z.infer<typeof notificationHookInputSchema>
 
-/**
- * PermissionRequest hook input envelope.
- * Backed by `PermissionRequestInputSchema` from `agent-hook-schemas/claude`.
- */
-export const permissionRequestHookInputSchema = allOptional(PkgPermissionRequestInputSchema)
+/** Input suggestions share the complete permission-update union, not only addRules. */
+const permissionSuggestionSchema = z.union([
+  ...PkgPermissionUpdateEntrySchema.options.map((option) => option.loose()),
+  // Input modes remain forward-compatible, including Claude's manual alias.
+  z.looseObject({ ...PkgPermissionUpdateSetModeSchema.shape, mode: PermissionModeSchema }),
+])
+
+/** PermissionRequest input validation never applies or approves a suggested update. */
+export const permissionRequestHookInputSchema = allOptional(
+  z.looseObject({
+    ...PkgPermissionRequestInputSchema.shape,
+    permission_suggestions: z.array(permissionSuggestionSchema).optional(),
+  })
+)
 
 export type PermissionRequestHookInput = z.infer<typeof permissionRequestHookInputSchema>
 
