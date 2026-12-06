@@ -25,7 +25,47 @@ const multiEditSchema = z.object({
   ReplacementChunks: z.array(replacementSchema).min(1),
 })
 
+// Current Antigravity file tools use Path/Content/Target/Replacement. The pinned
+// upstream schemas still describe the retired names, retained below for replay.
+const currentReadSchema = z.object({ Path: z.string() })
+const currentWriteSchema = currentReadSchema.extend({
+  Content: z.string(),
+  Append: z.boolean().optional(),
+})
+const currentEditSchema = currentReadSchema.extend({ Target: z.string(), Replacement: z.string() })
+
+function normalizeCurrentFileTool(name: string, input: JsonObject): JsonObject | undefined {
+  if (name === "read_file") {
+    const parsed = currentReadSchema.safeParse(input)
+    if (parsed.success) return { ...input, file_path: parsed.data.Path }
+  }
+  if (name === "write_file") {
+    const parsed = currentWriteSchema.safeParse(input)
+    if (parsed.success)
+      return {
+        ...input,
+        file_path: parsed.data.Path,
+        content: parsed.data.Content,
+        old_string: "",
+        new_string: parsed.data.Content,
+      }
+  }
+  if (name === "edit_file") {
+    const parsed = currentEditSchema.safeParse(input)
+    if (parsed.success)
+      return {
+        ...input,
+        file_path: parsed.data.Path,
+        old_string: parsed.data.Target,
+        new_string: parsed.data.Replacement,
+      }
+  }
+  return undefined
+}
+
 export function normalizeAntigravityToolInput(name: string, input: JsonObject): JsonObject {
+  const current = normalizeCurrentFileTool(name, input)
+  if (current) return current
   if (name === "write_to_file") {
     const parsed = writeSchema.safeParse(input)
     if (parsed.success) {
@@ -87,6 +127,20 @@ function projectReplacements(current: string, chunks: Replacement[]): string | n
   return lines.join("\n")
 }
 
+async function projectWrite(filePath: string, content: string, append?: boolean): Promise<string> {
+  if (!append) return content
+  const file = Bun.file(filePath)
+  return ((await file.exists()) ? await file.text() : "") + content
+}
+
+async function projectCurrentEdit(filePath: string, input: object): Promise<string | null> {
+  const parsed = currentEditSchema.parse(input)
+  const current = await Bun.file(filePath).text()
+  if (!parsed.Target || !current.includes(parsed.Target)) return null
+  if (current.indexOf(parsed.Target) !== current.lastIndexOf(parsed.Target)) return null
+  return current.replace(parsed.Target, () => parsed.Replacement)
+}
+
 /** Project native edits without treating chunk concatenation as one replacement. */
 export async function projectAntigravityFileContent(
   name: string,
@@ -94,12 +148,17 @@ export async function projectAntigravityFileContent(
   input: object
 ): Promise<string | null> {
   try {
+    if (name === "write_file") {
+      const parsed = currentWriteSchema.parse(input)
+      return await projectWrite(filePath, parsed.Content, parsed.Append)
+    }
+    if (name === "edit_file") {
+      return await projectCurrentEdit(filePath, input)
+    }
     if (name === "write_to_file") {
       const parsed = writeSchema.safeParse(input)
       if (!parsed.success) return null
-      if (!parsed.data.Append) return parsed.data.CodeContent
-      const file = Bun.file(filePath)
-      return ((await file.exists()) ? await file.text() : "") + parsed.data.CodeContent
+      return await projectWrite(filePath, parsed.data.CodeContent, parsed.data.Append)
     }
     const chunks =
       name === "replace_file_content"

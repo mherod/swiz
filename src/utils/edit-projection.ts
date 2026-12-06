@@ -42,12 +42,21 @@ async function computeEditToolContent(
   }
 }
 
+function usesAntigravityFileProjection(toolName: string, input: object): boolean {
+  return (
+    ["replace_file_content", "multi_replace_file_content", "write_to_file", "edit_file"].includes(
+      toolName
+    ) ||
+    (toolName === "write_file" && "Path" in input)
+  )
+}
+
 export async function computeProjectedContent(
   toolName: string,
   filePath: string,
   toolInput: ProjectedContentInput
 ): Promise<string | null> {
-  if (["replace_file_content", "multi_replace_file_content", "write_to_file"].includes(toolName)) {
+  if (usesAntigravityFileProjection(toolName, toolInput)) {
     return projectAntigravityFileContent(toolName, filePath, toolInput)
   }
   if (isNotebookTool(toolName)) {

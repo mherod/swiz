@@ -34,6 +34,7 @@ export const EDIT_TOOLS = new Set([
   "apply_patch",
   "functions.apply_patch",
   "replace_file_content",
+  "edit_file",
   "multi_replace_file_content",
 ])
 export const WRITE_TOOLS = new Set([
@@ -235,6 +236,7 @@ const COMMON_PATH_KEYS = [
   "target_file",
   "TargetFile",
   "path",
+  "Path",
   "file",
   "AbsolutePath",
   "notebook_path",

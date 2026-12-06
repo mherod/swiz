@@ -32,9 +32,8 @@ export function getAgentSettingsPath(
     case "codex":
       return join(homeDir, ".codex", "hooks.json")
     case "antigravity":
-      // Antigravity stores hooks separately from settings.json, in its own
-      // hooks.json under the antigravity-cli data dir.
-      return join(homeDir, ".gemini", "antigravity-cli", "hooks.json")
+      // App, CLI and IDE share the global customization directory.
+      return join(homeDir, ".gemini", "config", "hooks.json")
   }
 }
 
@@ -64,7 +63,7 @@ export function getAgentSettingsSearchPaths(
       paths.push(join(cwd, ".codex", "hooks.json"))
       break
     case "antigravity":
-      paths.push(join(cwd, ".gemini", "antigravity-cli", "hooks.json"))
+      paths.push(join(cwd, ".agents", "hooks.json"))
       break
   }
 

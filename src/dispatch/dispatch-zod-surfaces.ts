@@ -30,7 +30,7 @@ import {
   sanitizeHookOutputForAgent,
   sanitizeHookOutputForCurrentAgent,
 } from "../utils/hook-output-agent-compat.ts"
-import { formatAntigravityToolOutput } from "./antigravity-output.ts"
+import { formatAntigravityHookOutput } from "./antigravity-output.ts"
 import { formatCodexHookOutput } from "./codex-output.ts"
 import { formatCursorHookOutput } from "./cursor-output.ts"
 import { stripInternalDispatchFields } from "./dispatch-wire.ts"
@@ -208,5 +208,7 @@ export function parseValidatedAgentDispatchWireJson(
   if (agentId === "codex") return formatCodexHookOutput(parsed, canonicalEvent, hookEventName)
   if (agentId === "cursor") return formatCursorHookOutput(parsed, canonicalEvent, hookEventName)
   if (agentId === "gemini") return formatGeminiHookOutput(parsed, canonicalEvent, hookEventName)
-  return agentId === "antigravity" ? formatAntigravityToolOutput(parsed, canonicalEvent) : parsed
+  return agentId === "antigravity"
+    ? formatAntigravityHookOutput(parsed, canonicalEvent, hookEventName)
+    : parsed
 }

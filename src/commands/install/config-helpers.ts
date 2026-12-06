@@ -138,7 +138,8 @@ function mergeLifecycleConfig(
     const handler = { type: "command", command: cmd, timeout }
     return eventName === "PreToolUse" || eventName === "PostToolUse"
       ? {
-          matcher: "^(replace_file_content|multi_replace_file_content|write_to_file)$",
+          matcher:
+            "^(edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file)$",
           hooks: [handler],
         }
       : handler

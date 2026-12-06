@@ -13,6 +13,7 @@ describe("mergeConfig — Antigravity flat-lifecycle", () => {
       "PostToolUse",
       "PreInvocation",
       "PreToolUse",
+      "SessionStart",
       "Stop",
     ])
     expect(AntigravityHooksFileSchema.safeParse({ swiz: config }).success).toBe(true)
@@ -39,13 +40,21 @@ describe("mergeConfig — Antigravity flat-lifecycle", () => {
       const groups = config[event] as Array<{ matcher: string; hooks: Array<{ command: string }> }>
       expect(groups).toHaveLength(1)
       const matcher = new RegExp(groups[0]!.matcher)
-      for (const tool of ["replace_file_content", "multi_replace_file_content", "write_to_file"]) {
+      for (const tool of [
+        "edit_file",
+        "write_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+        "write_to_file",
+      ]) {
         expect(matcher.test(tool)).toBe(true)
+        expect(matcher.test(`prefix_${tool}`)).toBe(false)
+        expect(matcher.test(`${tool}_suffix`)).toBe(false)
       }
       expect(matcher.test("run_command")).toBe(false)
       expect(groups[0]!.hooks[0]!.command).toContain(` ${event}`)
     }
-    expect(config).not.toHaveProperty("SessionStart")
+    expect(config.SessionStart?.[0]).toMatchObject({ type: "command", timeout: 11 })
   })
 
   it("reinstalls idempotently without losing user handlers in a mixed tool group", () => {

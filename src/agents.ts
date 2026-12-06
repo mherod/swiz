@@ -19,7 +19,7 @@ export interface AgentDef {
   /**
    * Config structure: nested matcher groups (Claude/Gemini), Cursor's flat list,
    * or Antigravity's flat lifecycle list (`[{type,command,timeout}]` per event,
-   * no matcher wrapper — agy only fires turn-level lifecycle hooks).
+   * no matcher wrapper; tool hooks still use nested matcher groups).
    */
   configStyle: "nested" | "flat" | "flat-lifecycle"
   /** Binary name on PATH — used for auto-detection */
@@ -109,21 +109,14 @@ const PUBLIC_HOOK_EVENTS_BY_AGENT: Record<string, Set<string>> = {
     "Notification",
   ]),
   codex: new Set(["Stop", "PreToolUse", "PostToolUse", "SessionStart", "UserPromptSubmit"]),
-  // Antigravity CLI (`agy`) reads ~/.gemini/antigravity-cli/hooks.json. Its hook
-  // event surface (per the v1.0.x binary) is the nested matcher-group style:
-  // PreToolUse/PostToolUse/Stop/SessionStart/SessionEnd plus the agent-invocation
-  // lifecycle PreInvocation/PostInvocation and Notification. Only the events swiz
-  // confidently maps are listed in the eventMap below; the rest stay reserved
-  // until live payload dumps confirm their semantics.
+  // Antigravity's public surface uses nested tool groups and flat lifecycle handlers.
   antigravity: new Set([
     "PreToolUse",
     "PostToolUse",
     "Stop",
     "SessionStart",
-    "SessionEnd",
     "PreInvocation",
     "PostInvocation",
-    "Notification",
   ]),
 }
 
@@ -399,20 +392,24 @@ export const AGENTS: AgentDef[] = registerAgents([
     processPattern:
       /^(?:(?:\S*\/)?(?:bun|node)\s+)?(?:\S*\/)?(?:agy|antigravity)(?:\.[cm]?js)?(?:\s|$)/,
     toolAliases: {
-      Edit: "replace_file_content",
+      Edit: "edit_file",
       MultiEdit: "multi_replace_file_content",
-      Write: "write_to_file",
+      Write: "write_file",
+      Read: "read_file",
+      // Retain retired tool fingerprints for existing transcripts and payloads.
+      replace_file_content: "replace_file_content",
+      write_to_file: "write_to_file",
     },
     eventMap: {
       preToolUse: "PreToolUse",
       postToolUse: "PostToolUse",
       stop: "Stop",
       userPromptSubmit: "PreInvocation",
+      sessionStart: "SessionStart",
     },
     // No mappings for unsupported session/task lifecycle events.
     unsupportedEvents: [
       "postToolUseFailure",
-      "sessionStart",
       "sessionEnd",
       "preCompact",
       "postCompact",

@@ -56,13 +56,19 @@ describe("agents.ts", () => {
       expect(antigravity?.hooksKey).toBe("swiz")
       // agy stores lifecycle hooks as flat [{type,command,timeout}] lists.
       expect(antigravity?.configStyle).toBe("flat-lifecycle")
-      expect(antigravity?.settingsPath.endsWith(".gemini/antigravity-cli/hooks.json")).toBe(true)
+      expect(antigravity?.settingsPath.endsWith(".gemini/config/hooks.json")).toBe(true)
       expect(antigravity?.tasksEnabled).toBe(false)
       // Tool hooks accompany the flat lifecycle handlers.
       expect(antigravity?.eventMap.stop).toBe("Stop")
       expect(antigravity?.eventMap.userPromptSubmit).toBe("PreInvocation")
       expect(antigravity?.eventMap.preToolUse).toBe("PreToolUse")
       expect(antigravity?.eventMap.postToolUse).toBe("PostToolUse")
+      expect(antigravity?.eventMap.sessionStart).toBe("SessionStart")
+      expect(antigravity?.toolAliases).toMatchObject({
+        Edit: "edit_file",
+        Write: "write_file",
+        Read: "read_file",
+      })
     })
 
     it("each agent has required properties", () => {
