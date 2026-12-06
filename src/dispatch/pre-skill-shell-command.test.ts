@@ -150,6 +150,12 @@ describe("injected command policy", () => {
     "Write-Output ready; ri build",
     "Microsoft.PowerShell.Management\\Remove-Item build",
     "& Remove-Item build",
+    "& 'Remove-Item' -Recurse build",
+    '& "Remove-Item" build',
+    '& "Microsoft.PowerShell.Management\\Remove-Item" build',
+    "Write-Output ready; & 'ri' build",
+    ". 'Remove-Item' build",
+    "&'Remove-Item' build",
   ])("blocks native PowerShell deletion: %s", async (command) => {
     expectDenied(await commandPolicy.run(input(command, "PowerShell")), "PowerShell deletion")
   })
@@ -158,6 +164,10 @@ describe("injected command policy", () => {
     "Get-Location",
     "Write-Output 'Remove-Item build'",
     "Get-Item README.md",
+    "Write-Output \"& 'Remove-Item' build\"",
+    "Write-Output 'x; & \"Remove-Item\" build'",
+    '"Remove-Item"',
+    '& "Get-Location"',
   ])("allows PowerShell context command %s", async (command) => {
     expect(
       await commandPolicy.run({ ...input(command, "PowerShell"), cwd: await temp.create() })

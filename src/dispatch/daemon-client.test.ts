@@ -267,7 +267,7 @@ describe("dispatch fallback policy", () => {
 
   test("other events allow after timeout with client headroom", () => {
     for (const [event, seconds] of Object.entries(DISPATCH_TIMEOUTS)) {
-      if (event === "stop") continue
+      if (event === "stop" || event === "preSkillShellCommand") continue
       const policy = daemonDispatchPolicy(event)
       expect(policy.timeoutFallback).toBe(GIT_HOOK_EVENTS.has(event) ? "local" : "allow")
       expect(policy.timeoutMs).toBe(seconds * 1000 - 3000 + HOOK_CONTEXT_HUMANISE_TIMEOUT_MS)
@@ -277,6 +277,13 @@ describe("dispatch fallback policy", () => {
       // An unlisted event gets the same 8s budget as every listed one.
       timeoutMs: 8_000 + HOOK_CONTEXT_HUMANISE_TIMEOUT_MS - 3_000,
       timeoutFallback: "allow",
+    })
+  })
+
+  test("injected skill commands block after timeout with the same client headroom", () => {
+    expect(daemonDispatchPolicy("preSkillShellCommand")).toEqual({
+      timeoutMs: dispatchTimeoutSeconds("preSkillShellCommand") * 1000 - 3000,
+      timeoutFallback: "block",
     })
   })
 })

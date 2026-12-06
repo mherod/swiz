@@ -14,8 +14,21 @@ import {
 import protectSandbox from "./pretooluse-protect-sandbox.ts"
 
 /** PowerShell's deletion cmdlet and built-in aliases are case-insensitive. */
-const POWERSHELL_DELETE_RE =
-  /(?:^|[;|&\r\n{])\s*(?:Microsoft\.PowerShell\.Management\\)?(?:Remove-Item|del|erase|rd|ri|rm|rmdir)(?=\s|$)/i
+const POWERSHELL_DELETE_COMMAND = String.raw`(?:Microsoft\.PowerShell\.Management\\)?(?:Remove-Item|del|erase|rd|ri|rm|rmdir)`
+const POWERSHELL_QUOTED_DELETE_RE = new RegExp(
+  String.raw`(&\s*|\.\s+)(["'])(${POWERSHELL_DELETE_COMMAND})\2(?=\s|$)`,
+  "gi"
+)
+const POWERSHELL_DELETE_RE = new RegExp(
+  String.raw`(?:^|[;|&\r\n{])\s*(?:\.\s+)?${POWERSHELL_DELETE_COMMAND}(?=\s|$)`,
+  "i"
+)
+
+function hasPowerShellDeletion(command: string): boolean {
+  // Unquote literal invocation targets before discarding quoted argument text.
+  const normalized = command.replace(POWERSHELL_QUOTED_DELETE_RE, "$1$3")
+  return POWERSHELL_DELETE_RE.test(stripQuotedShellStrings(normalized))
+}
 
 const preSkillShellCommandPolicy: SwizHook = {
   name: "preskillshellcommand-command-policy",
@@ -31,10 +44,7 @@ const preSkillShellCommandPolicy: SwizHook = {
         "Run stash retirement through an ordinary shell tool after the skill loads, so its recovery-entry workflow can be verified. Injected commands cannot establish that prerequisite."
       )
     }
-    if (
-      input.tool_name === "PowerShell" &&
-      POWERSHELL_DELETE_RE.test(stripQuotedShellStrings(command))
-    ) {
+    if (input.tool_name === "PowerShell" && hasPowerShellDeletion(command)) {
       return preSkillShellCommandDeny(
         "Do not use destructive PowerShell deletion in an injected skill command. Use a recoverable deletion workflow after the skill loads."
       )
