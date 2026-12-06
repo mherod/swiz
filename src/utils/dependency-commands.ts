@@ -472,7 +472,9 @@ function inspectTokens(
 
 export function packageInstall(invocation: ShellInvocation): PackageInstall | null {
   const [executable, ...args] = invocation.args
-  const manager = basename(executable ?? "")
+  // Bun's npm package uses bun.exe on Unix too; keep the same install policy.
+  const filename = basename(executable ?? "")
+  const manager = filename.endsWith(".exe") ? filename.slice(0, -4) : filename
   const runner = runnerInvocation(manager, args)
   if (runner) return runnerInstall(runner, invocation.env)
   if (!Object.hasOwn(INSTALL_COMMANDS, manager)) return null
