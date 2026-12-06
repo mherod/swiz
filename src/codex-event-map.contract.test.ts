@@ -11,10 +11,9 @@ import {
 } from "./schemas.ts"
 
 /**
- * Contract for Codex CLI hooks.json: the public hook surface is
- * SessionStart, PreToolUse, PostToolUse, UserPromptSubmit, and Stop.
- * Swiz must install only those public keys and must not regress to internal
- * engine identifiers.
+ * Contract for the public Codex hooks.json events with canonical Swiz routes.
+ * Diagnostic Interrupt/PreModelRequest/PostModelRequest events have no bundled
+ * handlers. Keep runtime event names instead of internal engine identifiers.
  */
 describe("Codex eventMap contract (hooks.json)", () => {
   const codex = getAgent("codex")!
@@ -25,6 +24,12 @@ describe("Codex eventMap contract (hooks.json)", () => {
     expect(codex.eventMap.postToolUse).toBe("PostToolUse")
     expect(codex.eventMap.sessionStart).toBe("SessionStart")
     expect(codex.eventMap.userPromptSubmit).toBe("UserPromptSubmit")
+    expect(codex.eventMap.sessionEnd).toBe("SessionEnd")
+    expect(codex.eventMap.preCompact).toBe("PreCompact")
+    expect(codex.eventMap.postCompact).toBe("PostCompact")
+    expect(codex.eventMap.permissionRequest).toBe("PermissionRequest")
+    expect(codex.eventMap.subagentStart).toBe("SubagentStart")
+    expect(codex.eventMap.subagentStop).toBe("SubagentStop")
   })
 
   it("translateEvent matches eventMap for shipped keys", () => {
@@ -33,18 +38,18 @@ describe("Codex eventMap contract (hooks.json)", () => {
     expect(translateEvent("postToolUse", codex)).toBe("PostToolUse")
     expect(translateEvent("sessionStart", codex)).toBe("SessionStart")
     expect(translateEvent("userPromptSubmit", codex)).toBe("UserPromptSubmit")
+    expect(translateEvent("sessionEnd", codex)).toBe("SessionEnd")
+    expect(translateEvent("preCompact", codex)).toBe("PreCompact")
+    expect(translateEvent("postCompact", codex)).toBe("PostCompact")
+    expect(translateEvent("permissionRequest", codex)).toBe("PermissionRequest")
+    expect(translateEvent("subagentStart", codex)).toBe("SubagentStart")
+    expect(translateEvent("subagentStop", codex)).toBe("SubagentStop")
   })
 
   it("marks non-public events unsupported so install skips them", () => {
     expect(codex.unsupportedEvents).toEqual([
       "postToolUseFailure",
-      "sessionEnd",
-      "preCompact",
-      "postCompact",
-      "permissionRequest",
       "notification",
-      "subagentStart",
-      "subagentStop",
       "taskCreated",
       "taskCompleted",
     ])
@@ -69,8 +74,8 @@ describe("Codex hook schema contracts", () => {
     expect(result.data!.model).toBe("o3")
   })
 
-  it("codexSessionStartInputSchema accepts startup and resume sources", () => {
-    for (const source of ["startup", "resume"] as const) {
+  it("codexSessionStartInputSchema accepts startup, resume, and fork sources", () => {
+    for (const source of ["startup", "resume", "fork"] as const) {
       const result = codexSessionStartInputSchema.safeParse({
         cwd: "/repo",
         session_id: "sess-1",
