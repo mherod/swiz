@@ -312,7 +312,7 @@ describe("allowPreToolUseWithUpdatedInput edge cases", () => {
     expect(stdout.split("\n").filter(Boolean).length).toBe(1)
   })
 
-  test("omits Codex-unsupported allow and suppressOutput fields", async () => {
+  test("retains Codex-required rewrite approval while omitting suppressOutput", async () => {
     const { exitCode, parsed } = await runHelperWithEnv(
       `allowPreToolUseWithUpdatedInput } from "./hook-response.ts"; ` +
         `allowPreToolUseWithUpdatedInput({ command: "echo safe" }, "Sanitized path")`,
@@ -321,7 +321,7 @@ describe("allowPreToolUseWithUpdatedInput edge cases", () => {
     expect(exitCode).toBe(0)
     expect(parsed).not.toHaveProperty("suppressOutput")
     const hso = parsed.hookSpecificOutput as JsonObject
-    expect(hso).not.toHaveProperty("permissionDecision")
+    expect(hso.permissionDecision).toBe("allow")
     expect(hso).not.toHaveProperty("permissionDecisionReason")
     expect(hso.additionalContext).toBe("Sanitized path")
     expect(parsed.systemMessage).toContain("Sanitized path")
