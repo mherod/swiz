@@ -1,7 +1,77 @@
 import { describe, expect, it } from "bun:test"
+import {
+  evaluatePosttoolusefailureRetryAdvisor,
+  resetFailureStreaks,
+} from "../../hooks/posttoolusefailure-retry-advisor.ts"
+import {
+  assertNormalizedDispatchPayload,
+  parseValidatedAgentDispatchWireJson,
+} from "./dispatch-zod-surfaces.ts"
 import { normalizeAgentHookPayload } from "./payload-normalize.ts"
 
 describe("normalizeAgentHookPayload", () => {
+  it.each([
+    ['{"exitCode":1,"output":"failed"}', { exitCode: 1, output: "failed" }],
+    ["[0,false,null]", [0, false, null]],
+    ["false", false],
+    ["0", 0],
+    ["null", null],
+    ["", ""],
+    ["plain output", "plain output"],
+  ])("preserves Cursor tool output %s as canonical JSON or text", (tool_output, expected) => {
+    const payload: Record<string, any> = {
+      _agent: "cursor",
+      hook_event_name: "postToolUse",
+      tool_output,
+    }
+    normalizeAgentHookPayload(payload)
+    expect(payload.tool_response).toEqual(expected)
+    expect(assertNormalizedDispatchPayload("postToolUse", payload).tool_response).toEqual(expected)
+  })
+
+  it("preserves an existing canonical result and error, including false and empty text", () => {
+    const payload: Record<string, any> = {
+      tool_response: false,
+      tool_output: "different",
+      error: "",
+      error_message: "different",
+    }
+    normalizeAgentHookPayload(payload)
+    expect(payload.tool_response).toBe(false)
+    expect(payload.error).toBe("")
+  })
+
+  it("carries native Cursor failure context through schema validation and the retry advisor", () => {
+    resetFailureStreaks()
+    const payload: Record<string, any> = {
+      _agent: "cursor",
+      conversation_id: "cursor-failure-contract",
+      hook_event_name: "postToolUseFailure",
+      tool_name: "Shell",
+      tool_input: { command: "bun test" },
+      error_message: "Permission denied",
+      failure_type: "permission_denied",
+      is_interrupt: false,
+    }
+    normalizeAgentHookPayload(payload)
+    const normalized = assertNormalizedDispatchPayload("postToolUseFailure", payload)
+    expect(normalized).toMatchObject({
+      session_id: "cursor-failure-contract",
+      error: "Permission denied",
+      failure_type: "permission_denied",
+      is_interrupt: false,
+    })
+    evaluatePosttoolusefailureRetryAdvisor(normalized)
+    const advice = evaluatePosttoolusefailureRetryAdvisor(normalized)
+    const output = parseValidatedAgentDispatchWireJson(
+      advice,
+      "postToolUseFailure",
+      "postToolUseFailure",
+      "cursor"
+    )
+    expect(output.additional_context).toContain("failed 2 times")
+    resetFailureStreaks()
+  })
   it("maps Cursor conversation_id and workspace_roots to session_id and cwd", () => {
     const payload: Record<string, any> = {
       conversation_id: "4ed177ce-8642-4533-a539-2746a66351bd",

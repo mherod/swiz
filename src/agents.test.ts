@@ -554,16 +554,27 @@ describe("agents.ts", () => {
       const codex = getAgent("codex")!
       expect(codex.unsupportedEvents).toEqual([
         "postToolUseFailure",
-        "sessionEnd",
-        "preCompact",
-        "postCompact",
-        "permissionRequest",
         "notification",
-        "subagentStart",
-        "subagentStop",
         "taskCreated",
         "taskCompleted",
       ])
+    })
+
+    it("maps Codex's public compaction, permission and lifecycle events", () => {
+      expect(getAgent("codex")!.eventMap).toMatchObject({
+        preCompact: "PreCompact",
+        postCompact: "PostCompact",
+        permissionRequest: "PermissionRequest",
+        sessionEnd: "SessionEnd",
+        subagentStart: "SubagentStart",
+        subagentStop: "SubagentStop",
+      })
+    })
+
+    it("maps Cursor's distinct tool-failure event", () => {
+      const cursor = getAgent("cursor")!
+      expect(cursor.eventMap.postToolUseFailure).toBe("postToolUseFailure")
+      expect(cursor.unsupportedEvents).not.toContain("postToolUseFailure")
     })
 
     it("gemini marks subagent lifecycle events unsupported", () => {

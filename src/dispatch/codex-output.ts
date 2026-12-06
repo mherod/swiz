@@ -143,6 +143,30 @@ function normalizePreToolDecision(
   if (specific?.updatedInput !== undefined) z.literal("allow").parse(specific.permissionDecision)
 }
 
+function normalizePermissionRequestDecision(
+  response: Record<string, any>,
+  output: Record<string, any>
+): void {
+  const specific = response.hookSpecificOutput
+  if (
+    response.decision !== "block" &&
+    response.continue !== false &&
+    specific?.permissionDecision !== "deny"
+  )
+    return
+  output.hookSpecificOutput = {
+    hookEventName: "PermissionRequest",
+    decision: {
+      behavior: "deny",
+      message:
+        response.reason ??
+        specific?.permissionDecisionReason ??
+        response.stopReason ??
+        "Blocked by Swiz hook.",
+    },
+  }
+}
+
 /** Project canonical Swiz output only at the wire boundary; never emit Zod's compatibility defaults. */
 export function formatCodexHookOutput(
   response: Record<string, any>,
@@ -157,6 +181,7 @@ export function formatCodexHookOutput(
   if (output.decision === "deny") output.decision = "block"
   copySpecificOutput(response, output, contract, canonicalEvent)
   if (canonicalEvent === "preToolUse") normalizePreToolDecision(response, output)
+  if (canonicalEvent === "permissionRequest") normalizePermissionRequestDecision(response, output)
   if (!contract.fields.includes("reason") && response.reason && !output.systemMessage) {
     output.systemMessage = response.reason
   }

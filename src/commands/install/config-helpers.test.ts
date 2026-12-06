@@ -3,6 +3,61 @@ import { AntigravityHooksFileSchema } from "agent-hook-schemas/antigravity"
 import { getAgent } from "../../agents.ts"
 import { mergeConfig } from "./config-helpers.ts"
 
+describe("current hook registrations", () => {
+  it("installs populated Codex compaction and permission routes", () => {
+    const config = mergeConfig(getAgent("codex")!, {})
+    for (const event of ["PreCompact", "PostCompact", "PermissionRequest"]) {
+      expect(config[event]).toHaveLength(1)
+      expect(JSON.stringify(config[event])).toContain(` ${event}`)
+    }
+    // Known lifecycle events with no bundled handlers need no empty registration.
+    for (const event of [
+      "SessionEnd",
+      "SubagentStart",
+      "SubagentStop",
+      "PreModelRequest",
+      "PostModelRequest",
+      "Interrupt",
+    ]) {
+      expect(config[event]).toBeUndefined()
+    }
+  })
+
+  it("installs Cursor's native failure route", () => {
+    const config = mergeConfig(getAgent("cursor")!, {})
+    expect(config.postToolUseFailure).toHaveLength(1)
+    expect(JSON.stringify(config.postToolUseFailure)).toContain(
+      "postToolUseFailure postToolUseFailure"
+    )
+  })
+
+  it("caps native Codex SessionEnd handlers at the runtime's three-second maximum", () => {
+    const codex = getAgent("codex")!
+    // Exercise the entry builder through a populated route, without adding a
+    // synthetic SessionEnd handler to the production manifest.
+    const config = mergeConfig(
+      { ...codex, eventMap: { ...codex.eventMap, stop: "SessionEnd" } },
+      {}
+    )
+    expect(config.SessionEnd?.[0]).toMatchObject({ hooks: [{ timeout: 3 }] })
+  })
+
+  it.each(["claude", "codex"])("preserves %s user failure policy across reinstall", (id) => {
+    const agent = getAgent(id)!
+    const handler = {
+      type: "command",
+      command: "check-repository-policy",
+      onFailure: "block",
+      additionalContextLimit: 6000,
+    }
+    const user = { matcher: "Bash", hooks: [handler] }
+    const once = mergeConfig(agent, { PreToolUse: [user] })
+    const twice = mergeConfig(agent, once)
+    expect(twice.PreToolUse?.[0]).toEqual(user)
+    expect(twice).toEqual(once)
+  })
+})
+
 describe("mergeConfig — Antigravity flat-lifecycle", () => {
   const antigravity = getAgent("antigravity")!
 

@@ -11,6 +11,7 @@ import {
   notificationHookInputSchema,
   permissionRequestHookInputSchema,
   postCompactHookInputSchema,
+  postToolUseFailureHookInputSchema,
   postToolUseHookInputSchema,
   preCommitHookInputSchema,
   preCompactHookInputSchema,
@@ -49,6 +50,7 @@ const fallbackInboundSchema = dispatchInboundObjectSchema
 export const DISPATCH_CANONICAL_INBOUND_SCHEMAS: Record<string, z.ZodType<Record<string, any>>> = {
   preToolUse: toolHookInputSchema as z.ZodType<Record<string, any>>,
   postToolUse: postToolUseHookInputSchema as z.ZodType<Record<string, any>>,
+  postToolUseFailure: postToolUseFailureHookInputSchema as z.ZodType<Record<string, any>>,
   stop: stopHookInputSchema as z.ZodType<Record<string, any>>,
   subagentStop: stopHookExtendedInputSchema as z.ZodType<Record<string, any>>,
   sessionStart: sessionStartHookInputSchema as z.ZodType<Record<string, any>>,

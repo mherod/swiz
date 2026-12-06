@@ -142,6 +142,73 @@ describe("Codex hook wire contracts", () => {
     expect(output.hookSpecificOutput.additionalContext).toBe("Session guidance")
     expect(output.reason).toBeUndefined()
   })
+
+  test("permission-request advice leaves the native approval flow undecided", () => {
+    expect(
+      wire(
+        {
+          hookSpecificOutput: {
+            hookEventName: "PermissionRequest",
+            additionalContext: "Review the approval reason",
+          },
+        },
+        "permissionRequest",
+        "PermissionRequest"
+      )
+    ).toEqual({ systemMessage: "Review the approval reason" })
+  })
+
+  test("permission-request denials survive canonical projection", () => {
+    const output = wire(
+      {
+        decision: "block",
+        reason: "Policy denied",
+        hookSpecificOutput: {
+          hookEventName: "PermissionRequest",
+          decision: { behavior: "allow" },
+        },
+      },
+      "permissionRequest",
+      "PermissionRequest"
+    )
+    expect(output.hookSpecificOutput).toEqual({
+      hookEventName: "PermissionRequest",
+      decision: { behavior: "deny", message: "Policy denied" },
+    })
+  })
+
+  test("permission-request rewrites are rejected instead of silently approving original arguments", () => {
+    expect(() =>
+      wire(
+        {
+          hookSpecificOutput: {
+            hookEventName: "PermissionRequest",
+            decision: {
+              behavior: "allow",
+              updatedInput: { command: "different" },
+            },
+          },
+        },
+        "permissionRequest",
+        "PermissionRequest"
+      )
+    ).toThrow()
+  })
+
+  test.each(["PreCompact", "PostCompact"])("uses common native output for %s", (event) => {
+    const canonical = event[0]!.toLowerCase() + event.slice(1)
+    expect(
+      wire(
+        {
+          continue: false,
+          stopReason: "Policy",
+          hookSpecificOutput: { hookEventName: event, additionalContext: "Context" },
+        },
+        canonical,
+        event
+      )
+    ).toEqual({ continue: false, stopReason: "Policy", systemMessage: "Context" })
+  })
 })
 
 describe("PreToolUse input rewrite delivery", () => {

@@ -88,6 +88,7 @@ const PUBLIC_HOOK_EVENTS_BY_AGENT: Record<string, Set<string>> = {
     "stop",
     "preToolUse",
     "postToolUse",
+    "postToolUseFailure",
     "sessionStart",
     "sessionEnd",
     "beforeSubmitPrompt",
@@ -108,7 +109,22 @@ const PUBLIC_HOOK_EVENTS_BY_AGENT: Record<string, Set<string>> = {
     "PreCompress",
     "Notification",
   ]),
-  codex: new Set(["Stop", "PreToolUse", "PostToolUse", "SessionStart", "UserPromptSubmit"]),
+  codex: new Set([
+    "Stop",
+    "PreToolUse",
+    "PostToolUse",
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "PreCompact",
+    "PostCompact",
+    "PermissionRequest",
+    "SubagentStart",
+    "SubagentStop",
+    "Interrupt",
+    "PreModelRequest",
+    "PostModelRequest",
+  ]),
   // Antigravity's public surface uses nested tool groups and flat lifecycle handlers.
   antigravity: new Set([
     "PreToolUse",
@@ -187,10 +203,8 @@ export const CODEX_ADDITIONAL_TOOL_NAMES = [
 ] as const
 
 // ─── Codex hooks status ─────────────────────────────────────────────────────
-// Codex's public hooks.json schema currently exposes exactly:
-//   SessionStart, PreToolUse, PostToolUse, UserPromptSubmit, Stop.
-// Swiz should only install against that public surface, even if Codex has
-// additional internal engine identifiers behind the scenes.
+// Map public Codex events with an existing canonical Swiz route. Diagnostic
+// model-request and interrupt events remain reserved until Swiz has handlers.
 
 export const AGENTS: AgentDef[] = registerAgents([
   {
@@ -224,11 +238,8 @@ export const AGENTS: AgentDef[] = registerAgents([
       taskCompleted: "TaskCompleted",
     },
   },
-  // ⚠ Cursor CLI (cursor-agent) only supports beforeShellExecution and
-  // afterShellExecution hooks. All other events (preToolUse, postToolUse,
-  // stop, sessionStart, etc.) only fire in the Cursor IDE.
-  // Full CLI hook parity is on Cursor's roadmap with no ETA.
-  // See: https://forum.cursor.com/t/cursor-cli-doesnt-send-all-events-defined-in-hooks/148316
+  // Cursor event availability varies by host and version. Keep shell-specific
+  // registrations alongside generic tool hooks for clients using that surface.
   {
     id: "cursor",
     name: "Cursor",
@@ -253,6 +264,7 @@ export const AGENTS: AgentDef[] = registerAgents([
       stop: "stop",
       preToolUse: "preToolUse",
       postToolUse: "postToolUse",
+      postToolUseFailure: "postToolUseFailure",
       sessionStart: "sessionStart",
       sessionEnd: "sessionEnd",
       userPromptSubmit: "beforeSubmitPrompt",
@@ -262,23 +274,14 @@ export const AGENTS: AgentDef[] = registerAgents([
       subagentStart: "subagentStart",
       subagentStop: "subagentStop",
     },
-    // Cursor CLI only fires beforeShellExecution/afterShellExecution.
-    // Install additional dispatch entries under these event names so that
-    // Bash-matcher preToolUse/postToolUse hooks fire in CLI mode.
+    // Shell-specific clients use these event names for the same canonical pipeline.
     additionalDispatchEntries: {
       beforeShellExecution: "preToolUse",
       afterShellExecution: "postToolUse",
     },
-    // Cursor has no distinct tool-failure event; failures surface via postToolUse.
     // Cursor has no post-compaction hook; only preCompact fires.
     // Cursor has no permission-request hook event.
-    unsupportedEvents: [
-      "postToolUseFailure",
-      "postCompact",
-      "permissionRequest",
-      "taskCreated",
-      "taskCompleted",
-    ],
+    unsupportedEvents: ["postCompact", "permissionRequest", "taskCreated", "taskCompleted"],
   },
   {
     id: "gemini",
@@ -352,19 +355,14 @@ export const AGENTS: AgentDef[] = registerAgents([
       postToolUse: "PostToolUse",
       sessionStart: "SessionStart",
       userPromptSubmit: "UserPromptSubmit",
+      sessionEnd: "SessionEnd",
+      preCompact: "PreCompact",
+      postCompact: "PostCompact",
+      permissionRequest: "PermissionRequest",
+      subagentStart: "SubagentStart",
+      subagentStop: "SubagentStop",
     },
-    unsupportedEvents: [
-      "postToolUseFailure",
-      "sessionEnd",
-      "preCompact",
-      "postCompact",
-      "permissionRequest",
-      "notification",
-      "subagentStart",
-      "subagentStop",
-      "taskCreated",
-      "taskCompleted",
-    ],
+    unsupportedEvents: ["postToolUseFailure", "notification", "taskCreated", "taskCompleted"],
   },
   // Antigravity CLI (`agy`, Google's Gemini-based agent). Hooks live in a
   // dedicated hooks.json — NOT settings.json — under a named top-level group,

@@ -42,8 +42,12 @@ function buildDispatchEntry(
   canonicalEvent: string
 ): { eventName: string; timeout: number; cmd: string } {
   const timeoutScale = agent.id === "gemini" ? 1000 : 1
-  const timeout = dispatchTimeoutSeconds(canonicalEvent) * timeoutScale
   const eventName = translateEvent(canonicalEvent, agent)
+  // Codex clamps synchronous SessionEnd handlers to a three-second ceiling.
+  const timeout =
+    agent.id === "codex" && eventName === "SessionEnd"
+      ? Math.min(3, dispatchTimeoutSeconds(canonicalEvent))
+      : dispatchTimeoutSeconds(canonicalEvent) * timeoutScale
   const cmd = `command -v swiz >/dev/null 2>&1 || exit 0; swiz dispatch --agent ${agent.id} ${canonicalEvent} ${eventName}`
   return { eventName, timeout, cmd }
 }

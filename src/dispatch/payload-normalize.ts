@@ -59,7 +59,25 @@ export function normalizeAgentHookPayload(payload: Record<string, any>): void {
   normalizeSessionId(payload)
   normalizeCwd(payload)
   normalizeCursorShellCommandShape(payload)
+  normalizeCursorToolOutcome(payload)
   normalizeShellCommandInput(payload)
+}
+
+function decodeToolOutput(value: unknown): unknown {
+  if (typeof value !== "string") return value
+  try {
+    return JSON.parse(value)
+  } catch {
+    return value
+  }
+}
+
+/** Cursor serializes tool results and gives tool failures a separate message field. */
+function normalizeCursorToolOutcome(payload: Record<string, any>): void {
+  if (payload.tool_response === undefined && payload.tool_output !== undefined)
+    payload.tool_response = decodeToolOutput(payload.tool_output)
+  if (payload.error === undefined && typeof payload.error_message === "string")
+    payload.error = payload.error_message
 }
 
 /** Codex exec_command calls the command `cmd`; hooks consume `command`. */

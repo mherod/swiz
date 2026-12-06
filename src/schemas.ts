@@ -107,6 +107,7 @@ import {
   CodexUserPromptSubmitInputSchema as PkgCodexUserPromptSubmitInputSchema,
 } from "agent-hook-schemas/codex"
 import { ToolCallCoreSchema } from "agent-hook-schemas/common"
+import { CursorPostToolUseFailureHookInputSchema as PkgCursorPostToolUseFailureHookInputSchema } from "agent-hook-schemas/cursor"
 import {
   GeminiAfterAgentInputSchema as PkgGeminiAfterAgentInputSchema,
   GeminiAfterModelInputSchema as PkgGeminiAfterModelInputSchema,
@@ -761,11 +762,16 @@ export const claudePostToolUseFailureHookInputSchema = hookBaseSchema.extend(
   PkgPostToolUseFailureInputSchema.partial().shape
 )
 
+export const cursorPostToolUseFailureHookInputSchema = allOptional(
+  PkgCursorPostToolUseFailureHookInputSchema
+)
+
 /**
  * PostToolUseFailure hook input envelope — union of all supported agent shapes.
  */
 export const postToolUseFailureHookInputSchema = z.union([
   claudePostToolUseFailureHookInputSchema,
+  cursorPostToolUseFailureHookInputSchema,
   // Codex doesn't have a separate failure schema; it uses postToolUse
   // Gemini doesn't have a separate failure schema; it uses afterTool
 ])
