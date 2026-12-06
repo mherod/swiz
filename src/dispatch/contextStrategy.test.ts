@@ -23,7 +23,7 @@ async function execute(
   agentId = "claude",
   signal?: AbortSignal
 ) {
-  const hookEventName = getAgent("claude")!.eventMap[canonicalEvent]!
+  const hookEventName = getAgent(agentId)!.eventMap[canonicalEvent] ?? canonicalEvent
   const write = spyOn(process.stdout, "write").mockImplementation(() => true)
   try {
     const result = await new ContextStrategy().execute({

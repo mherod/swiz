@@ -48,7 +48,7 @@ async function dispatch({
       : { hookSpecificOutput: { additionalContext: "Raw context." } })
   const result = await executeDispatch({
     canonicalEvent: event,
-    hookEventName: getAgent("claude")!.eventMap[event] ?? event,
+    hookEventName: getAgent(agent)!.eventMap[event] ?? event,
     payloadStr: JSON.stringify({
       cwd: home,
       session_id: `humanise-${crypto.randomUUID()}`,

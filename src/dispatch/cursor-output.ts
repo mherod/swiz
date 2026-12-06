@@ -103,6 +103,8 @@ function subagentOutput(response: Output): Output {
 }
 
 function stopOutput(response: Output): Output {
+  // A universal stop must not become a follow-up that starts the agent again.
+  if (response.continue === false) return {}
   if (!isBlocked(response)) return {}
   return { followup_message: context(response) ?? "Complete the outstanding hook requirements." }
 }

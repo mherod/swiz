@@ -29,6 +29,8 @@ describe("dependency guidance preservation", () => {
     ["full", "codex"],
     ["thin", "cursor"],
     ["full", "cursor"],
+    ["thin", "gemini"],
+    ["full", "gemini"],
   ] as const) {
     test(`${mode} ${agent} dispatch preserves recovery advice across timeouts and an open circuit`, async () => {
       const directory = await temp.create()
@@ -40,12 +42,8 @@ describe("dependency guidance preservation", () => {
       const entry = join(directory, "entry.ts")
       const bootstrap = join(import.meta.dir, "../commands/dispatch-bootstrap.ts")
       const full = join(import.meta.dir, "../commands/dispatch.ts")
-      const args = JSON.stringify([
-        "--agent",
-        agent,
-        "postToolUse",
-        agent === "cursor" ? "postToolUse" : "PostToolUse",
-      ])
+      const eventNames = { codex: "PostToolUse", cursor: "postToolUse", gemini: "AfterTool" }
+      const args = JSON.stringify(["--agent", agent, "postToolUse", eventNames[agent]])
       await Bun.write(
         entry,
         mode === "thin"

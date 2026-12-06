@@ -127,6 +127,10 @@ describe("Cursor native hook output", () => {
     ).toEqual({ continue: false, user_message: "Resolve the project setting." })
   })
 
+  test("does not turn an explicit session stop into a follow-up turn", () => {
+    expect(wire({ continue: false, stopReason: "User action required." }, "stop")).toEqual({})
+  })
+
   test("denies subagent creation through the native permission field", () => {
     expect(
       wire({ decision: "block", reason: "Resolve the delegation requirement." }, "subagentStart")

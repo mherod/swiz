@@ -11,9 +11,10 @@ import {
 
 /**
  * PreToolUse strategy: short-circuits on first deny; merges advisory context from
- * the other hooks into a response that carries no permission decision.
+ * the other hooks into advisory context. Explicit approval requests and input
+ * rewrites survive aggregation, with deny taking precedence over ask over rewrite.
  */
-type PreToolResult = "deny" | "hint" | "pass"
+type PreToolResult = "deny" | "ask" | "hint" | "pass"
 type PreToolHookResult = { execution: HookExecution; parsed: Record<string, any> | null }
 
 const MODE_HINT_RE = new RegExp(
@@ -194,7 +195,29 @@ interface PreToolAccumulator {
   downgradeMode: FileEditDenyDowngrade
   finalResponse: Record<string, any>
   firstDeny?: PreToolHookResult
+  approvalReason?: string
   updatedInput?: Record<string, any>
+}
+
+function collectApprovalRequest(resp: Record<string, any>, acc: PreToolAccumulator): void {
+  acc.approvalReason ??=
+    extractDenyReason(resp) ?? "This action requires explicit approval before it can run."
+  const context = extractContext(resp)
+  if (context) acc.contexts.push(context)
+}
+
+function applyPreToolDirective(acc: PreToolAccumulator): void {
+  let directive: Record<string, any>
+  if (acc.approvalReason !== undefined) {
+    directive = { permissionDecision: "ask", permissionDecisionReason: acc.approvalReason }
+  } else if (acc.updatedInput !== undefined) {
+    directive = { permissionDecision: "allow", updatedInput: acc.updatedInput }
+  } else return
+  acc.finalResponse.hookSpecificOutput = {
+    ...acc.finalResponse.hookSpecificOutput,
+    hookEventName: "PreToolUse",
+    ...directive,
+  }
 }
 
 /** Keep the last complete rewrite in manifest order, never deep-merge separate argument objects. */
@@ -277,7 +300,8 @@ export function collectPreToolResults(
       merge(finalResponse, resp)
       break
     }
-    collectInputRewrite(resp, acc)
+    if (classification === "ask" && resp) collectApprovalRequest(resp, acc)
+    else collectInputRewrite(resp, acc)
   }
 }
 
@@ -291,6 +315,10 @@ function classifyPreToolResult(
     execution.status = "deny"
     log(`   ✗ DENY from ${execution.file}`)
     return "deny"
+  }
+  if (resp && getHookSpecificOutput(resp)?.permissionDecision === "ask") {
+    log(`   ~ APPROVAL requested by ${execution.file}`)
+    return "ask"
   }
   if (resp && classifyAllowHint(resp, execution, hints, contexts)) return "hint"
   log(`   ✓ ${execution.file} (${resp ? "allow" : "no output"})`)
@@ -357,16 +385,12 @@ export class PreToolUseStrategy implements HookExecutionStrategy {
         }
         collectPreToolResults(results, executions, accumulator)
         if (!isDeny(finalResponse)) {
-          const response = buildPreToolResponse(hints, contexts)
+          const response = buildPreToolResponse(
+            hints,
+            accumulator.approvalReason ? [...contexts, ...hints] : contexts
+          )
           merge(finalResponse, response)
-          if (accumulator.updatedInput !== undefined) {
-            finalResponse.hookSpecificOutput = {
-              ...finalResponse.hookSpecificOutput,
-              hookEventName: "PreToolUse",
-              permissionDecision: "allow",
-              updatedInput: accumulator.updatedInput,
-            }
-          }
+          applyPreToolDirective(accumulator)
         }
         return finalResponse
       },

@@ -34,6 +34,7 @@ import { formatAntigravityToolOutput } from "./antigravity-output.ts"
 import { formatCodexHookOutput } from "./codex-output.ts"
 import { formatCursorHookOutput } from "./cursor-output.ts"
 import { stripInternalDispatchFields } from "./dispatch-wire.ts"
+import { formatGeminiHookOutput } from "./gemini-output.ts"
 import { isStopLikeDispatchEvent } from "./stop-response.ts"
 
 /** Top-level dispatch stdin must be a JSON object (not array/primitive). */
@@ -206,5 +207,6 @@ export function parseValidatedAgentDispatchWireJson(
   const parsed = schema.parse(agent) as Record<string, any>
   if (agentId === "codex") return formatCodexHookOutput(parsed, canonicalEvent, hookEventName)
   if (agentId === "cursor") return formatCursorHookOutput(parsed, canonicalEvent, hookEventName)
+  if (agentId === "gemini") return formatGeminiHookOutput(parsed, canonicalEvent, hookEventName)
   return agentId === "antigravity" ? formatAntigravityToolOutput(parsed, canonicalEvent) : parsed
 }

@@ -213,7 +213,9 @@ export function sanitizeHookOutputForAgent<T extends HookOutputLike>(
   const base = agentId === "codex" ? (sanitizeCodexHookOutput(output) as T) : output
   const agent = agentId ? getAgent(agentId) : undefined
   const gated =
-    agentId === "codex" ? base : stripUnsupportedHookSpecificOutput(stripAdvisoryNotice(base))
+    agentId === "claude" || !agentId
+      ? stripUnsupportedHookSpecificOutput(stripAdvisoryNotice(base))
+      : base
   return redactHomePathsInOutput(translateHookOutputToolNames(gated, agent))
 }
 

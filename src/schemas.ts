@@ -955,7 +955,7 @@ export type CodexHookOutput = z.infer<typeof codexHookOutputSchema>
 export const hookSpecificOutputSchema = z.looseObject({
   hookEventName: z.string().optional(),
   additionalContext: z.string().optional(),
-  permissionDecision: z.enum(["allow", "deny"]).optional(),
+  permissionDecision: z.enum(["allow", "deny", "ask"]).optional(),
   permissionDecisionReason: z.string().optional(),
 })
 
