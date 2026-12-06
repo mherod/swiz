@@ -9,6 +9,7 @@
  */
 
 import { appendFile } from "node:fs/promises"
+import { detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
 import {
   daemonClientTimeoutMs,
   daemonDispatchPolicy,
@@ -34,7 +35,7 @@ import { identityHookApplies, unverifiedIdentityResponse } from "../github-hook-
 export { daemonClientTimeoutMs } from "../dispatch/daemon-client.ts"
 
 import { swizDispatchLogPath } from "../temp-paths.ts"
-import { sanitizeHookOutputForCurrentAgent } from "../utils/hook-output-agent-compat.ts"
+import { sanitizeHookOutputForAgent } from "../utils/hook-output-agent-compat.ts"
 import { supportsHookSpecificOutput } from "../utils/hook-specific-output.ts"
 
 const STDIN_PAYLOAD_TIMEOUT_MS = 2_000
@@ -385,8 +386,9 @@ async function dispatchWithinBudget(
       timeoutMs,
     })
     if (result.kind === "response") {
-      const response = sanitizeHookOutputForCurrentAgent(
-        mergeDependencyGuidance(result.response, guidance)
+      const response = sanitizeHookOutputForAgent(
+        mergeDependencyGuidance(result.response, guidance),
+        detectCurrentAgentFromHookPayload(payload)?.id
       )
       process.stdout.write(`${JSON.stringify(response)}\n`)
       if (reportGitHookBlock(canonicalEvent, result.response)) process.exitCode = 1

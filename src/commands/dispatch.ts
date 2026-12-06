@@ -63,7 +63,7 @@ import { isSkillMdOnlyFileEditPayload } from "../tool-matchers.ts"
 import type { Command } from "../types.ts"
 import { getEffectiveSwizSettingsForToolHook } from "../utils/hook-effective-settings.ts"
 import { messageFromUnknownError } from "../utils/hook-json-helpers.ts"
-import { sanitizeHookOutputForCurrentAgent } from "../utils/hook-output-agent-compat.ts"
+import { sanitizeHookOutputForAgent } from "../utils/hook-output-agent-compat.ts"
 import { supportsHookSpecificOutput } from "../utils/hook-specific-output.ts"
 import { checkIncompleteTasks } from "../utils/stop-incomplete-tasks-core.ts"
 
@@ -489,8 +489,9 @@ async function dispatchPreparedRequest(prepared: PreparedDispatch): Promise<void
     return
   }
   if (daemonResponse.kind !== "response") return
-  const agentResponse = sanitizeHookOutputForCurrentAgent(
-    mergeDependencyGuidance(daemonResponse.response, guidance)
+  const agentResponse = sanitizeHookOutputForAgent(
+    mergeDependencyGuidance(daemonResponse.response, guidance),
+    detectCurrentAgentFromHookPayload(payload)?.id
   )
   markDispatchResponseWritten()
   process.stdout.write(`${JSON.stringify(agentResponse)}\n`)

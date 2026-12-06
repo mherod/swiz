@@ -90,3 +90,81 @@ describe("PreSkillShellCommand CLI recovery", () => {
     expect(stderr).toContain("blocking the unchecked injected command")
   })
 })
+
+describe.each(["thin", "full"] as const)("%s CLI native daemon replies", (entrypoint) => {
+  test.each([
+    { hookSpecificOutput: { hookEventName: native } },
+    {
+      hookSpecificOutput: {
+        hookEventName: native,
+        permissionDecision: "deny",
+        permissionDecisionReason: "Use Bash after the skill loads.",
+      },
+    },
+    { continue: false, stopReason: "Use Bash after the skill loads." },
+  ])("preserves the requested Claude contract under Codex environment: %j", async (reply) => {
+    const cwd = await temp.create()
+    const payload = {
+      hook_event_name: native,
+      session_id: crypto.randomUUID(),
+      cwd,
+      tool_name: "Bash",
+      tool_input: { command: "git status --short" },
+      tool_use_id: crypto.randomUUID(),
+      command_name: "fixture",
+      command_source: "skill",
+      invoked_by: "user",
+    }
+    let calls = 0
+    let receivedAgent: unknown
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        calls++
+        receivedAgent = (await request.json())._agent
+        return Response.json(reply)
+      },
+    })
+    try {
+      let command = [process.execPath, index, "dispatch"]
+      if (entrypoint === "full") {
+        const entry = join(cwd, "full-dispatch.ts")
+        await Bun.write(
+          entry,
+          `import { dispatchCommand } from ${JSON.stringify(join(import.meta.dir, "dispatch.ts"))}
+await dispatchCommand.run(process.argv.slice(2))`
+        )
+        command = [process.execPath, entry]
+      }
+      command.push("--agent", "claude", canonical, native)
+      const child = Bun.spawn(command, {
+        cwd,
+        env: {
+          PATH: process.env.PATH,
+          HOME: cwd,
+          TMPDIR: cwd,
+          CODEX_THREAD_ID: "conflicting-parent-agent",
+          SWIZ_DIRECT: "1",
+          SWIZ_NO_DAEMON: "",
+          SWIZ_DAEMON_PORT: String(server.port),
+          SWIZ_CAPTURE_INCOMING: "0",
+          AI_TEST_NO_BACKEND: "1",
+        },
+        stdin: new Blob([JSON.stringify(payload)]),
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ])
+      expect(code, stderr).toBe(0)
+      expect(calls).toBe(1)
+      expect(receivedAgent).toBe("claude")
+      expect(JSON.parse(stdout.trim())).toEqual(reply)
+    } finally {
+      await server.stop(true)
+    }
+  })
+})
