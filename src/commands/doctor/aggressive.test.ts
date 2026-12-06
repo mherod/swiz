@@ -180,7 +180,17 @@ describe("replaceAgentHooksWithSwiz", () => {
     const commands = [...collectCommands(primary.hooks)]
     const replacement = replacements[0]!
 
-    expect(commands).toHaveLength(5)
+    expect(commands).toHaveLength(8)
+    expect(Object.keys(primary.hooks).sort()).toEqual([
+      "PermissionRequest",
+      "PostCompact",
+      "PostToolUse",
+      "PreCompact",
+      "PreToolUse",
+      "SessionStart",
+      "Stop",
+      "UserPromptSubmit",
+    ])
     expect(commands.every((command) => command.includes("swiz dispatch --agent codex"))).toBe(true)
     expect(primary.description).toBe("user hooks")
     expect(projectHooks).toEqual({ description: "project hooks", hooks: {} })
