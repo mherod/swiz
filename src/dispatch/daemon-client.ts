@@ -3,6 +3,7 @@ import { identityHookApplies, unverifiedIdentityResponse } from "../github-hook-
 import { swizDaemonCircuitPath } from "../temp-paths.ts"
 import { detectTerminal } from "../utils/terminal-detection.ts"
 import { GIT_HOOK_EVENTS } from "./git-hook-events.ts"
+import { formatRecoveryOutput } from "./recovery-output.ts"
 import {
   dispatchTimeoutSeconds,
   GITHUB_IDENTITY_HOOK_TIMEOUT_SEC,
@@ -272,25 +273,43 @@ async function probeDaemonHealth({ origin, send, deadline }: DispatchTransport):
   }
 }
 
-function preserveIdentityTimeoutAdvisory(
+async function preserveIdentityTimeoutAdvisory(
   result: DaemonDispatchResult,
   canonicalEvent: string,
+  hookEventName: string,
   payloadStr: string
-): DaemonDispatchResult {
+): Promise<DaemonDispatchResult> {
   if (result.kind !== "timeout") return result
   const advisory = unverifiedIdentityResponse(canonicalEvent, payloadStr)
-  return advisory ? { kind: "response", response: advisory } : result
+  return advisory
+    ? {
+        kind: "response",
+        response: await formatRecoveryOutput(
+          advisory,
+          canonicalEvent,
+          hookEventName,
+          JSON.parse(payloadStr)
+        ),
+      }
+    : result
 }
 
 async function retryIdentityDispatch(
   skipped: DaemonDispatchResult,
-  canonicalEvent: string,
+  event: { canonicalEvent: string; hookEventName: string },
   payloadStr: string,
   transport: DispatchTransport,
   send: (unavailable: Record<string, any>) => Promise<DaemonDispatchResult>
 ): Promise<DaemonDispatchResult> {
-  const unavailable = unverifiedIdentityResponse(canonicalEvent, payloadStr, "unavailable")
-  if (!unavailable) return skipped
+  const { canonicalEvent, hookEventName } = event
+  const advisory = unverifiedIdentityResponse(canonicalEvent, payloadStr, "unavailable")
+  if (!advisory) return skipped
+  const unavailable = await formatRecoveryOutput(
+    advisory,
+    canonicalEvent,
+    hookEventName,
+    JSON.parse(payloadStr)
+  )
   if (!(await probeDaemonHealth(transport)) || transport.deadline.aborted)
     return { kind: "response", response: unavailable }
   return send(unavailable)
@@ -337,13 +356,19 @@ export async function tryDaemonDispatch(
       return { kind: "response", response: unavailable }
     if (result.kind === "response") lastDaemonFailureAt = 0
     if (circuitPath && entry) await settleCircuit(circuitPath, entry, result.kind)
-    return preserveIdentityTimeoutAdvisory(result, canonicalEvent, payloadStr)
+    return preserveIdentityTimeoutAdvisory(result, canonicalEvent, hookEventName, payloadStr)
   }
   if (!inBackoff && entry?.mode !== "open") return send()
   const skipped: DaemonDispatchResult = inBackoff
     ? { kind: "unavailable" }
     : { kind: "timeout", skipped: true }
-  return retryIdentityDispatch(skipped, canonicalEvent, payloadStr, transport, send)
+  return retryIdentityDispatch(
+    skipped,
+    { canonicalEvent, hookEventName },
+    payloadStr,
+    transport,
+    send
+  )
 }
 
 const ENV_PATTERNS = [

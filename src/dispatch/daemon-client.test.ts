@@ -193,6 +193,43 @@ describe("shared daemon transport", () => {
     expect(calls).toBe(0)
   })
 
+  for (const [agent, event, field] of [
+    ["codex", "PreToolUse", "systemMessage"],
+    ["cursor", "preToolUse", "agent_message"],
+    ["gemini", "BeforeTool", "systemMessage"],
+    ["antigravity", "PreToolUse", "reason"],
+  ]) {
+    test.each([
+      "timeout",
+      "unavailable",
+    ])(`${agent} emits native identity advice on %s`, async (failure) => {
+      if (failure === "unavailable") {
+        await tryDaemonDispatch("preToolUse", "PreToolUse", "{}", {
+          fetch: respond(new Response(null, { status: 503 })),
+        })
+      }
+      const result = await tryDaemonDispatch(
+        "preToolUse",
+        event!,
+        JSON.stringify({
+          _agent: agent,
+          tool_name: "Bash",
+          tool_input: { command: "git push" },
+        }),
+        { fetch: respond(new Response(null, { status: failure === "timeout" ? 504 : 503 })) }
+      )
+      expect(result.kind).toBe("response")
+      if (result.kind !== "response") throw new Error("Missing identity advice")
+      expect(result.response[field!]).toContain("fail-open")
+      expect(result.response.permission).toBeUndefined()
+      expect(result.response.decision).toBe(agent === "antigravity" ? "allow" : undefined)
+      if (agent === "codex") {
+        expect(result.response.suppressOutput).toBeUndefined()
+        expect(result.response.hookSpecificOutput?.permissionDecision).toBeUndefined()
+      } else expect(result.response.hookSpecificOutput).toBeUndefined()
+    })
+  }
+
   test.each([
     [undefined, 7943],
     ["not-a-number", 7943],

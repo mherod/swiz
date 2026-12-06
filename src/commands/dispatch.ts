@@ -53,6 +53,7 @@ import {
   scheduleIncomingDispatchCapture,
 } from "../dispatch/incoming-capture.ts"
 import { tryInstallRegistryFastPath } from "../dispatch/install-registry-fast-path.ts"
+import { formatRecoveryOutput } from "../dispatch/recovery-output.ts"
 import { getHomeDirOrNull } from "../home.ts"
 import { appendHookLog, type HookLogEntry } from "../hook-log.ts"
 import { manifest } from "../manifest.ts"
@@ -294,7 +295,13 @@ async function tryStopFastPath(
 
   if (!blockResult) return false
 
-  process.stdout.write(`${JSON.stringify(blockResult)}\n`)
+  const native = parseValidatedAgentDispatchWireJson(
+    blockResult,
+    timing.canonicalEvent,
+    timing.hookEventName,
+    detectCurrentAgentFromHookPayload(payload)?.id
+  )
+  process.stdout.write(`${JSON.stringify(native)}\n`)
   markDispatchResponseWritten()
   const totalMs = Math.round(performance.now() - timing.t0)
   log(`   ⏱ cli:total: ${totalMs}ms (fast-path)`)
@@ -466,7 +473,10 @@ async function dispatchPreparedRequest(prepared: PreparedDispatch): Promise<void
       `swiz daemon did not answer ${timing.canonicalEvent} within ` +
         `${daemonClientTimeoutMs(timing.canonicalEvent, payloadStr)}ms; allowing without local re-run\n`
     )
-    writeResponse(guidance ?? {})
+    writeResponse(
+      guidance ??
+        (await formatRecoveryOutput({}, timing.canonicalEvent, timing.hookEventName, payload))
+    )
     return
   }
   if (daemonResponse.kind !== "response") return
@@ -565,28 +575,30 @@ interface DispatchFailureContext {
   isReplay: boolean
   canonicalEvent: string
   hookEventName?: string
+  agentId?: string
   scope: string
 }
 
 function resolveDispatchFailureContext(args: string[]): DispatchFailureContext {
-  const isReplay = args[0] === "replay"
-  const canonicalEvent = isReplay ? (args[1] ?? "(missing-event)") : (args[0] ?? "(missing-event)")
-  const hookEventName =
-    !isReplay && canonicalEvent !== "(missing-event)" ? (args[1] ?? canonicalEvent) : undefined
-  const suffix = hookEventName && hookEventName !== canonicalEvent ? ` (${hookEventName})` : ""
-  return {
-    isReplay,
-    canonicalEvent,
-    hookEventName,
-    scope: isReplay ? `dispatch replay ${canonicalEvent}` : `dispatch ${canonicalEvent}${suffix}`,
+  if (args[0] === "replay") {
+    const canonicalEvent = args[1] ?? "(missing-event)"
+    return { isReplay: true, canonicalEvent, scope: `dispatch replay ${canonicalEvent}` }
+  }
+  try {
+    const invocation = parseDispatchInvocation(args)
+    const { canonicalEvent, hookEventName } = invocation
+    const suffix = hookEventName !== canonicalEvent ? ` (${hookEventName})` : ""
+    return { ...invocation, isReplay: false, scope: `dispatch ${canonicalEvent}${suffix}` }
+  } catch {
+    return { isReplay: false, canonicalEvent: "(missing-event)", scope: "dispatch (missing-event)" }
   }
 }
 
-function writeDispatchFailureResponse(
+async function writeDispatchFailureResponse(
   context: DispatchFailureContext,
   err: unknown,
   logPath: string
-): void {
+): Promise<void> {
   if (didWriteDispatchResponse() || !context.hookEventName) return
   try {
     const fallback = buildDispatchFailureFallback(
@@ -595,7 +607,14 @@ function writeDispatchFailureResponse(
       err,
       logPath
     )
-    process.stdout.write(`${JSON.stringify(fallback)}\n`)
+    const native = await formatRecoveryOutput(
+      fallback,
+      context.canonicalEvent,
+      context.hookEventName,
+      undefined,
+      context.agentId
+    )
+    process.stdout.write(`${JSON.stringify(native)}\n`)
   } catch {
     const emergencyFallback = buildDispatchFailureFallback(
       context.canonicalEvent,
@@ -603,7 +622,14 @@ function writeDispatchFailureResponse(
       "dispatch fallback generation failed",
       logPath
     )
-    process.stdout.write(`${JSON.stringify(emergencyFallback)}\n`)
+    const native = await formatRecoveryOutput(
+      emergencyFallback,
+      context.canonicalEvent,
+      context.hookEventName,
+      undefined,
+      context.agentId
+    )
+    process.stdout.write(`${JSON.stringify(native)}\n`)
   }
   markDispatchResponseWritten()
 }
@@ -631,7 +657,7 @@ async function handleDispatchCommandFailure(args: string[], err: unknown): Promi
     `Dispatch failed for ${context.scope}: ${message}. ` +
       `Falling back to allow and capturing details in ${logPath}`
   )
-  writeDispatchFailureResponse(context, err, logPath)
+  await writeDispatchFailureResponse(context, err, logPath)
   process.exitCode = 0
 }
 

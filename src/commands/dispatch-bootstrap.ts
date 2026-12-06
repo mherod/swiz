@@ -28,6 +28,7 @@ import {
 } from "../dispatch/incoming-capture.ts"
 import { tryInstallRegistryFastPath } from "../dispatch/install-registry-fast-path.ts"
 import { normalizeAgentHookPayload } from "../dispatch/payload-normalize.ts"
+import { formatRecoveryOutput } from "../dispatch/recovery-output.ts"
 import { identityHookApplies, unverifiedIdentityResponse } from "../github-hook-identity.ts"
 
 export { daemonClientTimeoutMs } from "../dispatch/daemon-client.ts"
@@ -230,15 +231,22 @@ async function runLocalFallbackWithinBudget(
         : "allowing without waiting further\n")
   )
   const { didWriteDispatchResponse } = await import("../dispatch/cli-output.ts")
-  if (!didWriteDispatchResponse())
-    process.stdout.write(`${JSON.stringify(identityFallback ?? guidance ?? {})}\n`)
+  if (!didWriteDispatchResponse()) {
+    const response =
+      identityFallback || !guidance
+        ? await formatRecoveryOutput(identityFallback ?? {}, canonicalEvent, hookEventName, payload)
+        : guidance
+    process.stdout.write(`${JSON.stringify(response)}\n`)
+  }
   return null
 }
 
 async function failOpen(
   canonicalEvent: string,
   hookEventName: string,
-  err: unknown
+  err: unknown,
+  payload?: Record<string, any>,
+  agentId?: string
 ): Promise<void> {
   const message = err instanceof Error ? err.message : String(err)
   const logPath = swizDispatchLogPath()
@@ -273,7 +281,14 @@ async function failOpen(
     `Dispatch failed for dispatch ${canonicalEvent}: ${message}. ` +
       `Falling back to allow and capturing details in ${logPath}\n`
   )
-  process.stdout.write(`${JSON.stringify(response)}\n`)
+  const native = await formatRecoveryOutput(
+    response,
+    canonicalEvent,
+    hookEventName,
+    payload,
+    agentId
+  )
+  process.stdout.write(`${JSON.stringify(native)}\n`)
   process.exitCode = 0
 }
 
@@ -323,19 +338,22 @@ async function preparePayload(
   return payload
 }
 
-function writeDaemonTimeout(
+async function writeDaemonTimeout(
   canonicalEvent: string,
+  hookEventName: string,
   guidance: Record<string, any> | null,
-  payloadStr: string,
+  payload: Record<string, any>,
   skipped?: boolean
-): void {
+): Promise<void> {
   process.stderr.write(
     skipped
       ? `swiz daemon timed out on a recent dispatch; skipping it for ${canonicalEvent} ` +
           "and allowing without local re-run\n"
-      : `swiz daemon did not answer ${canonicalEvent} within ${daemonClientTimeoutMs(canonicalEvent, payloadStr)}ms; allowing without local re-run\n`
+      : `swiz daemon did not answer ${canonicalEvent} within ${daemonClientTimeoutMs(canonicalEvent, JSON.stringify(payload))}ms; allowing without local re-run\n`
   )
-  process.stdout.write(`${JSON.stringify(guidance ?? {})}\n`)
+  const response =
+    guidance ?? (await formatRecoveryOutput({}, canonicalEvent, hookEventName, payload))
+  process.stdout.write(`${JSON.stringify(response)}\n`)
 }
 
 export async function runThinDispatch(
@@ -344,12 +362,15 @@ export async function runThinDispatch(
 ): Promise<void> {
   let canonicalEvent = args[0] ?? "(missing-event)"
   let hookEventName = canonicalEvent
+  let agentId: string | undefined
+  let payload: Record<string, any> | undefined
   try {
     const parsedArgs = parseDispatchArgs(args)
     canonicalEvent = parsedArgs.canonicalEvent
     hookEventName = parsedArgs.hookEventName
+    agentId = parsedArgs.agentId
     const rawPayloadStr = await readStdinPayload()
-    const payload = await preparePayload(rawPayloadStr, canonicalEvent, hookEventName)
+    payload = await preparePayload(rawPayloadStr, canonicalEvent, hookEventName)
     enrichDispatchPayload(payload, parsedArgs.agentId, processStartedAt)
 
     const registryBlock = await tryInstallRegistryFastPath(canonicalEvent, hookEventName, payload)
@@ -373,7 +394,7 @@ export async function runThinDispatch(
       result.kind === "timeout" &&
       daemonDispatchPolicy(canonicalEvent).timeoutFallback === "allow"
     ) {
-      writeDaemonTimeout(canonicalEvent, guidance, JSON.stringify(payload), result.skipped)
+      await writeDaemonTimeout(canonicalEvent, hookEventName, guidance, payload, result.skipped)
       return
     }
 
@@ -387,6 +408,6 @@ export async function runThinDispatch(
     process.exit(reportGitHookBlock(canonicalEvent, localResponse) ? 1 : 0)
   } catch (err) {
     await flushIncomingDispatchCaptures()
-    await failOpen(canonicalEvent, hookEventName, err)
+    await failOpen(canonicalEvent, hookEventName, err, payload, agentId)
   }
 }
