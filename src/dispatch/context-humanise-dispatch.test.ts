@@ -54,6 +54,15 @@ async function dispatch({
       session_id: `humanise-${crypto.randomUUID()}`,
       tool_name: "Bash",
       tool_input: { command: "echo probe" },
+      ...(event === "preSkillShellCommand"
+        ? {
+            hook_event_name: "PreSkillShellCommand",
+            tool_use_id: "injected-command",
+            command_name: "humanise-fixture",
+            command_source: "project",
+            invoked_by: "user",
+          }
+        : {}),
       _agent: agent,
       // A recent user message must not suppress the independent context setting.
       _lastUserMessageAt: Date.now(),
@@ -117,12 +126,15 @@ describe("shared dispatch hook humanising", () => {
     expect(enabled.wire.systemMessage).toStartWith("Natural: ")
   })
 
-  test("humanises a denial without changing the permission decision", async () => {
+  test.each([
+    "preToolUse",
+    "preSkillShellCommand",
+  ])("humanises a %s denial without changing the permission decision", async (event) => {
     const { wire } = await dispatch({
-      event: "preToolUse",
+      event,
       output: {
         hookSpecificOutput: {
-          hookEventName: "PreToolUse",
+          hookEventName: getAgent("claude")!.eventMap[event],
           permissionDecision: "deny",
           permissionDecisionReason: "Obtain approval before proceeding.",
         },

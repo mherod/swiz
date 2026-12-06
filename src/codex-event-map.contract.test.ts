@@ -48,6 +48,7 @@ describe("Codex eventMap contract (hooks.json)", () => {
 
   it("marks non-public events unsupported so install skips them", () => {
     expect(codex.unsupportedEvents).toEqual([
+      "preSkillShellCommand",
       "postToolUseFailure",
       "notification",
       "taskCreated",
