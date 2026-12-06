@@ -43,9 +43,9 @@ function absoluteGitPath(cwd: string, path: string): string {
   return resolve(cwd, path)
 }
 
-async function getAbsoluteCommonGitDir(
+export async function getAbsoluteCommonGitDir(
   cwd: string,
-  runtime: WorktreePreservationRuntime
+  runtime: WorktreePreservationRuntime = defaultRuntime
 ): Promise<string> {
   const absolute = await runtime.git(
     ["rev-parse", "--path-format=absolute", "--git-common-dir"],

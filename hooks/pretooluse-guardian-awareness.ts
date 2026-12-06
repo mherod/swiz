@@ -3,6 +3,7 @@
 /** Explain Codex Git sandbox failures and avoid unnecessary guardian reviews. */
 
 import { detectCurrentAgentFromHookPayload } from "../src/agent-paths.ts"
+import { blockedBranchDeletion, branchDeletionRefs } from "../src/branch-deletion-retry.ts"
 import {
   GIT_ADD_GUARDIAN_DENIAL_LIMIT,
   GIT_ADD_GUARDIAN_DENIAL_MARKER,
@@ -64,16 +65,6 @@ const BRANCH_DELETION_GUIDANCE = [
   "Until access changes, do not retry the deletion, split the batch, or force it. Recheck surviving tips and worktree ownership before any later deletion. A lock error alone does not establish a permission denial.",
 ].join("\n\n")
 
-function deletesBranches(args: string[]): boolean {
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index]!
-    if (arg === "--") break
-    if (["--format", "--sort", "--points-at"].includes(arg)) index++
-    else if (arg === "--delete" || /^-[qvfrdD]*[dD][qvfrdD]*$/.test(arg)) return true
-  }
-  return false
-}
-
 function writesWorktreeMetadata([action, ...options]: string[]): boolean {
   if (action !== "prune") return action !== "list"
   let dryRun = false
@@ -99,7 +90,7 @@ function gitSandboxGuidance(command: string, confirmedFailure = false): string |
   for (const segment of segments) {
     const git = parseGitInvocationTokens(segment)
     if (!git) continue
-    if (git.subcommand === "branch" && deletesBranches(git.args)) return BRANCH_DELETION_GUIDANCE
+    if (git.subcommand === "branch" && branchDeletionRefs(git.args)) return BRANCH_DELETION_GUIDANCE
     if (
       writesGitMetadata(git) &&
       (confirmedFailure || segments.length > 1 || git.globalArgs.length > 0)
@@ -234,6 +225,27 @@ function gitSandboxEnforcementEnabled(input: ShellHookInput): boolean {
   return settings?.gitSandboxEnforcement !== false
 }
 
+async function branchRetryDenial(
+  parsed: ShellHookInput,
+  enabled: boolean
+): Promise<SwizHookOutput | undefined> {
+  if (!enabled) return undefined
+  const ref = await blockedBranchDeletion(
+    parsed.tool_input?.command ?? "",
+    parsed.cwd,
+    parsed.transcript_path,
+    parsed.session_id
+  )
+  if (!ref) return undefined
+  return preToolUseDeny(
+    [
+      `Git already reported a ref permission error while deleting \`${ref}\` in this session. This repeat is blocked.`,
+      "Inspect the surviving refs with `git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/remotes`.",
+      "Start a fresh run after access is restored and the tips have been reviewed.",
+    ].join("\n\n")
+  )
+}
+
 export async function evaluateGuardianAwareness(input: unknown): Promise<SwizHookOutput> {
   const parsed = shellHookInputSchema.parse(input)
   if (!isShellTool(parsed.tool_name ?? "")) return preToolUseAllow("")
@@ -241,6 +253,9 @@ export async function evaluateGuardianAwareness(input: unknown): Promise<SwizHoo
   const rawCommand = parsed.tool_input?.command ?? ""
   const enforceGitSandbox = gitSandboxEnforcementEnabled(parsed)
   if (!enforceGitSandbox && isGitOnlyCommand(rawCommand)) return preToolUseAllow("")
+
+  const denial = await branchRetryDenial(parsed, enforceGitSandbox)
+  if (denial) return denial
 
   const context = getGuardianReviewContext(parsed)
   if (!context)

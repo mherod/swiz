@@ -34,6 +34,7 @@ interface CodexToolCall {
 interface SandboxOutputEvidence {
   text: string
   exitCodes: number[]
+  runningSessions: number[]
   executionContextPermissionFailure: boolean
 }
 
@@ -145,8 +146,10 @@ function parseToolInput(value: JsonLike | undefined): ExecCommandInput | null {
   }
 }
 
-function isDirectExecCommand(name: string): boolean {
-  return name === "exec_command" || name === "functions.exec_command"
+type ShellTool = "exec_command" | "write_stdin"
+
+function isDirectShellTool(name: string, tool: ShellTool): boolean {
+  return name === tool || name === `functions.${tool}`
 }
 
 function isExecWrapper(name: string): boolean {
@@ -171,11 +174,11 @@ function wrapperJsonToken(token: string, next: string | undefined): string {
   return /^[a-zA-Z_$][\w$]*$/.test(token) && next === ":" ? JSON.stringify(token) : token
 }
 
-function wrapperCallObjectStart(tokens: string[], index: number): number {
+function wrapperCallObjectStart(tokens: string[], index: number, tool: ShellTool): number {
   if (tokens[index] !== "tools" || tokens[index - 1] === ".") return -1
   const prefix = tokens.slice(index, index + 6).join("")
-  if (prefix.startsWith("tools.functions.exec_command(")) return index + 6
-  return prefix.startsWith("tools.exec_command(") ? index + 4 : -1
+  if (prefix.startsWith(`tools.functions.${tool}(`)) return index + 6
+  return prefix.startsWith(`tools.${tool}(`) ? index + 4 : -1
 }
 
 function wrapperLiteralInput(tokens: string[], start: number): ExecCommandInput | null {
@@ -197,7 +200,10 @@ function isWrapperToolCall(tokens: string[], index: number): boolean {
 }
 
 /** Read literal call arguments only; never execute transcript code or infer dynamic values. */
-function wrapperExecInputs(code: string): {
+function wrapperExecInputs(
+  code: string,
+  tool: ShellTool
+): {
   inputs: Array<ExecCommandInput | null>
   toolCallCount: number
 } {
@@ -208,38 +214,29 @@ function wrapperExecInputs(code: string): {
   let toolCallCount = 0
   for (let index = 0; index < tokens.length; index++) {
     if (isWrapperToolCall(tokens, index)) toolCallCount++
-    const start = wrapperCallObjectStart(tokens, index)
+    const start = wrapperCallObjectStart(tokens, index, tool)
     if (start >= 0) inputs.push(wrapperLiteralInput(tokens, start))
   }
   return { inputs, toolCallCount }
 }
 
-function directMatchingToolCall(
-  payload: CodexResponsePayload,
-  callId: string,
-  lineIndex: number,
-  command: string
-): CodexToolCall | null {
+function shellInputs(payload: CodexResponsePayload, tool: ShellTool = "exec_command") {
   const rawInput = payload.type === "custom_tool_call" ? payload.input : payload.arguments
-  const input = parseToolInput(rawInput)
-  if (!input || (input.cmd ?? input.command ?? "") !== command) return null
-  return {
-    callId,
-    escalated: input.sandbox_permissions === "require_escalated",
-    lineIndex,
-    outputAttributable: true,
+  if (isDirectShellTool(payload.name ?? "", tool)) {
+    return { inputs: [parseToolInput(rawInput)], toolCallCount: 1 }
   }
+  return typeof rawInput === "string"
+    ? wrapperExecInputs(rawInput, tool)
+    : { inputs: [], toolCallCount: 0 }
 }
 
-function wrapperMatchingToolCall(
+function matchingToolCall(
   payload: CodexResponsePayload,
   callId: string,
   lineIndex: number,
   command: string
 ): CodexToolCall | null {
-  const rawInput = payload.type === "custom_tool_call" ? payload.input : payload.arguments
-  if (typeof rawInput !== "string" || !command) return null
-  const { inputs, toolCallCount } = wrapperExecInputs(rawInput)
+  const { inputs, toolCallCount } = shellInputs(payload)
   const matching = inputs.filter((input) => (input?.cmd ?? input?.command) === command)
   if (matching.length !== 1) return null
   return {
@@ -250,29 +247,56 @@ function wrapperMatchingToolCall(
   }
 }
 
-function selectToolCallExtractor(name: string): typeof directMatchingToolCall | null {
-  if (isDirectExecCommand(name)) return directMatchingToolCall
-  return isExecWrapper(name) ? wrapperMatchingToolCall : null
-}
-
-function shellCallMetadata(line: string): {
+function shellCallMetadata(
+  line: string,
+  tool: ShellTool = "exec_command"
+): {
   payload: CodexResponsePayload
   callId: string
-  extractCall: typeof directMatchingToolCall
 } | null {
   if (!mayContainRecord(line, SHELL_CALL_RECORD_RE)) return null
   const payload = parseResponseItem(line)?.payload
   if (!payload || !TOOL_CALL_TYPES.has(payload.type)) return null
-  const extractCall = selectToolCallExtractor(payload.name ?? "")
+  if (!isCodexShellTool(payload.name, tool)) return null
   const callId = payload.call_id ?? payload.id ?? ""
-  return extractCall && callId ? { payload, callId, extractCall } : null
+  return callId ? { payload, callId } : null
+}
+
+function isCodexShellTool(name = "", tool: ShellTool): boolean {
+  return isDirectShellTool(name, tool) || isExecWrapper(name)
+}
+
+function soleLiteralShellInput(line: string, tool: ShellTool) {
+  const metadata = shellCallMetadata(line, tool)
+  if (!metadata) return null
+  const { inputs, toolCallCount } = shellInputs(metadata.payload, tool)
+  const input = inputs[0]
+  return toolCallCount === 1 && input ? { id: metadata.callId, input } : null
+}
+
+/** An output belongs to a shell command only when it was the sole literal tool invocation. */
+export function attributableShellCall(
+  line: string
+): { id: string; command: string; cwd?: string } | null {
+  const call = soleLiteralShellInput(line, "exec_command")
+  if (!call) return null
+  const { input, id } = call
+  const command = input.cmd ?? input.command
+  const cwd = typeof input?.workdir === "string" ? input.workdir : undefined
+  return command ? { id, command, cwd } : null
+}
+
+export function attributableShellPoll(line: string): { id: string; process: number } | null {
+  const call = soleLiteralShellInput(line, "write_stdin")
+  const process = call?.input.session_id
+  return call && typeof process === "number" ? { id: call.id, process } : null
 }
 
 function latestMatchingShellCall(lines: string[], command: string): CodexToolCall | null {
   for (let index = lines.length - 1; index >= 0; index--) {
     const metadata = shellCallMetadata(lines[index] ?? "")
     if (!metadata) continue
-    return metadata.extractCall(metadata.payload, metadata.callId, index, command)
+    return matchingToolCall(metadata.payload, metadata.callId, index, command)
   }
   return null
 }
@@ -286,9 +310,9 @@ function collectMatchingToolCalls(
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
     const metadata = shellCallMetadata(lines[lineIndex] ?? "")
     if (!metadata) continue
-    const { payload, callId, extractCall } = metadata
+    const { payload, callId } = metadata
     latestCallId = callId
-    const call = extractCall(payload, callId, lineIndex, command)
+    const call = matchingToolCall(payload, callId, lineIndex, command)
     if (call) calls.push(call)
   }
   return { calls, latestCallId }
@@ -301,89 +325,90 @@ function parseExitCode(value: JsonLike): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null
 }
 
+interface OutputParts {
+  text: string[]
+  exitCodes: number[]
+  runningSessions: number[]
+}
+
 function appendObjectOutputEvidence(
   value: Record<string, JsonLike>,
-  textParts: string[],
-  exitCodes: number[],
+  parts: OutputParts,
   encodedDepth: number
 ): void {
+  if (typeof value.session_id === "number" && value.exit_code == null) {
+    parts.runningSessions.push(value.session_id)
+  }
   for (const [key, item] of Object.entries(value)) {
     const exitCode = key === "exit_code" ? parseExitCode(item) : null
-    if (exitCode !== null) exitCodes.push(exitCode)
-    appendOutputEvidence(item, textParts, exitCodes, encodedDepth)
+    if (exitCode !== null) parts.exitCodes.push(exitCode)
+    appendOutputEvidence(item, parts, encodedDepth)
   }
 }
 
 function appendEncodedStringEvidence(
   value: string,
-  textParts: string[],
-  exitCodes: number[],
+  parts: OutputParts,
   encodedDepth: number
 ): void {
   if (encodedDepth >= MAX_ENCODED_OUTPUT_DEPTH) return
   try {
     const parsed = jsonLikeSchema.safeParse(JSON.parse(value))
     if (parsed.success && parsed.data !== value) {
-      appendOutputEvidence(parsed.data, textParts, exitCodes, encodedDepth + 1)
+      appendOutputEvidence(parsed.data, parts, encodedDepth + 1)
     }
   } catch {
     // Historical transcript strings are commonly plain text rather than JSON.
   }
 }
 
-function appendOutputEvidence(
-  value: JsonLike,
-  textParts: string[],
-  exitCodes: number[],
-  encodedDepth = 0
-): void {
+function appendOutputEvidence(value: JsonLike, parts: OutputParts, encodedDepth = 0): void {
   if (value === null) return
   if (Array.isArray(value)) {
-    for (const item of value) appendOutputEvidence(item, textParts, exitCodes, encodedDepth)
+    for (const item of value) appendOutputEvidence(item, parts, encodedDepth)
     return
   }
   if (typeof value === "object") {
-    appendObjectOutputEvidence(value, textParts, exitCodes, encodedDepth)
+    appendObjectOutputEvidence(value, parts, encodedDepth)
     return
   }
 
-  textParts.push(String(value))
+  parts.text.push(String(value))
   if (typeof value === "string") {
-    appendEncodedStringEvidence(value, textParts, exitCodes, encodedDepth)
+    appendEncodedStringEvidence(value, parts, encodedDepth)
   }
 }
 
 function buildOutputEvidence(value: JsonLike): SandboxOutputEvidence {
-  const textParts: string[] = []
-  const exitCodes: number[] = []
-  appendOutputEvidence(value, textParts, exitCodes)
+  const parts: OutputParts = { text: [], exitCodes: [], runningSessions: [] }
+  appendOutputEvidence(value, parts)
   return {
-    text: textParts.join("\n"),
-    exitCodes,
+    text: parts.text.join("\n"),
+    exitCodes: parts.exitCodes,
+    runningSessions: parts.runningSessions,
     executionContextPermissionFailure: hasStructuredExecutionContextPermissionFailure(value),
   }
 }
 
-function extractOutputRecord(line: string): [string, SandboxOutputEvidence, number | null] | null {
+function extractOutputRecord(
+  line: string,
+  pending?: { has(id: string): boolean }
+): [string, SandboxOutputEvidence, number | null] | null {
   if (!mayContainRecord(line, OUTPUT_RECORD_RE)) return null
   const item = parseResponseItem(line)
-  const payload = item?.payload
-  if (
-    !payload ||
-    (payload.type !== "function_call_output" && payload.type !== "custom_tool_call_output") ||
-    !payload.call_id
-  ) {
-    return null
-  }
+  if (!item || TOOL_CALL_TYPES.has(item.payload.type)) return null
+  const id = item.payload.call_id
+  if (!id || pending?.has(id) === false) return null
+  const output = item.payload.output ?? ""
   try {
-    const output = payload.output ?? ""
-    return [payload.call_id, buildOutputEvidence(output), parseTimestampMs(item.timestamp)]
+    return [id, buildOutputEvidence(output), parseTimestampMs(item.timestamp)]
   } catch {
     return [
-      payload.call_id,
+      id,
       {
-        text: String(payload.output ?? ""),
+        text: String(output),
         exitCodes: [],
+        runningSessions: [],
         executionContextPermissionFailure: false,
       },
       parseTimestampMs(item.timestamp),
@@ -393,6 +418,31 @@ function extractOutputRecord(line: string): [string, SandboxOutputEvidence, numb
 
 function flattenOutputText(value: JsonLike): string {
   return buildOutputEvidence(value).text
+}
+
+export interface ShellResultReceipt {
+  id: string
+  exitCode?: number
+  process?: number
+  output: string
+}
+
+/** A yielded command has an execution handle but no terminal exit code. */
+export function shellResultReceipt(
+  line: string,
+  pending: { has(id: string): boolean }
+): ShellResultReceipt | null {
+  const record = extractOutputRecord(line, pending)
+  if (!record) return null
+  const [id, { exitCodes, runningSessions, text }] = record
+  const codes = new Set(exitCodes)
+  if (codes.size === 0) {
+    const code = /^(?:Process exited with code|Exit code:)\s+(\d+)\s*$/im.exec(text)?.[1]
+    if (code !== undefined) codes.add(Number(code))
+  }
+  const sessions = new Set(runningSessions)
+  const process = sessions.size === 1 ? runningSessions[0] : undefined
+  return { id, exitCode: codes.size === 1 ? [...codes][0] : undefined, process, output: text }
 }
 
 function collectOutputEvidence(lines: string[]): Map<string, SandboxOutputEvidence> {
