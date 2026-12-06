@@ -24,8 +24,13 @@ describe("dependency guidance preservation", () => {
     expect(response.hookSpecificOutput.additionalContext).toBe("Other advice")
   })
 
-  for (const mode of ["thin", "full"] as const) {
-    test(`${mode} dispatch preserves recovery advice across timeouts and an open circuit`, async () => {
+  for (const [mode, agent] of [
+    ["thin", "codex"],
+    ["full", "codex"],
+    ["thin", "cursor"],
+    ["full", "cursor"],
+  ] as const) {
+    test(`${mode} ${agent} dispatch preserves recovery advice across timeouts and an open circuit`, async () => {
       const directory = await temp.create()
       const cwd = join(directory, "repo")
       await mkdir(cwd)
@@ -35,11 +40,17 @@ describe("dependency guidance preservation", () => {
       const entry = join(directory, "entry.ts")
       const bootstrap = join(import.meta.dir, "../commands/dispatch-bootstrap.ts")
       const full = join(import.meta.dir, "../commands/dispatch.ts")
+      const args = JSON.stringify([
+        "--agent",
+        agent,
+        "postToolUse",
+        agent === "cursor" ? "postToolUse" : "PostToolUse",
+      ])
       await Bun.write(
         entry,
         mode === "thin"
-          ? `import { runThinDispatch } from ${JSON.stringify(bootstrap)}; await runThinDispatch(["--agent","codex","postToolUse","PostToolUse"]);`
-          : `import { dispatchCommand } from ${JSON.stringify(full)}; await dispatchCommand.run(["--agent","codex","postToolUse","PostToolUse"]);`
+          ? `import { runThinDispatch } from ${JSON.stringify(bootstrap)}; await runThinDispatch(${args});`
+          : `import { dispatchCommand } from ${JSON.stringify(full)}; await dispatchCommand.run(${args});`
       )
       let requests = 0
       const server = Bun.serve({
@@ -88,11 +99,14 @@ describe("dependency guidance preservation", () => {
           const wire = JSON.parse(out.trim())
           if (attempt === 3) expect(wire).toEqual({})
           else
-            expect(wire.hookSpecificOutput?.additionalContext).toContain(
-              "registry-specific metadata"
-            )
+            expect(
+              agent === "cursor"
+                ? wire.additional_context
+                : wire.hookSpecificOutput?.additionalContext
+            ).toContain("registry-specific metadata")
           expect(wire.hookSpecificOutput?.permissionDecision).toBeUndefined()
           expect(wire.decision).toBeUndefined()
+          expect(wire.permission).toBeUndefined()
         }
         expect(requests).toBe(2)
       } finally {

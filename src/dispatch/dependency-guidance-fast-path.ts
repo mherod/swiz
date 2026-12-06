@@ -43,12 +43,22 @@ export async function prepareDependencyGuidance(
   )
 }
 
-/** Preserve all normal decisions and side effects; add missing advice only once. */
-export function mergeDependencyGuidance(
+function mergeCursorGuidance(
   response: Record<string, any>,
-  guidance: Record<string, any> | null
+  additional: string
 ): Record<string, any> {
-  if (!guidance) return response
+  const existing = response.additional_context
+  if (typeof existing === "string" && existing.includes(additional)) return response
+  return {
+    ...response,
+    additional_context: existing ? `${existing}\n\n${additional}` : additional,
+  }
+}
+
+function mergeCanonicalGuidance(
+  response: Record<string, any>,
+  guidance: Record<string, any>
+): Record<string, any> {
   const additional = guidance.hookSpecificOutput?.additionalContext
   if (typeof additional !== "string" || !additional) return response
   const existing = response.hookSpecificOutput?.additionalContext
@@ -61,4 +71,16 @@ export function mergeDependencyGuidance(
       additionalContext: existing ? `${existing}\n\n${additional}` : additional,
     },
   }
+}
+
+/** Preserve all normal decisions and side effects; add missing advice only once. */
+export function mergeDependencyGuidance(
+  response: Record<string, any>,
+  guidance: Record<string, any> | null
+): Record<string, any> {
+  if (!guidance) return response
+  if (typeof guidance.additional_context === "string" && guidance.additional_context) {
+    return mergeCursorGuidance(response, guidance.additional_context)
+  }
+  return mergeCanonicalGuidance(response, guidance)
 }
