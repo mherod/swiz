@@ -6,6 +6,7 @@ import { mkdir } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { detectCurrentAgentFromHookPayload, getAgentSettingsPath } from "../src/agent-paths.ts"
 import type { AgentDef } from "../src/agents.ts"
+import { resolveAgentInstallCapabilities } from "../src/commands/install/claude-capabilities.ts"
 import { getHomeDir } from "../src/home.ts"
 import type { SwizHook, SwizHookOutput } from "../src/SwizHook.ts"
 import { buildContextHookOutput, runSwizHookAsMain } from "../src/SwizHook.ts"
@@ -64,10 +65,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 async function getMissingManifestEvents(
   installed: Set<string>,
-  agent: AgentDef
+  agent: AgentDef,
+  resolveCapabilities: typeof resolveAgentInstallCapabilities
 ): Promise<string[]> {
   const { manifest } = await import("../src/manifest.ts")
-  return manifest
+  const missing = manifest
     .filter(
       (group) =>
         !group.scheduled &&
@@ -76,18 +78,27 @@ async function getMissingManifestEvents(
         !installed.has(group.event)
     )
     .map((group) => group.event)
+  if (agent.id !== "claude" || !missing.includes("preSkillShellCommand")) return missing
+  const capabilities = await resolveCapabilities(agent)
+  return capabilities.preSkillShellCommand === "supported"
+    ? missing
+    : missing.filter((event) => event !== "preSkillShellCommand")
 }
 
 /**
  * Check whether settings.json has all expected swiz dispatch entries.
  * Returns the list of missing canonical event names, or empty if all present.
  */
-async function findMissingDispatchEntries(agent: AgentDef, homeDir: string): Promise<string[]> {
+async function findMissingDispatchEntries(
+  agent: AgentDef,
+  homeDir: string,
+  resolveCapabilities = resolveAgentInstallCapabilities
+): Promise<string[]> {
   const settingsPath = getAgentSettingsPath(agent.id, homeDir)
   try {
     const settings: unknown = await Bun.file(settingsPath).json()
     const installed = extractDispatchEvents(isRecord(settings) ? settings : {})
-    return await getMissingManifestEvents(installed, agent)
+    return await getMissingManifestEvents(installed, agent, resolveCapabilities)
   } catch {
     // Can't read settings — assume missing
     return ["unknown"]
@@ -105,6 +116,7 @@ export interface SelfHealOptions {
   homeDir?: string
   swizRoot?: string
   install?: typeof runInstall
+  resolveCapabilities?: typeof resolveAgentInstallCapabilities
 }
 
 export async function evaluateSessionstartSelfHeal(
@@ -137,7 +149,9 @@ async function healAgent(
 
   // Check if dispatch entries are missing from settings.json even when manifest hasn't changed.
   // Claude Code can overwrite settings.json, removing swiz entries without changing the manifest.
-  const missingEntries = manifestChanged ? [] : await findMissingDispatchEntries(agent, homeDir)
+  const missingEntries = manifestChanged
+    ? []
+    : await findMissingDispatchEntries(agent, homeDir, options.resolveCapabilities)
   const needsInstall = manifestChanged || missingEntries.length > 0
 
   if (!needsInstall) return {}

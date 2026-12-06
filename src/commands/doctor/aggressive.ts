@@ -3,10 +3,16 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { getAgentSettingsPath, getAgentSettingsSearchPaths } from "../../agent-paths.ts"
 import { type AgentDef, CONFIGURABLE_AGENTS } from "../../agents.ts"
 import { type DiscoveredCodexHook, discoverCodexHooks } from "../../codex-hooks.ts"
+import { PRE_SKILL_SHELL_COMMAND } from "../../dispatch/pre-skill-shell-command.ts"
 import { getHomeDir } from "../../home.ts"
 import { canonicalizePath, isPathWithinRoot, resolveProjectRoot } from "../../project-identity.ts"
 import { readJsonFile } from "../../utils/file-utils.ts"
 import { stripTomlRoot } from "../../utils/toml.ts"
+import {
+  type AgentInstallCapabilities,
+  agentInstallCompatibilityWarning,
+  resolveAgentInstallCapabilities,
+} from "../install/claude-capabilities.ts"
 import { collectCommands, mergeConfig } from "../install/config-helpers.ts"
 import { writeWithBackup } from "../install/file-helpers.ts"
 import { buildProposedAgentSettings, extractOldHooks } from "../install/settings-helpers.ts"
@@ -21,6 +27,7 @@ export interface AggressiveHookReplacement {
   retainedHookSources: string[]
   retainedHooks: DiscoveredCodexHook[]
   hookDiscoveryComplete: boolean
+  compatibilityWarning?: string
 }
 
 export interface AggressiveHookReplacementOptions {
@@ -219,6 +226,28 @@ async function clearSupplementalJsonSources(
   return { removedHookCount, cleanedSourceCount }
 }
 
+/** Unknown CLI versions must not erase protection installed by a different Claude host. */
+async function hasClaudePreSkillHooks(homeDir: string, cwd: string): Promise<boolean> {
+  const projectRoot = await resolveProjectRoot(canonicalizePath(cwd))
+  const paths = new Set([
+    ...getAgentSettingsSearchPaths("claude", { homeDir, cwd }),
+    ...getAgentSettingsSearchPaths("claude", { homeDir, cwd: projectRoot }),
+  ])
+  for (const path of paths) {
+    const entries = (await readJsonFile(path)).hooks?.[PRE_SKILL_SHELL_COMMAND]
+    if (Array.isArray(entries) && entries.length > 0) return true
+  }
+  return false
+}
+
+async function preserveUnverifiedClaudeHooks(
+  capabilities: AgentInstallCapabilities,
+  homeDir: string,
+  cwd: string
+): Promise<boolean> {
+  return capabilities.preSkillShellCommand === "unknown" && hasClaudePreSkillHooks(homeDir, cwd)
+}
+
 async function clearCodexSupplementalSources(
   agent: AgentDef,
   homeDir: string,
@@ -278,10 +307,27 @@ export async function replaceAgentHooksWithSwiz(
       ...agent,
       settingsPath: getAgentSettingsPath(agent.id, homeDir),
     }
+    const capabilities = await resolveAgentInstallCapabilities(resolvedAgent)
+    const compatibilityWarning = agentInstallCompatibilityWarning(capabilities)
+    if (await preserveUnverifiedClaudeHooks(capabilities, homeDir, cwd)) {
+      replacements.push({
+        agentName: resolvedAgent.name,
+        settingsPath: resolvedAgent.settingsPath,
+        removedHookCount: 0,
+        installedHookCount: 0,
+        cleanedSourceCount: 0,
+        retainedHookCount: 0,
+        retainedHookSources: [],
+        retainedHooks: [],
+        hookDiscoveryComplete: true,
+        compatibilityWarning: `Hook replacement skipped. ${compatibilityWarning}`,
+      })
+      continue
+    }
     const existing = await readJsonFile(resolvedAgent.settingsPath)
     const oldHooks = extractOldHooks(existing, resolvedAgent)
     const oldHookEntries = resolvedAgent.configStyle === "flat-lifecycle" ? existing : oldHooks
-    const swizHooks = mergeConfig(resolvedAgent, {})
+    const swizHooks = mergeConfig(resolvedAgent, {}, capabilities)
     const newText = buildProposedAgentSettings(existing, resolvedAgent, swizHooks, {
       replaceAllHookEntries: true,
     })
@@ -324,6 +370,7 @@ export async function replaceAgentHooksWithSwiz(
       retainedHookSources,
       retainedHooks,
       hookDiscoveryComplete,
+      compatibilityWarning,
     })
   }
 

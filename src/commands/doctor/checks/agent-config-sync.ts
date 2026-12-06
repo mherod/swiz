@@ -1,10 +1,12 @@
 import { getAgentSettingsPath } from "../../../agent-paths.ts"
 import { type AgentDef, CONFIGURABLE_AGENTS, translateEvent } from "../../../agents.ts"
+import { PRE_SKILL_MINIMUM_CLAUDE_VERSION } from "../../../dispatch/pre-skill-shell-command.ts"
 import { manifest } from "../../../manifest.ts"
 import {
   extractDispatchEvents,
   extractDispatchEventsWithoutAgent,
 } from "../../../utils/config-commands.ts"
+import { resolveAgentInstallCapabilities } from "../../install/claude-capabilities.ts"
 import type { CheckResult, DiagnosticCheck } from "../types.ts"
 
 /** Get the set of canonical events the manifest expects to be dispatched via agent configs.
@@ -18,6 +20,19 @@ function getExpectedCanonicalEvents(): Set<string> {
     events.add(group.event)
   }
   return events
+}
+
+async function restrictExpectedEventsToClient(
+  agent: AgentDef,
+  expected: Set<string>,
+  resolveCapabilities: typeof resolveAgentInstallCapabilities
+): Promise<string | undefined> {
+  if (agent.id !== "claude" || !expected.has("preSkillShellCommand")) return
+  const capabilities = await resolveCapabilities(agent)
+  if (capabilities.preSkillShellCommand === "supported") return
+  expected.delete("preSkillShellCommand")
+  const found = capabilities.claudeVersion ?? "unknown"
+  return `PreSkillShellCommand needs Claude Code ${PRE_SKILL_MINIMUM_CLAUDE_VERSION}+ (CLI version: ${found}); verify or update the client before installing this event`
 }
 
 /** Outcome of reading and parsing an agent settings JSON file for config-sync checks. */
@@ -72,7 +87,10 @@ function hooksFromSettings(
     : {}
 }
 
-export async function checkAgentConfigSync(agent: AgentDef): Promise<CheckResult> {
+export async function checkAgentConfigSync(
+  agent: AgentDef,
+  resolveCapabilities = resolveAgentInstallCapabilities
+): Promise<CheckResult> {
   const loaded = await loadAgentSettings(agent)
   if (!loaded.ok) return loaded.diagnostic
   const { settings } = loaded
@@ -81,6 +99,11 @@ export async function checkAgentConfigSync(agent: AgentDef): Promise<CheckResult
 
   const installed = extractDispatchEvents(hooks)
   const expected = getExpectedCanonicalEvents()
+  const compatibilityDetail = await restrictExpectedEventsToClient(
+    agent,
+    expected,
+    resolveCapabilities
+  )
   const withoutAgent = extractDispatchEventsWithoutAgent(hooks)
 
   const { missing, outdated } = findConfigDrift(agent, expected, installed, withoutAgent)
@@ -88,14 +111,17 @@ export async function checkAgentConfigSync(agent: AgentDef): Promise<CheckResult
   if (missing.length === 0 && outdated.length === 0) {
     return {
       name: `${agent.name} config sync`,
-      status: "pass",
-      detail: `${installed.size} dispatch entries in sync with manifest`,
+      status: compatibilityDetail ? "warn" : "pass",
+      detail: [`${installed.size} dispatch entries in sync with manifest`, compatibilityDetail]
+        .filter(Boolean)
+        .join("; "),
     }
   }
   const parts: string[] = []
   if (missing.length > 0) parts.push(`${missing.length} missing: ${missing.join(", ")}`)
   if (outdated.length > 0)
     parts.push(`${outdated.length} outdated (no --agent): ${outdated.join(", ")}`)
+  if (compatibilityDetail) parts.push(compatibilityDetail)
   return {
     name: `${agent.name} config sync`,
     status: "warn",

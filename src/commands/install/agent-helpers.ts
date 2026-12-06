@@ -6,6 +6,10 @@ import { BOLD, CYAN, DIM, GREEN, RED, RESET, YELLOW } from "../../ansi.ts"
 import { isManagedSwizCommand, isSwizCommand, LEGACY_HOOK_DIRS } from "../../swiz-hook-commands.ts"
 import { formatUnifiedDiff } from "../../utils/diff-utils.ts"
 import { readFileText, readJsonFile } from "../../utils/file-utils.ts"
+import {
+  agentInstallCompatibilityWarning,
+  resolveAgentInstallCapabilities,
+} from "./claude-capabilities.ts"
 import { collectCommands, mergeConfig } from "./config-helpers.ts"
 import { writeWithBackup } from "./file-helpers.ts"
 import { withSwizPermissionDenies } from "./permission-denies.ts"
@@ -211,7 +215,10 @@ export async function installAgent(agent: AgentDef, dryRun: boolean): Promise<vo
   const existing = await readJsonFile(agent.settingsPath)
   const oldText = (await readFileText(agent.settingsPath)).trimEnd()
   const oldHooks = extractOldHooks(existing, agent)
-  const config = mergeConfig(agent, oldHooks)
+  const capabilities = await resolveAgentInstallCapabilities(agent)
+  const warning = agentInstallCompatibilityWarning(capabilities)
+  if (warning) console.log(`    ${YELLOW}${warning}${RESET}\n`)
+  const config = mergeConfig(agent, oldHooks, capabilities)
   const newText = buildProposedAgentSettings(
     withSwizPermissionDenies(existing, agent),
     agent,

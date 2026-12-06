@@ -211,6 +211,12 @@ function reportAggressiveHookReplacement(
 ): void {
   console.log(`  ${BOLD}Replacing all agent hooks with swiz hooks...${RESET}\n`)
   for (const replacement of replacements) {
+    if (replacement.compatibilityWarning) {
+      console.log(
+        `    ${YELLOW}${replacement.agentName}: ${replacement.compatibilityWarning}${RESET}`
+      )
+      if (replacement.cleanedSourceCount === 0) continue
+    }
     console.log(
       `  ${GREEN}✓${RESET} ${replacement.agentName}: removed ${replacement.removedHookCount} hook(s) from ${replacement.cleanedSourceCount} source(s), installed ${replacement.installedHookCount} swiz hook(s)`
     )

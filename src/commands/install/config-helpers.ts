@@ -1,7 +1,9 @@
 import { type AgentDef, translateEvent } from "../../agents.ts"
+import { PRE_SKILL_SHELL_COMMAND } from "../../dispatch/pre-skill-shell-command.ts"
 import { dispatchTimeoutSeconds } from "../../dispatch/timeouts.ts"
 import { buildManifestForAgent } from "../../manifest.ts"
 import { isManagedSwizCommand } from "../../swiz-hook-commands.ts"
+import type { AgentInstallCapabilities } from "./claude-capabilities.ts"
 
 /**
  * Strip swiz-managed and legacy hooks from a nested matcher group array,
@@ -32,7 +34,17 @@ function stripManagedFromFlatList(entries: unknown[]): unknown[] {
   return entries.filter((e) => !isManagedSwizCommand((e as Record<string, any>).command))
 }
 
-function supportsAgentEvent(agent: AgentDef, canonicalEvent: string): boolean {
+function supportsAgentEvent(
+  agent: AgentDef,
+  canonicalEvent: string,
+  capabilities: AgentInstallCapabilities
+): boolean {
+  if (
+    canonicalEvent === "preSkillShellCommand" &&
+    capabilities.preSkillShellCommand !== undefined &&
+    capabilities.preSkillShellCommand !== "supported"
+  )
+    return false
   const unsupported = new Set(agent.unsupportedEvents ?? [])
   return !unsupported.has(canonicalEvent) && canonicalEvent in agent.eventMap
 }
@@ -48,7 +60,8 @@ function buildDispatchEntry(
     agent.id === "codex" && eventName === "SessionEnd"
       ? Math.min(3, dispatchTimeoutSeconds(canonicalEvent))
       : dispatchTimeoutSeconds(canonicalEvent) * timeoutScale
-  const cmd = `command -v swiz >/dev/null 2>&1 || exit 0; swiz dispatch --agent ${agent.id} ${canonicalEvent} ${eventName}`
+  const missingBinaryExit = canonicalEvent === "preSkillShellCommand" ? 1 : 0
+  const cmd = `command -v swiz >/dev/null 2>&1 || exit ${missingBinaryExit}; swiz dispatch --agent ${agent.id} ${canonicalEvent} ${eventName}`
   return { eventName, timeout, cmd }
 }
 
@@ -71,7 +84,8 @@ function addAdditionalDispatchEntries(
 function addDispatchEntries(
   agent: AgentDef,
   merged: Record<string, unknown[]>,
-  wrapEntry: (cmd: string, timeout: number, eventName: string) => unknown
+  wrapEntry: (cmd: string, timeout: number, eventName: string) => unknown,
+  capabilities: AgentInstallCapabilities = {}
 ): void {
   const seenEvents = new Set<string>()
   // Build the manifest for the *target* agent so a Claude shell installing
@@ -81,7 +95,7 @@ function addDispatchEntries(
     if (group.scheduled || seenEvents.has(group.event)) continue
     if (group.hooks.length === 0) continue
     seenEvents.add(group.event)
-    if (!supportsAgentEvent(agent, group.event)) continue
+    if (!supportsAgentEvent(agent, group.event, capabilities)) continue
     const { eventName, timeout, cmd } = buildDispatchEntry(agent, group.event)
     if (!merged[eventName]) merged[eventName] = []
     merged[eventName]!.push(wrapEntry(cmd, timeout, eventName))
@@ -92,17 +106,40 @@ function addDispatchEntries(
 
 function mergeNestedConfig(
   agent: AgentDef,
-  existingHooks: Record<string, any>
+  existingHooks: Record<string, any>,
+  capabilities: AgentInstallCapabilities
 ): Record<string, unknown[]> {
   const merged: Record<string, unknown[]> = {}
   for (const [event, groups] of Object.entries(existingHooks)) {
     if (!Array.isArray(groups)) continue
+    if (
+      agent.id === "claude" &&
+      event === PRE_SKILL_SHELL_COMMAND &&
+      capabilities.preSkillShellCommand === "unknown"
+    ) {
+      merged[event] = groups
+      continue
+    }
     const userGroups = stripManagedFromNestedGroups(groups)
     if (userGroups.length > 0) merged[event] = userGroups
   }
-  addDispatchEntries(agent, merged, (cmd, timeout) => ({
-    hooks: [{ type: "command", command: cmd, timeout, statusMessage: "Swizzling..." }],
-  }))
+  addDispatchEntries(
+    agent,
+    merged,
+    (cmd, timeout, eventName) => ({
+      ...(eventName === PRE_SKILL_SHELL_COMMAND ? { matcher: "Bash|PowerShell" } : {}),
+      hooks: [
+        {
+          type: "command",
+          command: cmd,
+          timeout,
+          statusMessage: "Swizzling...",
+          ...(eventName === PRE_SKILL_SHELL_COMMAND ? { onFailure: "block" } : {}),
+        },
+      ],
+    }),
+    capabilities
+  )
   return merged
 }
 
@@ -153,11 +190,12 @@ function mergeLifecycleConfig(
 
 export function mergeConfig(
   agent: AgentDef,
-  existingHooks: Record<string, any>
+  existingHooks: Record<string, any>,
+  capabilities: AgentInstallCapabilities = {}
 ): Record<string, unknown[]> {
   switch (agent.configStyle) {
     case "nested":
-      return mergeNestedConfig(agent, existingHooks)
+      return mergeNestedConfig(agent, existingHooks, capabilities)
     case "flat-lifecycle":
       return mergeLifecycleConfig(agent, existingHooks)
     default:
