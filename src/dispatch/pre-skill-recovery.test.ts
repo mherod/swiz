@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { daemonDispatchPolicy, resetDaemonBackoff, tryDaemonDispatch } from "./daemon-client.ts"
 import {
   assertNormalizedDispatchPayload,
@@ -10,7 +10,16 @@ import { formatRecoveryOutput } from "./recovery-output.ts"
 const canonical = "preSkillShellCommand"
 const native = "PreSkillShellCommand"
 
-beforeEach(resetDaemonBackoff)
+const originalNoDaemon = process.env.SWIZ_NO_DAEMON
+beforeEach(() => {
+  delete process.env.SWIZ_NO_DAEMON
+  resetDaemonBackoff()
+})
+afterEach(() => {
+  if (originalNoDaemon === undefined) delete process.env.SWIZ_NO_DAEMON
+  else process.env.SWIZ_NO_DAEMON = originalNoDaemon
+  resetDaemonBackoff()
+})
 
 function expectDenied(output: Record<string, any>): void {
   expect(output.hookSpecificOutput).toMatchObject({
@@ -73,10 +82,15 @@ describe("PreSkill dispatch boundaries", () => {
     {},
     { systemMessage: "unknown event" },
   ])("rejects an unchecked old-daemon answer %j", async (response) => {
+    let requests = 0
     const result = await tryDaemonDispatch(canonical, native, "{}", {
       circuitPath: null,
-      fetch: async () => Response.json(response),
+      fetch: async () => {
+        requests++
+        return Response.json(response)
+      },
     })
+    expect(requests).toBe(1)
     expect(result.kind).toBe("unavailable")
   })
 
@@ -91,10 +105,15 @@ describe("PreSkill dispatch boundaries", () => {
     },
     { continue: false, stopReason: "Stop the skill." },
   ])("accepts a checked native daemon response %j", async (response) => {
+    let requests = 0
     const result = await tryDaemonDispatch(canonical, native, "{}", {
       circuitPath: null,
-      fetch: async () => Response.json(response),
+      fetch: async () => {
+        requests++
+        return Response.json(response)
+      },
     })
+    expect(requests).toBe(1)
     expect(result).toEqual({ kind: "response", response })
   })
 })
