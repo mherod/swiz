@@ -96,28 +96,34 @@ describe("shared daemon transport", () => {
 
   test("the deadline covers a response body that stalls after successful headers", async () => {
     let bodyStarted = false
-    const server = Bun.serve({
-      port: 0,
-      fetch() {
+    let bodyAborted = false
+    const result = await tryDaemonDispatch("preToolUse", "PreToolUse", "{}", {
+      timeoutMs: 250,
+      // Deliver headers immediately so connection scheduling cannot consume the
+      // budget before the stalled-body behavior under test starts.
+      fetch: async (_url, { signal }) => {
         return new Response(
           new ReadableStream({
             start(controller) {
               bodyStarted = true
               controller.enqueue(new TextEncoder().encode('{"reason":'))
+              signal!.addEventListener(
+                "abort",
+                () => {
+                  bodyAborted = true
+                  controller.error(signal!.reason)
+                },
+                { once: true }
+              )
             },
           }),
           { headers: { "Content-Type": "application/json" } }
         )
       },
     })
-    process.env.SWIZ_DAEMON_PORT = String(server.port)
-    try {
-      const result = await tryDaemonDispatch("preToolUse", "PreToolUse", "{}", { timeoutMs: 250 })
-      expect(bodyStarted).toBe(true)
-      expect(result).toEqual({ kind: "timeout" })
-    } finally {
-      await server.stop(true)
-    }
+    expect(bodyStarted).toBe(true)
+    expect(bodyAborted).toBe(true)
+    expect(result).toEqual({ kind: "timeout" })
   })
 
   test("a request that never receives headers reports timeout", async () => {
