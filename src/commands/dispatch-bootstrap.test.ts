@@ -228,6 +228,7 @@ spyOn(execution, "executeDispatch").mockImplementation(async (request) => {
           env: {
             ...process.env,
             HOME: tempDir,
+            TMPDIR: tempDir,
             SWIZ_DIRECT: "1",
             SWIZ_NO_DAEMON: "",
             SWIZ_DAEMON_PORT: String(server.port),
@@ -281,6 +282,7 @@ spyOn(execution, "executeDispatch").mockImplementation(async (request) => {
         env: {
           ...process.env,
           HOME: tempDir,
+          TMPDIR: tempDir,
           SWIZ_DIRECT: "1",
           // CI sets SWIZ_NO_DAEMON=1, which would skip the daemon path under test.
           SWIZ_NO_DAEMON: "",

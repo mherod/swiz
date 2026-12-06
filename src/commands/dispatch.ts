@@ -228,9 +228,13 @@ function buildDispatchFailureFallback(
   logPath: string
 ): Record<string, any> {
   const { message } = describeDispatchFailure(err)
+  const outcome =
+    daemonDispatchPolicy(canonicalEvent).timeoutFallback === "block"
+      ? "Blocked by fallback"
+      : "Allowed by fallback"
   const systemMessage =
     `Dispatch runtime failure in ${canonicalEvent}. ` +
-    `Allowed by fallback; details captured in ${logPath}.`
+    `${outcome}; details captured in ${logPath}.`
   if (isStopLikeEvent(canonicalEvent)) {
     return {
       continue: true,
@@ -469,9 +473,13 @@ async function dispatchPreparedRequest(prepared: PreparedDispatch): Promise<void
     return
   }
   if (daemonResponse.kind === "timeout") {
+    const outcome =
+      daemonDispatchPolicy(timing.canonicalEvent).timeoutFallback === "block"
+        ? "blocking the unchecked injected command"
+        : "allowing without local re-run"
     process.stderr.write(
       `swiz daemon did not answer ${timing.canonicalEvent} within ` +
-        `${daemonClientTimeoutMs(timing.canonicalEvent, payloadStr)}ms; allowing without local re-run\n`
+        `${daemonClientTimeoutMs(timing.canonicalEvent, payloadStr)}ms; ${outcome}\n`
     )
     writeResponse(
       guidance ??
@@ -532,7 +540,8 @@ async function runReplayMode(args: string[]): Promise<boolean> {
     canonicalEvent === "preToolUse" && isSkillMdOnlyFileEditPayload(toolName, payload)
       ? []
       : manifest.filter(
-          (group) => group.event === canonicalEvent && groupMatches(group, toolName, trigger)
+          (group) =>
+            group.event === canonicalEvent && groupMatches(group, toolName, trigger, payload)
         )
   const filteredGroups = await applyHookSettingFilters(matchingGroups, payload)
   const tReplay = performance.now()
@@ -655,7 +664,7 @@ async function handleDispatchCommandFailure(args: string[], err: unknown): Promi
   stderrLog(
     "dispatch command fail-open reporting",
     `Dispatch failed for ${context.scope}: ${message}. ` +
-      `Falling back to allow and capturing details in ${logPath}`
+      `Falling back to ${daemonDispatchPolicy(context.canonicalEvent).timeoutFallback === "block" ? "block" : "allow"} and capturing details in ${logPath}`
   )
   await writeDispatchFailureResponse(context, err, logPath)
   process.exitCode = 0

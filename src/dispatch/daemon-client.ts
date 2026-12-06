@@ -50,9 +50,12 @@ export function daemonDispatchPolicy(
   payloadStr?: string
 ): {
   timeoutMs: number
-  timeoutFallback: "local" | "allow"
+  timeoutFallback: "local" | "allow" | "block"
 } {
   const budgetMs = dispatchTimeoutSeconds(canonicalEvent) * 1000
+  if (canonicalEvent === "preSkillShellCommand") {
+    return { timeoutMs: Math.max(1000, budgetMs - 3000), timeoutFallback: "block" }
+  }
   const keepsChecks =
     canonicalEvent === "stop" ||
     canonicalEvent === "subagentStop" ||
@@ -95,6 +98,14 @@ function normalizeDaemonResponse(value: unknown): Record<string, any> {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid daemon dispatch response")
   return value as Record<string, any>
+}
+
+/** An older daemon returns an empty pass for unknown events; require this event's contract. */
+function supportsPreSkillResponse(canonicalEvent: string, response: Record<string, any>): boolean {
+  if (canonicalEvent !== "preSkillShellCommand") return true
+  if (response.continue === false) return true
+  if (response.hookSpecificOutput?.permissionDecision === "deny") return true
+  return response.hookSpecificOutput?.hookEventName === "PreSkillShellCommand"
 }
 
 // ─── Cross-process circuit breaker ─────────────────────────────────────────
@@ -247,9 +258,11 @@ async function requestDaemonDispatch(
     }
     // Keep the deadline active while reading the response body as well as its headers.
     const value: unknown = await response.json()
+    const parsed = normalizeDaemonResponse(value)
+    if (!supportsPreSkillResponse(canonicalEvent, parsed)) return { kind: "unavailable" }
     return {
       kind: "response",
-      response: normalizeDaemonResponse(value),
+      response: parsed,
     }
   } catch {
     lastDaemonFailureAt = Date.now()

@@ -9,8 +9,13 @@ export async function formatRecoveryOutput(
   // Keep the ordinary thin transport free of the schema and manifest graph.
   const [{ detectCurrentAgentFromHookPayload }, { parseValidatedAgentDispatchWireJson }] =
     await Promise.all([import("../agent-paths.ts"), import("./dispatch-zod-surfaces.ts")])
+  let canonical = response
+  if (canonicalEvent === "preSkillShellCommand") {
+    const { preSkillShellCommandRecoveryOutput } = await import("./pre-skill-shell-command.ts")
+    canonical = preSkillShellCommandRecoveryOutput(response)
+  }
   return parseValidatedAgentDispatchWireJson(
-    response,
+    canonical,
     canonicalEvent,
     hookEventName,
     agentId ?? detectCurrentAgentFromHookPayload(payload)?.id

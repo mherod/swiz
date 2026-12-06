@@ -222,11 +222,14 @@ async function runLocalFallbackWithinBudget(
     }
   }
   const identityFallback = unverifiedIdentityResponse(canonicalEvent, JSON.stringify(payload))
+  const blocksFailure = daemonDispatchPolicy(canonicalEvent).timeoutFallback === "block"
   process.stderr.write(
     `swiz local dispatch for ${canonicalEvent} exceeded its remaining ${Math.round(remainingMs)}ms; ` +
-      (identityFallback
-        ? "allowing fail-open after identity timeout\n"
-        : "allowing without waiting further\n")
+      (blocksFailure
+        ? "blocking the unchecked injected command\n"
+        : identityFallback
+          ? "allowing fail-open after identity timeout\n"
+          : "allowing without waiting further\n")
   )
   const { didWriteDispatchResponse } = await import("../dispatch/cli-output.ts")
   if (!didWriteDispatchResponse()) {
@@ -263,9 +266,11 @@ async function failOpen(
     await appendFile(logPath, detail)
   } catch {}
 
+  const blocksFailure = daemonDispatchPolicy(canonicalEvent).timeoutFallback === "block"
+  const outcome = blocksFailure ? "Blocked by fallback" : "Allowed by fallback"
   const systemMessage =
     `Dispatch runtime failure in ${canonicalEvent}. ` +
-    `Allowed by fallback; details captured in ${logPath}.`
+    `${outcome}; details captured in ${logPath}.`
   const response = supportsHookSpecificOutput(canonicalEvent)
     ? {
         systemMessage,
@@ -277,7 +282,7 @@ async function failOpen(
     : { systemMessage: `${systemMessage} Dispatch failed: ${message}. See ${logPath}.` }
   process.stderr.write(
     `Dispatch failed for dispatch ${canonicalEvent}: ${message}. ` +
-      `Falling back to allow and capturing details in ${logPath}\n`
+      `Falling back to ${blocksFailure ? "block" : "allow"} and capturing details in ${logPath}\n`
   )
   const native = await formatRecoveryOutput(
     response,
@@ -343,11 +348,15 @@ async function writeDaemonTimeout(
   payload: Record<string, any>,
   skipped?: boolean
 ): Promise<void> {
+  const outcome =
+    daemonDispatchPolicy(canonicalEvent).timeoutFallback === "block"
+      ? "blocking the unchecked injected command"
+      : "allowing without local re-run"
   process.stderr.write(
     skipped
       ? `swiz daemon timed out on a recent dispatch; skipping it for ${canonicalEvent} ` +
-          "and allowing without local re-run\n"
-      : `swiz daemon did not answer ${canonicalEvent} within ${daemonClientTimeoutMs(canonicalEvent, JSON.stringify(payload))}ms; allowing without local re-run\n`
+          `and ${outcome}\n`
+      : `swiz daemon did not answer ${canonicalEvent} within ${daemonClientTimeoutMs(canonicalEvent, JSON.stringify(payload))}ms; ${outcome}\n`
   )
   const response =
     guidance ?? (await formatRecoveryOutput({}, canonicalEvent, hookEventName, payload))
@@ -364,9 +373,10 @@ async function dispatchWithinBudget(
   const payloadStr = JSON.stringify(payload)
   const budgetMs = daemonClientTimeoutMs(canonicalEvent, payloadStr)
   // Identity verification shares one deadline across startup, transport, and local fallback.
-  const deadline = identityHookApplies(canonicalEvent, payloadStr)
-    ? processStartedAt + budgetMs
-    : null
+  const deadline =
+    canonicalEvent === "preSkillShellCommand" || identityHookApplies(canonicalEvent, payloadStr)
+      ? processStartedAt + budgetMs
+      : null
   const timeLeft = () =>
     deadline === null ? budgetMs : Math.max(0, Math.ceil(deadline - performance.now()))
   const timeoutMs = timeLeft()
@@ -384,7 +394,7 @@ async function dispatchWithinBudget(
     }
     if (
       result.kind === "timeout" &&
-      daemonDispatchPolicy(canonicalEvent).timeoutFallback === "allow"
+      daemonDispatchPolicy(canonicalEvent).timeoutFallback !== "local"
     ) {
       await writeDaemonTimeout(canonicalEvent, hookEventName, guidance, payload, result.skipped)
       return

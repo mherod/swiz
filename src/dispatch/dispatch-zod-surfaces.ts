@@ -36,6 +36,10 @@ import { formatCodexHookOutput } from "./codex-output.ts"
 import { formatCursorHookOutput } from "./cursor-output.ts"
 import { stripInternalDispatchFields } from "./dispatch-wire.ts"
 import { formatGeminiHookOutput } from "./gemini-output.ts"
+import {
+  formatPreSkillShellCommandWireOutput,
+  preSkillShellCommandInputSchema,
+} from "./pre-skill-shell-command.ts"
 import { isStopLikeDispatchEvent } from "./stop-response.ts"
 
 /** Top-level dispatch stdin must be a JSON object (not array/primitive). */
@@ -49,6 +53,7 @@ const fallbackInboundSchema = dispatchInboundObjectSchema
  */
 export const DISPATCH_CANONICAL_INBOUND_SCHEMAS: Record<string, z.ZodType<Record<string, any>>> = {
   preToolUse: toolHookInputSchema as z.ZodType<Record<string, any>>,
+  preSkillShellCommand: preSkillShellCommandInputSchema,
   postToolUse: postToolUseHookInputSchema as z.ZodType<Record<string, any>>,
   postToolUseFailure: postToolUseFailureHookInputSchema as z.ZodType<Record<string, any>>,
   stop: stopHookInputSchema as z.ZodType<Record<string, any>>,
@@ -173,6 +178,10 @@ export function coerceDispatchAgentEnvelopeInPlace(
   _hookEventName: string,
   agentId?: string | null
 ): void {
+  if (canonicalEvent === "preSkillShellCommand") {
+    replaceAgentKeysWithParsed(response, parsePreSkillWireOutput(response))
+    return
+  }
   if (typeof response.error === "string" && response.error.length > 0) {
     return
   }
@@ -191,6 +200,11 @@ export function coerceDispatchAgentEnvelopeInPlace(
   }
 }
 
+function parsePreSkillWireOutput(response: Record<string, any>): Record<string, any> {
+  const formatted = formatPreSkillShellCommandWireOutput(stripInternalDispatchFields(response))
+  return hookOutputSchema.parse(sanitizeHookOutputForAgent(formatted, "claude"))
+}
+
 /** Agent-visible JSON for HTTP/stdout — strip internals then parse to enforce schema. */
 export function parseValidatedAgentDispatchWireJson(
   response: Record<string, any>,
@@ -198,6 +212,7 @@ export function parseValidatedAgentDispatchWireJson(
   hookEventName: string,
   agentId?: string | null
 ): Record<string, any> {
+  if (canonicalEvent === "preSkillShellCommand") return parsePreSkillWireOutput(response)
   if (typeof response.error === "string" && response.error.length > 0) {
     return z.object({ error: z.string().min(1) }).parse(stripInternalDispatchFields(response))
   }

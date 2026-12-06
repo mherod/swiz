@@ -83,3 +83,26 @@ export function formatPreSkillShellCommandOutput(output: Record<string, any>): R
       : {}),
   }
 }
+
+/** Event-tagged passes distinguish current dispatchers from an older daemon's empty reply. */
+export function formatPreSkillShellCommandWireOutput(
+  output: Record<string, any>
+): Record<string, any> {
+  const result = formatPreSkillShellCommandOutput(output)
+  if (result.continue !== false) {
+    result.hookSpecificOutput ??= { hookEventName: PRE_SKILL_SHELL_COMMAND }
+  }
+  return result
+}
+
+export function preSkillShellCommandRecoveryOutput(
+  output: Record<string, any>
+): Record<string, any> {
+  if (output.continue === false) return formatPreSkillShellCommandOutput(output)
+  const detail = [output.hookSpecificOutput?.additionalContext, output.systemMessage].find(
+    (value) => typeof value === "string" && value.trim()
+  )
+  return preSkillShellCommandDeny(
+    `Swiz could not complete injected-command checks. ${responseReason(output, detail ?? "Retry after the hook service is available.")}`
+  )
+}

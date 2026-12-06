@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { useTempDir } from "../utils/test-utils.ts"
 
 // PROCESS_CONTRACT_TEST: verifies dispatch stdin timeouts, fallbacks, daemon routing, and replay.
 let cliQueue: Promise<void> = Promise.resolve()
+const transportTemp = useTempDir("swiz-dispatch-transport-")
 
 async function runCliSerialized<T>(run: () => Promise<T>): Promise<T> {
   const previous = cliQueue
@@ -36,6 +38,7 @@ async function dispatch(
 }> {
   return await runCliSerialized(async () => {
     const hookEventName = event === "preToolUse" ? "PreToolUse" : event === "stop" ? "Stop" : event
+    const transportDir = await transportTemp.create()
 
     const proc = Bun.spawn(["bun", "run", "index.ts", "dispatch", event, hookEventName], {
       stdin: "pipe",
@@ -43,6 +46,8 @@ async function dispatch(
       stderr: "pipe",
       env: {
         ...process.env,
+        HOME: transportDir,
+        TMPDIR: transportDir,
         SWIZ_DIRECT: "1",
         SWIZ_NO_DAEMON: "1",
         SWIZ_TEST_HOOK_TIMEOUT_SEC: "15",
@@ -376,11 +381,13 @@ describe("dispatch routing", () => {
   }, 30_000)
 
   test("sanitizes Codex-unsupported preToolUse allow fields returned by daemon", async () => {
+    let dispatchHits = 0
     const server = Bun.serve({
       port: 0,
       async fetch(req) {
         const url = new URL(req.url)
         if (url.pathname === "/dispatch" && req.method === "POST") {
+          dispatchHits++
           return Response.json({
             suppressOutput: true,
             hookSpecificOutput: {
@@ -416,6 +423,7 @@ describe("dispatch routing", () => {
       )
 
       expect(result.exitCode).toBe(0)
+      expect(dispatchHits, result.stderr).toBe(1)
       expect(result.parsed?.hookSpecificOutput?.additionalContext).toContain("daemon hint")
       expect(result.stdout).not.toContain("permissionDecision")
       expect(result.stdout).not.toContain("suppressOutput")
@@ -473,6 +481,7 @@ describe("dispatch routing", () => {
 
     try {
       await runCliSerialized(async () => {
+        const transportDir = await transportTemp.create()
         const proc = Bun.spawn(
           ["bun", "run", "index.ts", "dispatch", "--agent", "claude", "preToolUse", "PreToolUse"],
           {
@@ -481,6 +490,8 @@ describe("dispatch routing", () => {
             stderr: "pipe",
             env: {
               ...process.env,
+              HOME: transportDir,
+              TMPDIR: transportDir,
               SWIZ_DIRECT: "1",
               SWIZ_NO_DAEMON: undefined,
               SWIZ_DAEMON_PORT: String(server.port),
