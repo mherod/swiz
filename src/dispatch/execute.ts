@@ -575,7 +575,9 @@ async function resolveFilteredGroups(
   }
 
   const eventGroups = combinedManifest.filter((g) => g.event === ctx.canonicalEvent)
-  const matchingGroups = eventGroups.filter((g) => groupMatches(g, ctx.toolName, ctx.trigger))
+  const matchingGroups = eventGroups.filter((g) =>
+    groupMatches(g, ctx.toolName, ctx.trigger, ctx.payload)
+  )
   const filteredGroups = await applyHookSettingFilters(
     matchingGroups,
     ctx.payload,

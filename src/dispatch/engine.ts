@@ -32,6 +32,11 @@ import { hasNonEmptyHookOutput, messageFromUnknownError } from "../utils/hook-js
 import { getHookSpecificOutput } from "../utils/hook-specific-output.ts"
 import { spawnWithTimeout } from "../utils/process-utils.ts"
 import { isWithinCooldown, markHookCooldown } from "./filters.ts"
+import {
+  projectMonitorBashPayload,
+  restrictMonitorBashOutput,
+  usesMonitorBashAlias,
+} from "./monitor-shell.ts"
 import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "./timeouts.ts"
 import { getWorkerPool } from "./worker-pool.ts"
 import {
@@ -271,13 +276,17 @@ export function toolMatchesToken(toolName: string, token: string): boolean {
 export function groupMatches(
   group: HookGroup,
   toolName: string | undefined,
-  trigger: string | undefined
+  trigger: string | undefined,
+  payload?: Record<string, any>
 ): boolean {
   if (!group.matcher) return true
   // SessionStart uses trigger types (startup/compact) not tool names
   if (trigger !== undefined) return group.matcher === trigger
   if (!toolName) return false
-  return group.matcher.split("|").some((part) => toolMatchesToken(toolName, part.trim()))
+  return (
+    group.matcher.split("|").some((part) => toolMatchesToken(toolName, part.trim())) ||
+    usesMonitorBashAlias(group.matcher, payload)
+  )
 }
 
 // ─── Hook execution ─────────────────────────────────────────────────────────
@@ -851,12 +860,15 @@ export async function runEntry(
   log(`   → ${formatHookTarget(id, matcher)}`)
 
   let result: { parsed: Record<string, any> | null; execution: HookExecution }
+  const monitorProjection = projectMonitorBashPayload(payloadStr, matcher)
+  const hookPayloadStr = monitorProjection ?? payloadStr
 
   if (isInlineHookDef(hook)) {
-    result = await runInlineHook(hook.hook, payloadStr, signal)
+    result = await runInlineHook(hook.hook, hookPayloadStr, signal)
   } else {
-    result = await runHook(hook.file, payloadStr, hook.timeout, signal, spawnCtx)
+    result = await runHook(hook.file, hookPayloadStr, hook.timeout, signal, spawnCtx)
   }
+  result.parsed = restrictMonitorBashOutput(result.parsed, monitorProjection !== null)
 
   // Self-repair: when a hook errors and the current Edit/Write targets the
   // hook's own source file, allow the edit through so the fix can be applied.
@@ -923,17 +935,21 @@ function scheduleAsyncHookEntry(
   }
 }
 
+interface AsyncHookEntry extends HookEntry {
+  id: string
+}
+
 async function filterEligibleAsyncEntries(
-  asyncEntries: Array<{ hook: HookDef; id: string }>,
+  asyncEntries: AsyncHookEntry[],
   signal?: AbortSignal
-): Promise<Array<{ hook: HookDef; id: string }>> {
+): Promise<AsyncHookEntry[]> {
   const conditionResults = await Promise.all(
     asyncEntries.map(({ hook }) =>
       evalCondition(isInlineHookDef(hook) ? hook.hook.condition : hook.condition)
     )
   )
 
-  const eligible: Array<{ hook: HookDef; id: string }> = []
+  const eligible: AsyncHookEntry[] = []
   for (let i = 0; i < asyncEntries.length; i++) {
     const entry = asyncEntries[i]!
     if (!conditionResults[i]) {
@@ -972,9 +988,12 @@ export async function launchAsyncHooks(
   } = {}
 ): Promise<void> {
   const { spawnCtx, workerPoolProvider = getWorkerPool } = options
-  type AsyncEntry = { hook: HookDef; id: string }
-  const asyncEntries: AsyncEntry[] = groups.flatMap((group) =>
-    group.hooks.filter(isAsyncFireAndForgetHook).map((h) => ({ hook: h, id: hookIdentifier(h) }))
+  const asyncEntries: AsyncHookEntry[] = groups.flatMap((group) =>
+    group.hooks.filter(isAsyncFireAndForgetHook).map((h) => ({
+      hook: h,
+      id: hookIdentifier(h),
+      matcher: group.matcher,
+    }))
   )
   if (asyncEntries.length === 0) return
 
@@ -984,8 +1003,9 @@ export async function launchAsyncHooks(
   const promises: Promise<void>[] = []
   const pool = initWorkerPoolIfNeeded(daemonContext, eligibleEntries, workerPoolProvider)
 
-  for (const { hook } of eligibleEntries) {
-    scheduleAsyncHookEntry(hook, payloadStr, {
+  for (const { hook, matcher } of eligibleEntries) {
+    const hookPayloadStr = projectMonitorBashPayload(payloadStr, matcher) ?? payloadStr
+    scheduleAsyncHookEntry(hook, hookPayloadStr, {
       pool,
       daemonContext,
       signal,

@@ -18,6 +18,12 @@ Ordinary advice does not grant permission. A denial wins over an argument rewrit
 
 An explicit universal stop (`continue: false`) must not accidentally become a request for another turn. Cursor and Antigravity adapters distinguish this from a hook blocking the agent's attempt to finish.
 
+### Claude Code
+
+`PermissionRequest` accepts all six permission-suggestion variants: adding, replacing or removing rules, changing mode, and adding or removing directories. Validation preserves suggestion metadata without approving or applying it.
+
+For shell `Monitor` calls, Bash-matched handlers run on a per-handler Bash projection during `PreToolUse` and `PermissionRequest`. Bash-derived approvals and input rewrites are discarded; pre-tool denials and approval requests remain effective. Explicit `Monitor` and unmatched handlers retain the native payload and output semantics. WebSocket monitors and post-tool events do not use the Bash alias. These boundaries follow [Claude's hook reference](https://code.claude.com/docs/en/hooks).
+
 ### Codex
 
 Swiz removes fields that Codex parses but does not support on `PreToolUse`, including `continue`, `stopReason`, and `suppressOutput`. Canonical `ask` becomes a denial with an approval explanation. Rewrites retain explicit allow. `PermissionRequest` uses its separate nested `decision: { behavior, message? }`; advice leaves approval undecided, and a canonical denial becomes native `behavior: "deny"`. Reserved permission fields are rejected. These distinctions follow the [Codex hook contract](https://learn.chatgpt.com/docs/hooks).
