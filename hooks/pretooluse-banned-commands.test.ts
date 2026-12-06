@@ -1429,10 +1429,20 @@ describe("pretooluse-banned-commands", () => {
       }
     })
 
+    test("allows append to a fresh private report for shells with noclobber", async () => {
+      const report = join(await tmp.create(), "branch inventory.json")
+      await (await open(report, "wx", 0o600)).close()
+      const command = `bun inventory.mjs --json >> '${report}'`
+      expect((await runHook(command)).decision).toBeUndefined()
+      await Bun.write(report, "first report")
+      expect((await runHook(command)).decision).toBe("deny")
+    })
+
     test("offers stdout or read-only inventory when the output path cannot be checked", async () => {
       const result = await runHook('bun inventory.mjs > "$INVENTORY_REPORT"')
       expect(result.decision).toBe("deny")
       expect(result.reason).toContain("mktemp")
+      expect(result.reason).toContain("noclobber")
       expect(result.reason).toContain("read-only fallback")
     })
 
@@ -1460,7 +1470,8 @@ describe("pretooluse-banned-commands", () => {
         `bun inventory.mjs > '${dir}/../${dir.split("/").at(-1)}/fresh.json'`,
         `bun inventory.mjs > "${report}" > other.json`,
         `bun inventory.mjs > other.json; echo status > '${report}'`,
-        `bun inventory.mjs >> '${report}'`,
+        `bun inventory.mjs >> '${symlinked}'`,
+        `bun inventory.mjs >| '${report}'`,
         'bun inventory.mjs > "$REPORT"',
       ]) {
         expect((await runHook(command)).decision).toBe("deny")

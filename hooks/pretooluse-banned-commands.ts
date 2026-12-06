@@ -334,7 +334,7 @@ function isPrivateEmptyFile(file: Stats): boolean {
 
 /** A single stdout redirect to a literal, preallocated report (e.g. a path from mktemp). */
 async function isFreshQuotedTempReport(command: string, cwd: string): Promise<boolean> {
-  const target = /^[^<>&|;()`\\#\r\n]*[ \t]>[ \t]*(["'])(\/[\w./ -]+)\1[ \t]*$/.exec(command)?.[2]
+  const target = /^[^<>&|;()`\\#\r\n]*[ \t]>>?[ \t]*(["'])(\/[\w./ -]+)\1[ \t]*$/.exec(command)?.[2]
   const root = target && SAFE_TEMP_PREFIXES.find((prefix) => target.startsWith(prefix))
   if (!target || !root || target.split("/").includes("..")) return false
   try {
@@ -426,7 +426,7 @@ function buildShellToolRules(payload: Record<string, unknown>): Rule[] {
     {
       match: isShellFileWrite,
       message:
-        "Do not use shell redirects (`>`, `>>`, `>|`, `&>`, `&>>`, `N>`, `N>>`) or `tee` to write files. These produce unreviewed, out-of-band changes.\n\nUse the Edit or Write tools instead:\n  • Write tool: create or overwrite a file with specific content\n  • Edit tool:  modify an existing file with targeted changes\n\nFor a generated report, use stdout or a single stdout redirect to the literal path of an empty private file from mktemp. If an inventory result is unavailable, use the workflow's read-only fallback before acting.\n\nSafe fd-to-fd redirects (`2>&1`, `>&2`) and output to `/dev/null` are still allowed.",
+        "Do not use shell redirects (`>`, `>>`, `>|`, `&>`, `&>>`, `N>`, `N>>`) or `tee` to write files. These produce unreviewed, out-of-band changes.\n\nUse the Edit or Write tools instead:\n  • Write tool: create or overwrite a file with specific content\n  • Edit tool:  modify an existing file with targeted changes\n\nFor a generated report, use stdout or append once (`>>`) to the quoted literal path of an empty private file from mktemp. This works with noclobber enabled. If an inventory result is unavailable, use the workflow's read-only fallback before acting.\n\nSafe fd-to-fd redirects (`2>&1`, `>&2`) and output to `/dev/null` are still allowed.",
     },
     {
       match: isDestructiveDelete,
