@@ -2,7 +2,8 @@
 
 import { shutdownSignalsClaimed } from "./src/shutdown-claim.ts"
 
-const CLI_PROCESS_STARTED_AT = performance.now()
+// Bun's monotonic clock starts at process launch, before preloads and static imports.
+const CLI_PROCESS_STARTED_AT = 0
 
 // Guard: require invocation via the globally linked `swiz` command.
 // The shell sets process.env._ to the command that was actually executed.

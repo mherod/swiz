@@ -345,8 +345,8 @@ export async function tryDaemonDispatch(
   const inBackoff = daemonInBackoff()
   if (inBackoff && !identityHookApplies(canonicalEvent, payloadStr)) return { kind: "unavailable" }
   const circuitPath = resolveCircuitPath(options)
-  const entry = circuitPath ? await enterCircuit(circuitPath) : null
   const transport = createDispatchTransport(canonicalEvent, payloadStr, options)
+  const entry = circuitPath ? await enterCircuit(circuitPath) : null
   const send = async (unavailable?: Record<string, any>): Promise<DaemonDispatchResult> => {
     const result = await requestDaemonDispatch(canonicalEvent, hookEventName, payloadStr, transport)
     if (

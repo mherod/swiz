@@ -6,12 +6,45 @@ import { DISPATCH_TIMEOUTS, dispatchTimeoutSeconds } from "../dispatch/timeouts.
 import { daemonClientTimeoutMs } from "./dispatch-bootstrap.ts"
 
 // PROCESS_CONTRACT_TEST: verifies the dispatch client's timeout fallback (exit code, stdout envelope, stderr notice) at the CLI boundary.
-const indexPath = join(process.cwd(), "index.ts")
+const indexPath = join(import.meta.dir, "../../index.ts")
 const tempDirs: string[] = []
 
 afterAll(async () => {
   await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })))
 })
+
+async function runShellHook(cwd: string, port: number, argv: string[], command = "git push") {
+  const proc = Bun.spawn([process.execPath, ...argv], {
+    cwd,
+    stdin: new Blob([
+      JSON.stringify({
+        session_id: crypto.randomUUID(),
+        cwd,
+        _agent: "claude",
+        tool_name: "Bash",
+        tool_input: { command },
+      }),
+    ]),
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...process.env,
+      HOME: cwd,
+      TMPDIR: cwd,
+      SWIZ_DIRECT: "1",
+      SWIZ_NO_DAEMON: "",
+      SWIZ_DAEMON_PORT: String(port),
+      AI_TEST_NO_BACKEND: "1",
+    },
+  })
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  expect(code, stderr).toBe(0)
+  return { response: JSON.parse(stdout.trim()), stderr }
+}
 
 describe("daemonClientTimeoutMs", () => {
   test("leaves headroom under the agent hook timeout for every event", () => {
@@ -37,12 +70,8 @@ describe("runThinDispatch daemon timeout", () => {
     const tempDir = await mkdtemp(join(tmpdir(), "swiz-identity-fallback-"))
     tempDirs.push(tempDir)
     const preload = join(tempDir, "slow-identity.ts")
-    const entry = join(tempDir, "thin-dispatch.ts")
-    await Bun.write(
-      entry,
-      `import { runThinDispatch } from ${JSON.stringify(join(import.meta.dir, "dispatch-bootstrap.ts"))}
-await runThinDispatch(["preToolUse", "PreToolUse"])`
-    )
+    // Exercise the installed CLI's deadline with a reproducibly slow cold start.
+    const startupDelayMs = daemonDelayMs ? 1_500 : 0
     await Bun.write(
       preload,
       `import { spyOn } from "bun:test"
@@ -53,47 +82,33 @@ spyOn(execution, "executeDispatch").mockImplementation(async () => {
     response: { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Identity remains unverified." } },
     timing: { route: "preToolUse", stages: {}, hookCount: 1 },
   }
-})`
+})
+await Bun.sleep(${startupDelayMs})`
     )
+    let daemonReceivedAt = 0
     const server = Bun.serve({
       port: 0,
       fetch: async () => {
+        daemonReceivedAt = performance.now()
         await Bun.sleep(daemonDelayMs)
         return new Response("unavailable", { status: 503 })
       },
     })
     try {
       const started = performance.now()
-      const proc = Bun.spawn(["bun", "--preload", preload, entry], {
-        cwd: tempDir,
-        stdin: new Blob([
-          JSON.stringify({
-            session_id: crypto.randomUUID(),
-            cwd: tempDir,
-            _agent: "claude",
-            tool_name: "Bash",
-            tool_input: { command: "git push" },
-          }),
-        ]),
-        stdout: "pipe",
-        stderr: "pipe",
-        env: {
-          ...process.env,
-          HOME: tempDir,
-          SWIZ_DIRECT: "1",
-          SWIZ_NO_DAEMON: "",
-          SWIZ_DAEMON_PORT: String(server.port),
-          AI_TEST_NO_BACKEND: "1",
-        },
-      })
-      const [stdout, stderr] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
+      const { response, stderr } = await runShellHook(tempDir, server.port!, [
+        "--preload",
+        preload,
+        indexPath,
+        "dispatch",
+        "--agent",
+        "claude",
+        "preToolUse",
+        "PreToolUse",
       ])
-      await proc.exited
-      expect(proc.exitCode).toBe(0)
+      const elapsedMs = performance.now() - started
+      expect(daemonReceivedAt - started).toBeGreaterThanOrEqual(startupDelayMs)
       expect(stderr).not.toContain("allowing without waiting")
-      const response = JSON.parse(stdout.trim())
       if (daemonDelayMs) {
         expect(response.hookSpecificOutput.permissionDecision).not.toBe("deny")
         expect(response.hookSpecificOutput.additionalContext).toContain("fail-open")
@@ -101,11 +116,69 @@ spyOn(execution, "executeDispatch").mockImplementation(async () => {
       } else {
         expect(response.hookSpecificOutput.permissionDecision).toBe("deny")
       }
-      expect(performance.now() - started).toBeLessThan(11_000)
+      expect(
+        elapsedMs,
+        `Daemon received the request after ${Math.round(daemonReceivedAt - started)}ms. ${stderr}`
+      ).toBeLessThan(dispatchTimeoutSeconds("preToolUse") * 1000)
     } finally {
       await server.stop(true)
     }
   }, 15_000)
+
+  test.each([
+    {
+      name: "bounds a slow identity daemon reply",
+      command: "git push",
+      timeLeft: 1_000,
+      requests: 1,
+    },
+    {
+      name: "skips an identity check whose deadline passed at startup",
+      command: "git push",
+      timeLeft: 0,
+      requests: 0,
+    },
+    {
+      name: "preserves the independent timeout for ordinary hooks",
+      command: "git status",
+      timeLeft: 0,
+      requests: 1,
+    },
+  ])("$name", async ({ command, timeLeft, requests }) => {
+    const dir = await mkdtemp(join(tmpdir(), "swiz-dispatch-deadline-"))
+    tempDirs.push(dir)
+    const entry = join(dir, "entry.ts")
+    const budget = daemonClientTimeoutMs(
+      "preToolUse",
+      JSON.stringify({ tool_name: "Bash", tool_input: { command } })
+    )
+    await Bun.write(
+      entry,
+      `import { runThinDispatch } from ${JSON.stringify(join(import.meta.dir, "dispatch-bootstrap.ts"))}
+await runThinDispatch(["preToolUse", "PreToolUse"], performance.now() - ${budget - timeLeft})`
+    )
+    const daemonReply = { systemMessage: "Daemon completed the check." }
+    let received = 0
+    const server = Bun.serve({
+      port: 0,
+      async fetch() {
+        received++
+        if (timeLeft) await Bun.sleep(timeLeft + 1_000)
+        return Response.json(daemonReply)
+      },
+    })
+    try {
+      const { response } = await runShellHook(dir, server.port!, [entry], command)
+      expect(received).toBe(requests)
+      if (command === "git push")
+        expect(response).toMatchObject({
+          hookSpecificOutput: { additionalContext: expect.stringContaining("fail-open") },
+        })
+      else expect(response).toEqual(daemonReply)
+    } finally {
+      await server.stop(true)
+    }
+  })
 
   for (const [event, hookEventName] of [
     ["stop", "Stop"],
