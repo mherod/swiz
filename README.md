@@ -2,7 +2,7 @@
 
 AI coding agents are capable of impressive things. They're also capable of forgetting to commit, shipping debug statements, ignoring failing CI, losing track of what they were supposed to do, and declaring "task complete" the moment they want to stop. **swiz** is a hook framework that doesn't let them get away with any of it.
 
-One manifest of TypeScript hook scripts gets installed across Claude Code, Cursor, Gemini CLI, Codex CLI, and Antigravity — translating tool names, event names, and config formats automatically so every agent plays by the same rules. The hooks enforce discipline at every stage of the agent loop: before tools run, after they complete, and before the session is allowed to stop.
+One manifest of TypeScript hook scripts gets installed across Claude Code, Cursor, Gemini CLI, Codex CLI, and Antigravity, translating tool names, event names, config formats, and responses. Shared policies run through each agent's supported hook surface: before tools run, after they complete, and when the agent tries to stop.
 
 When `swiz idea` and `swiz continue` are used together, the system can enter a **self-directed loop** — a closed-loop state where the agent's own outputs become the next inputs, expanding the project without external prompts. See [docs/ai-providers.md](docs/ai-providers.md#self-directed-loop) for the canonical terminology.
 
@@ -34,7 +34,9 @@ Tool completes         →  posttooluse-* hooks validate results, remind about t
 Agent tries to stop    →  stop-* hooks audit the full session state and block if anything is unresolved
 ```
 
-Hooks communicate back using **polyglot JSON** — a single output format that every supported agent understands. A hook script written once works identically whether it was triggered by Claude, Cursor, Gemini, Codex, or Antigravity.
+Hook scripts return a **canonical JSON response**. At the dispatch boundary, swiz translates it into the calling agent's native response format. Permission decisions, rewritten arguments, context, and stop behaviour differ between hosts; the [hook compatibility guide](docs/agent-hook-compatibility.md) records those differences.
+
+For example, a hook can return this internal denial:
 
 ```json
 {
@@ -46,16 +48,15 @@ Hooks communicate back using **polyglot JSON** — a single output format that e
 
 ## The Agent Ecosystem
 
-swiz supports every agent that has a hook system, with automatic translation of tool names and event names from a single canonical manifest:
+swiz supports the following agents, translating tool names, event names, and responses from a single canonical manifest:
 
-| Agent       | Config Path               | Status                                                                                                                                                                                                    |
-|-------------|---------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Claude Code | `~/.claude/settings.json` | Full support — nested matcher groups, all 5 event types                                                                                                                                                   |
-| Cursor IDE  | `~/.cursor/hooks.json`    | Full support — flat list (`version: 1`), all events                                                                                                                                                       |
-| Cursor CLI  | `~/.cursor/hooks.json`    | Limited — only `beforeShellExecution`/`afterShellExecution` fire. Cursor team confirmed full hook event parity is "in development, no ETA" ([forum thread](https://forum.cursor.com/t/cursor-cli-doesnt-send-all-events-defined-in-hooks/148316)). The canonical swiz workaround is `swiz shim install`, which intercepts shell commands at the `~/.zshenv` layer regardless of which agent is running. Non-shell events (Edit/Write/Read PreToolUse, Stop, SessionStart, UserPromptSubmit) cannot be intercepted under Cursor CLI until upstream ships them — when that happens, update `EVENT_MAP` in `src/agents.ts` and rerun `swiz install`. |
-| Gemini CLI  | `~/.gemini/settings.json` | Full support — nested matcher groups, all 5 event types                                                                                                                                                   |
-| Codex CLI   | `~/.codex/hooks.json`     | Full support — nested matcher groups, shipped events, and transcript-derived awareness of guardian-bound shell escalation requests                                                                        |
-| Antigravity | `~/.gemini/antigravity-cli/hooks.json` | Supported — nested matcher groups under a named `swiz` group; `PreToolUse`/`PostToolUse`/`Stop`/`SessionStart` mapped. Agent detection uses the `--agent antigravity` dispatch flag (no env injection). Tasks use brain `task.md` checklists, so the Task\* governance hooks are skipped. `tool_name` matchers and the `PreInvocation`/`PostInvocation` mapping are pending live payload confirmation. |
+| Agent | Global config path | Integration |
+|-------|--------------------|-------------|
+| Claude Code | `~/.claude/settings.json` | Nested matcher groups; tool, session, compaction, permission, and task lifecycle routes. |
+| Cursor IDE / CLI | `~/.cursor/hooks.json` | Flat lists (`version: 1`); native tool/failure/context responses and shell-specific registrations. Event availability depends on host and version. |
+| Gemini CLI | `~/.gemini/settings.json` | Nested matcher groups; native `BeforeTool`, `AfterTool`, `BeforeAgent`, and `AfterAgent` responses. |
+| Codex CLI | `~/.codex/hooks.json` | Nested matcher groups; public tool, session, compaction, permission, and subagent routes. Only populated routes are installed. |
+| Antigravity | `~/.gemini/config/hooks.json` | Named `swiz` group with nested tool matchers and flat lifecycle handlers: `PreToolUse`, `PostToolUse`, `Stop`, `SessionStart`, and `PreInvocation`. Tasks use brain checklists, so Task* governance hooks are skipped. |
 
 ### Cross-Agent Translation
 
@@ -78,8 +79,8 @@ The canonical manifest uses neutral names. At install time, `agents.ts` translat
 
 | Event             | Claude Code        | Cursor               | Gemini CLI     | Codex CLI                  |
 |-------------------|--------------------|----------------------|----------------|----------------------------|
-| Before tool use   | `PreToolUse`       | `preToolUse`         | `BeforeTool`   | `BeforeToolUse` (internal) |
-| After tool use    | `PostToolUse`      | `postToolUse`        | `AfterTool`    | `AfterToolUse` (internal)  |
+| Before tool use   | `PreToolUse`       | `preToolUse`         | `BeforeTool`   | `PreToolUse`              |
+| After tool use    | `PostToolUse`      | `postToolUse`        | `AfterTool`    | `PostToolUse`             |
 | Stop / completion | `Stop`             | `stop`               | `AfterAgent`   | `Stop`                     |
 | Session start     | `SessionStart`     | `sessionStart`       | `SessionStart` | `SessionStart`             |
 | User prompt       | `UserPromptSubmit` | `beforeSubmitPrompt` | `BeforeAgent`  | `UserPromptSubmit`         |
@@ -104,7 +105,7 @@ Hook scripts span 17 event types. All TypeScript.
 
 `pretooluse-banned-commands.ts` also blocks Chrome DevTools, Playwright, and Puppeteer MCP tool families, directly and through literal Codex `exec` tool calls. Direct browser calls remain checked when MCP skipping or subagent relaxation is enabled. It directs browser automation to `cua_repl`; unrelated tools, textual mentions, and ordinary Playwright test commands remain allowed.
 
-The bundled hooks cover seven events: Stop, PreToolUse, PostToolUse, SessionStart, PreCompact, UserPromptSubmit, and Notification. Five additional events — **SubagentStart**, **SubagentStop**, **TaskCreated**, **TaskCompleted**, and **SessionEnd** — are formally registered in the dispatch system. Claude supports all five; other agents retain their existing event surface. Task lifecycle events update a daemon-owned registry and feed unfinished background work into a non-blocking Stop advisory. For the full picture of which Claude lifecycle events swiz maps versus intentionally leaves reserved (and why), see [docs/lifecycle-event-coverage.md](docs/lifecycle-event-coverage.md).
+The bundled hooks cover tool outcomes, prompts, session startup, compaction, permission requests, notifications, and stopping. **SubagentStart**, **SubagentStop**, **TaskCreated**, **TaskCompleted**, and **SessionEnd** also have canonical dispatch routes. Installation includes only supported routes with handlers; a mapped event with an empty hook list produces no settings entry. Task lifecycle events update a daemon-owned registry and feed unfinished background work into a non-blocking Stop advisory. See [Claude lifecycle coverage](docs/lifecycle-event-coverage.md) and [cross-agent compatibility](docs/agent-hook-compatibility.md) for mapped and reserved events.
 
 ### Stop (29)
 
@@ -401,7 +402,7 @@ swiz install --claude     # Claude Code only
 swiz install --cursor     # Cursor only
 swiz install --gemini     # Gemini CLI only
 swiz install --codex      # Codex CLI only (~/.codex/hooks.json)
-swiz install --antigravity # Antigravity CLI only (~/.gemini/antigravity-cli/hooks.json)
+swiz install --antigravity # Antigravity CLI only (~/.gemini/config/hooks.json)
 swiz install --dry-run    # line-by-line unified diff, no writes
 ```
 
@@ -652,7 +653,7 @@ Package-manager shims resolve the command's target project, including the direct
 
 Shimmed commands: `grep`, `egrep`, `fgrep`, `find`, `sed`, `awk`, `npm`, `npx`, `yarn`, `pnpm`, `node`, `ts-node`, `python`, `python3`, `rm`.
 
-This is the primary workaround for **Cursor CLI**, where only `beforeShellExecution`/`afterShellExecution` events fire — the shim catches everything else at the shell layer.
+The shim provides shell-command enforcement for clients whose native hook coverage is incomplete. It cannot intercept editor tools or replace session, prompt, and stop events. Check the running Cursor host's event support separately.
 
 ### `swiz continue`
 
@@ -1121,7 +1122,7 @@ swiz/
 │       ├── continue.ts       # Resume session with AI-generated next step
 │       └── help.ts           # Usage information
 └── hooks/
-    ├── hook-utils.ts         # Shared utilities: tool equivalence, polyglot output, git/gh, skill checking
+    ├── hook-utils.ts         # Shared utilities: tool equivalence, canonical output, git/gh, skill checking
     ├── shim.sh               # Shell wrapper functions (sourced from profile)
     ├── task-subject-validation.ts  # Shared validation logic
     └── *.ts                  # hook scripts, all TypeScript (see Bundled Hooks above for counts)
@@ -1133,9 +1134,11 @@ Hook scripts use the equivalence sets from `hook-utils.ts` (e.g. `isShellTool("r
 
 ## Known Limitations
 
-**Cursor CLI** — only `beforeShellExecution` and `afterShellExecution` events fire. All other hook events (`preToolUse`, `postToolUse`, `stop`, `sessionStart`, `beforeSubmitPrompt`, etc.) are silently ignored. This means swiz event hooks only work in the **Cursor IDE**, not when running `cursor` in the terminal. **Workaround**: `swiz shim install` adds shell-level interception that catches banned commands regardless of which agent runs them. Full CLI hook parity is on Cursor's roadmap with no ETA. [Forum thread](https://forum.cursor.com/t/cursor-cli-doesnt-send-all-events-defined-in-hooks/148316).
+**Cursor hosts** — event availability varies by client and version. Swiz registers generic tool hooks, `postToolUseFailure`, and shell-specific alternatives, but configuration alone does not prove that a particular host emits every event. `swiz shim install` supplies shell-only fallback enforcement.
 
-**Codex CLI** — fully configurable via `~/.codex/hooks.json` (global) and `<cwd>/.codex/hooks.json` (per-project). Hooks.json (v0.116.0+) ships `SessionStart`, `Stop`, and `UserPromptSubmit` user-facing events. Tool-use hook types still use internal Rust names (`BeforeToolUse`, `AfterToolUse`) internally but are mapped to canonical names for hook discovery and display.
+**Codex CLI** — hook settings use public event names such as `PreToolUse` and `PostToolUse`. Swiz maps eleven public events; `Interrupt`, `PreModelRequest`, and `PostModelRequest` remain reserved. Client hook enablement and trust still apply. See the [compatibility guide](docs/agent-hook-compatibility.md) for permission and timeout constraints.
+
+**Claude skill shell commands** — `PreToolUse` does not cover commands injected while a skill loads. The newer `PreSkillShellCommand` event is not installed by Swiz yet; it needs version gating and a dedicated policy that avoids recursively requiring the skill being loaded.
 
 **Claude Code settings revert** — a running Claude Code process watches `~/.claude/settings.json` and may revert writes within ~1.5 seconds. Close all Claude Code sessions before running `swiz install`, or the changes won't persist.
 

@@ -75,7 +75,7 @@ Sequence:
 4. **Inject settings** — merged global + project + session settings land on the payload as `_effectiveSettings`; project state as `_projectState`.
 5. **Enrich for hooks** — transcript summary, current-session tool/skill usage, last-user-message timestamp (drives the humanisation grace window), Codex `update_plan` sync.
 6. **Run strategy with timeout** — `DISPATCH_TIMEOUTS[event] + 5s` grace; on expiry the dispatch `AbortController` fires and all in-flight hooks receive SIGTERM.
-7. **Validate + coerce response** — against the agent wire schema; stop responses are normalized by `src/dispatch/stop-response.ts` (always `continue: true`, mirrored `reason`/`stopReason`).
+7. **Validate + translate response** — strategies produce canonical output, then the agent adapter validates and emits that host's native fields. `src/dispatch/stop-response.ts` normalizes canonical stop feedback before translation. `codex-output.ts`, `cursor-output.ts`, `gemini-output.ts`, and `antigravity-output.ts` own the native contracts; `recovery-output.ts` applies the same boundary to CLI error and timeout responses. See [agent compatibility](./agent-hook-compatibility.md).
 
 ### Routing and strategies
 
@@ -85,7 +85,7 @@ Sequence:
 |----------|--------|-----------|
 | `preToolUse` | `preToolUse` | Concurrent fan-out; first deny short-circuits; allow-hints merged and deduplicated |
 | `blocking` | `stop`, `postToolUse`, `subagentStop`, `sessionEnd`, `preCommit`, `commitMsg`, `prePush` | Stop runs *all* hooks within a 10s collection window and aggregates every block into one checklist; other events short-circuit on first block |
-| `context` | `sessionStart`, `userPromptSubmit`, `preCompact`, `notification`, `subagentStart` | Runs all hooks, merges `additionalContext` |
+| `context` | `sessionStart`, `userPromptSubmit`, `preCompact`, `postCompact`, `permissionRequest`, `postToolUseFailure`, `notification`, `subagentStart`, `taskCreated`, `taskCompleted` | Runs all hooks, merges `additionalContext` |
 
 All strategies share `runStrategyPipeline()` (`src/dispatch/strategy-base.ts`): async (`fire-and-forget`) hooks launch unawaited, sync hooks fan out concurrently, abort signals propagate, and a per-strategy `processResults()` merges output. Stop and context output may be humanised via LLM, skipped within `USER_MESSAGE_GRACE_MS` of the last user message. On session stop, queued auto-steer messages are delivered instead of normal hook output.
 
@@ -95,15 +95,9 @@ The reference 24-job benchmark selected two workers as the default: it delivered
 
 Per-hook execution (subprocess spawn, inline `SwizHook`s, worker pool, timeouts, cooldowns, output classification via `hookOutputSchema`) is covered in [`dispatch-engine.md`](./dispatch-engine.md).
 
-### Dispatch timeouts (`DISPATCH_TIMEOUTS`, `src/manifest.ts`)
+### Dispatch timeouts (`src/dispatch/timeouts.ts`)
 
-| Event | Budget |
-|-------|--------|
-| `stop` | 180s (AI auto-continue + CI polling dominate) |
-| `sessionStart` | 20s |
-| `preCommit` / `prePush` | 30s |
-| `preToolUse` / `postToolUse` / `userPromptSubmit` / `preCompact` | 15s |
-| `commitMsg` | 10s |
+The canonical execution budget is 8 seconds, with 3 seconds reserved for optional context rewriting. `dispatchTimeoutSeconds()` supplies the installed 11-second envelope. Gemini settings express that timeout in milliseconds. Codex `SessionEnd` handlers are capped at 3 seconds when installed; an empty route has no handler to install. Host deadlines and transport cancellation still bound the work.
 
 ---
 
@@ -157,8 +151,8 @@ Created once at startup (`createDaemonState` / `createDaemonCaches` in `daemon.t
 
 ### Lifecycle
 
-- **Run**: `swiz daemon [--port 7943]`. **Status**: `swiz daemon status` (fetches `/metrics`). **Restart** after editing `src/` modules consumed by hooks: `lsof -ti tcp:7943 | xargs -r kill && swiz daemon --port 7943`.
-- **LaunchAgent**: `swiz daemon --install` writes `~/Library/LaunchAgents/com.swiz.daemon.plist` (`src/commands/install/daemon-helpers.ts`): `bun run --watch index.ts daemon --port 7943`, `RunAtLoad` + `KeepAlive`, `WatchPaths` on `daemon.ts`/`index.ts`/`hooks/`, logs to `/tmp/swiz-daemon.log`. `--uninstall` removes it.
+- **Run**: `swiz daemon [--port 7943]`. **Status**: `swiz daemon status` (fetches `/metrics`). **Restart** after editing loaded `src/` modules with `swiz daemon restart`. When the LaunchAgent is installed, this uses launchd and verifies that the replacement PID owns the service and health endpoint.
+- **LaunchAgent**: `swiz daemon --install` writes `~/Library/LaunchAgents/com.swiz.daemon.plist` (`src/commands/install/daemon-helpers.ts`): `bun run index.ts daemon --port 7943`, `RunAtLoad` + `KeepAlive`, interactive process priority, and logs at `/tmp/swiz-daemon.log`. `--uninstall` removes it. Keep the installed service as the daemon owner when restarting.
 - **Shutdown** cleanly closes watchers, the transcript monitor, CI watches, upstream sync, the worker runtime, and the task state cache.
 - **If the daemon is down** — CLI dispatch can fall back to local checks, but GitHub-related hooks and pending GitHub mutation replay wait for daemon execution. Other consumers, such as the status line, retain their own fallback policies.
 
@@ -179,19 +173,19 @@ Created once at startup (`createDaemonState` / `createDaemonCaches` in `daemon.t
 | claude | `~/.claude/settings.json` | nested matcher groups | ✓ | `Stop`, `PreToolUse` |
 | cursor | `~/.cursor/hooks.json` | flat list, wrapped `{version: 1, hooks}` | ✗ | `stop`, `preToolUse` |
 | gemini | `~/.gemini/settings.json` | nested; timeouts in **ms** (×1000) | ✗ | `AfterAgent`, `BeforeTool` |
-| codex | `~/.codex/hooks.json` | nested; 5-event public API | ✗ | `Stop`, `PreToolUse` |
-| antigravity | `~/.gemini/antigravity-cli/hooks.json` | flat-lifecycle | ✗ | `Stop`, `PreInvocation` |
+| codex | `~/.codex/hooks.json` | nested; public lifecycle and tool events | ✗ | `Stop`, `PreToolUse` |
+| antigravity | `~/.gemini/config/hooks.json` | named group; nested tools, flat lifecycle | ✗ | `Stop`, `PreInvocation` |
 
-Translation is metadata-driven (`translateEvent`, `translateMatcher`, `toolNameForCurrentAgent`); nothing hard-codes agent tool/event names. Runtime agent detection (`src/agent-paths.ts`, re-exported by `src/detect.ts`) resolves in precedence order: explicit `--agent`/`_agent` field → env vars (`detectCurrentAgentFromEnv`) → parent `processPattern` → Codex payload fingerprinting.
+Tool and event translation is metadata-driven (`translateEvent`, `translateMatcher`, `toolNameForCurrentAgent`). Explicit response adapters implement each agent's native wire fields. Runtime agent detection (`src/agent-paths.ts`, re-exported by `src/detect.ts`) resolves in precedence order: explicit `--agent`/`_agent` field → env vars (`detectCurrentAgentFromEnv`) → parent `processPattern` → Codex payload fingerprinting. Daemon dispatch preserves the caller's agent identity rather than selecting its response format from the daemon's environment.
 
 ### Installation (`src/commands/install/`)
 
-`swiz install` reads each agent's settings file, strips previously swiz-managed entries, and writes one dispatch entry per non-scheduled manifest event:
+`swiz install` reads each agent's settings file, preserves user-defined entries, replaces swiz-managed entries, and writes one dispatch entry per supported, populated, non-scheduled manifest event:
 
 ```json
 { "type": "command",
   "command": "command -v swiz >/dev/null 2>&1 || exit 0; swiz dispatch --agent claude stop Stop",
-  "timeout": 180 }
+  "timeout": 11 }
 ```
 
 The `command -v` guard makes hooks no-ops if swiz is uninstalled. Writes are verified after a 1.5s delay to detect agents reverting the file. `sessionstart-self-heal` re-installs missing entries; `swiz doctor` verifies sync, callability, and permissions. `installProjectHooks` keeps `.swiz/config.json` carrying the scheduled (`preCommit`/`commitMsg`/`prePush`) groups wired through `lefthook.yml`.
