@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { chmodSync } from "node:fs"
+import { symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { useTempDir } from "./utils/test-utils.ts"
 
@@ -35,6 +36,9 @@ console.log(JSON.stringify({type: "turn.completed", usage: {input_tokens: 3, out
 `
   )
   chmodSync(executable, 0o755)
+  // The npm-distributed runtime is named bun.exe even on macOS. Supply the
+  // adapter's /usr/bin/env bun entrypoint inside the isolated fixture PATH.
+  await symlink(process.execPath, join(cwd, "bin", "bun"))
   return { cwd, capture }
 }
 
@@ -44,7 +48,7 @@ async function run(
   overrides: Record<string, string> = {}
 ) {
   // A separate process prevents PATH/env and provider module state leaking to
-  // other suites. Its PATH contains only our stub, never a real AI backend.
+  // other suites. Neither the CLI nor a fallback may reach a real AI backend.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) => !/^(AI_|GEMINI_|OPENROUTER_|CODEX_MODEL$)/.test(key)
@@ -54,9 +58,15 @@ async function run(
     [
       process.execPath,
       "--eval",
-      `import { activeProvider, hasAiProvider, promptText, promptStreamText, promptObject } from ${JSON.stringify(providerPath)};
-       import { z } from ${JSON.stringify(zodPath)};
-       ${code}`,
+      `let unexpectedNetworkRequests = 0;
+       globalThis.fetch = async () => {
+         unexpectedNetworkRequests++;
+         throw new Error("Unmocked network request in provider fixture");
+       };
+       const { activeProvider, hasAiProvider, promptText, promptStreamText, promptObject } = await import(${JSON.stringify(providerPath)});
+       const { z } = await import(${JSON.stringify(zodPath)});
+       ${code}
+       if (unexpectedNetworkRequests) throw new Error("Unmocked network request in provider fixture");`,
     ],
     {
       cwd: f.cwd,
@@ -81,6 +91,13 @@ async function run(
   expect(proc.exitCode).toBe(0)
   return JSON.parse(stdout)
 }
+
+test("provider fixtures reject unmocked network requests even when caught", async () => {
+  const f = await fixture()
+  await expect(
+    run(f, 'try { await fetch("https://example.invalid/fixture"); } catch {} console.log("{}");')
+  ).rejects.toThrow("Unmocked network request in provider fixture")
+})
 
 test("Codex auto-selection generates text through the installed SDK adapter", async () => {
   const f = await fixture()
