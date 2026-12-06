@@ -9,7 +9,7 @@ import {
   runStrategyPipeline,
 } from "./strategy-base.ts"
 
-const FAILED_CHECK_STATUSES = new Set([
+export const FAILED_PRE_SKILL_CHECK_STATUSES = new Set([
   "error",
   "timeout",
   "invalid-json",
@@ -33,7 +33,9 @@ export class PreSkillShellCommandStrategy implements HookExecutionStrategy {
           .map((result) => formatPreSkillShellCommandOutput(result.parsed!))
         const stopped = outputs.find((output) => output.continue === false)
         if (stopped) return stopped
-        const failure = results.find((result) => FAILED_CHECK_STATUSES.has(result.execution.status))
+        const failure = results.find((result) =>
+          FAILED_PRE_SKILL_CHECK_STATUSES.has(result.execution.status)
+        )
         if (failure) {
           return preSkillShellCommandDeny(
             `Swiz could not check this injected command: ${failure.execution.file} ${failure.execution.status}. Fix the hook and retry.`

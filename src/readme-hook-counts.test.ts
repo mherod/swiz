@@ -33,7 +33,14 @@ function parseReadme(text: string): {
   const headingClaims: Record<string, number> = {}
   const referencedHooks: string[] = []
 
-  const SECTION_NAMES = ["Stop", "PreToolUse", "PostToolUse", "SessionStart", "UserPromptSubmit"]
+  const SECTION_NAMES = [
+    "Stop",
+    "PreToolUse",
+    "PreSkillShellCommand",
+    "PostToolUse",
+    "SessionStart",
+    "UserPromptSubmit",
+  ]
 
   let currentSection = ""
   let inFence = false
@@ -76,7 +83,7 @@ function parseReadme(text: string): {
 
     // Collect all hook filenames referenced anywhere in the document
     const hookMatches = line.matchAll(
-      /`((?:stop|pretooluse|posttooluse|sessionstart|userpromptsubmit)-[a-z-]+\.ts)`/g
+      /`((?:stop|pretooluse|preskillshellcommand|posttooluse|sessionstart|userpromptsubmit)-[a-z-]+\.ts)`/g
     )
     for (const m of hookMatches) {
       if (m[1]) referencedHooks.push(m[1])
@@ -92,6 +99,7 @@ function manifestCountsByEvent(): Record<string, number> {
   const EVENT_TO_SECTION: Record<string, string> = {
     stop: "Stop",
     preToolUse: "PreToolUse",
+    preSkillShellCommand: "PreSkillShellCommand",
     postToolUse: "PostToolUse",
     sessionStart: "SessionStart",
     userPromptSubmit: "UserPromptSubmit",
@@ -134,6 +142,7 @@ function makePrng(seed: number) {
 const SECTION_NAMES = [
   "Stop",
   "PreToolUse",
+  "PreSkillShellCommand",
   "PostToolUse",
   "SessionStart",
   "UserPromptSubmit",
@@ -141,6 +150,7 @@ const SECTION_NAMES = [
 const HOOK_PREFIXES: Record<string, string> = {
   Stop: "stop",
   PreToolUse: "pretooluse",
+  PreSkillShellCommand: "preskillshellcommand",
   PostToolUse: "posttooluse",
   SessionStart: "sessionstart",
   UserPromptSubmit: "userpromptsubmit",
@@ -355,6 +365,7 @@ describe("README hook accuracy", () => {
       for (const name of [
         "Stop",
         "PreToolUse",
+        "PreSkillShellCommand",
         "PostToolUse",
         "SessionStart",
         "UserPromptSubmit",
@@ -367,7 +378,7 @@ describe("README hook accuracy", () => {
       if (ls.startsWith("## ")) currentSection = ""
       if (currentSection && ls.startsWith("|") && ls.includes(".ts") && !/^\|[-| :]+\|/.test(ls)) {
         const m = ls.match(
-          /`((?:stop|pretooluse|posttooluse|sessionstart|userpromptsubmit)-[a-z-]+\.ts)`/
+          /`((?:stop|pretooluse|preskillshellcommand|posttooluse|sessionstart|userpromptsubmit)-[a-z-]+\.ts)`/
         )
         if (m?.[1]) {
           hooksBySection[currentSection] ??= []

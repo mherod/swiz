@@ -5,7 +5,14 @@ export const PLUGIN_AGENTS = ["claude", "codex"] as const
 export type PluginAgent = (typeof PLUGIN_AGENTS)[number]
 
 interface PluginHookGroup {
-  hooks: Array<{ type: string; command: string; timeout: number; statusMessage: string }>
+  matcher?: string
+  hooks: Array<{
+    type: string
+    command: string
+    timeout: number
+    statusMessage: string
+    onFailure?: "block"
+  }>
 }
 
 /** Keep packaged hooks on the same event, timeout and dispatch contract as install. */

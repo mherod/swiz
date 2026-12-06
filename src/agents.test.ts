@@ -553,6 +553,7 @@ describe("agents.ts", () => {
     it("codex marks non-public hook events unsupported", () => {
       const codex = getAgent("codex")!
       expect(codex.unsupportedEvents).toEqual([
+        "preSkillShellCommand",
         "postToolUseFailure",
         "notification",
         "taskCreated",
@@ -569,6 +570,17 @@ describe("agents.ts", () => {
         subagentStart: "SubagentStart",
         subagentStop: "SubagentStop",
       })
+    })
+
+    it("maps injected skill commands only for Claude", () => {
+      for (const agent of AGENTS) {
+        if (agent.id === "claude") {
+          expect(agent.eventMap.preSkillShellCommand).toBe("PreSkillShellCommand")
+        } else {
+          expect(agent.eventMap.preSkillShellCommand).toBeUndefined()
+          expect(agent.unsupportedEvents).toContain("preSkillShellCommand")
+        }
+      }
     })
 
     it("maps Cursor's distinct tool-failure event", () => {

@@ -24,6 +24,10 @@ An explicit universal stop (`continue: false`) must not accidentally become a re
 
 For shell `Monitor` calls, Bash-matched handlers run on a per-handler Bash projection during `PreToolUse` and `PermissionRequest`. Bash-derived approvals and input rewrites are discarded; pre-tool denials and approval requests remain effective. Explicit `Monitor` and unmatched handlers retain the native payload and output semantics. WebSocket monitors and post-tool events do not use the Bash alias. These boundaries follow [Claude's hook reference](https://code.claude.com/docs/en/hooks).
 
+`PreSkillShellCommand` protects Bash and PowerShell commands injected while a skill loads, on Claude Code 2.1.332 or newer. Its dedicated synchronous policy applies shared command and sandbox checks, blocks destructive PowerShell deletion, and routes stash retirement to an ordinary tool call after loading. It runs outside Git repositories and in subagents, without task, skill-loading or delivery prerequisites. It cannot grant permission or rewrite input: `ask`, `defer`, and input rewrites become denials. A denial blocks the injected command; `continue: false` stops the skill invocation. Hook errors, malformed input/output and timeouts block. Generated handlers set `onFailure: "block"`; a missing Swiz binary exits nonzero. See [Claude's event reference](https://code.claude.com/docs/en/hooks#preskillshellcommand).
+
+Standalone installation checks `claude --version`: supported versions receive the event, older versions lose only Swiz-managed entries for it, and unknown versions preserve existing entries without adding new ones. Doctor and startup self-heal honor the same capability gate. Plugin packages include the event and require users to verify the running host is 2.1.332+; the plugin manifest has no minimum-client-version enforcement. `requiredMinimumVersion` only works in managed settings, so Swiz does not write it into ordinary user settings. A successful CLI probe does not prove another desktop or embedded host uses that same version.
+
 ### Codex
 
 Swiz removes fields that Codex parses but does not support on `PreToolUse`, including `continue`, `stopReason`, and `suppressOutput`. Canonical `ask` becomes a denial with an approval explanation. Rewrites retain explicit allow. `PermissionRequest` uses its separate nested `decision: { behavior, message? }`; advice leaves approval undecided, and a canonical denial becomes native `behavior: "deny"`. Reserved permission fields are rejected. These distinctions follow the [Codex hook contract](https://learn.chatgpt.com/docs/hooks).
@@ -63,11 +67,10 @@ Reserved surfaces:
 
 - Codex `Interrupt`, `PreModelRequest`, and `PostModelRequest` have no canonical Swiz handlers. `SessionEnd` is advisory and its installed synchronous timeout is capped at three seconds. `SessionStart` accepts the documented `fork` source.
 - Antigravity `PostInvocation` is recognized as public but has no canonical mapping. Unsupported session, compaction, task, and permission events are not installed.
-- Claude `PreSkillShellCommand` is not installed. It requires Claude Code 2.1.332 or later, and injected skill commands bypass `PreToolUse`. Adding it needs a version gate and a dedicated policy that avoids skill-loading recursion; it must not be treated as ordinary tool-use coverage. See [Claude's event reference](https://code.claude.com/docs/en/hooks#preskillshellcommand).
 
 ## Validation and recovery
 
-The current dependency remains `agent-hook-schemas` 0.4.0. Swiz keeps narrow local compatibility definitions for gaps such as Codex's `fork` source, Cursor failure context, and Antigravity lifecycle steps. A dependency upgrade must preserve these behaviours before removing those definitions.
+The current dependency remains `agent-hook-schemas` 0.4.0. Swiz keeps narrow local compatibility definitions for gaps such as Claude permission suggestions and `PreSkillShellCommand`, Codex's `fork` source, Cursor failure context, and Antigravity lifecycle steps. A dependency upgrade must preserve these behaviours before removing those definitions.
 
 The originating agent travels with the dispatch request, including through the daemon. Thin CLI errors, local timeout responses, daemon recovery advice, and fast Stop responses pass through the same native formatting boundary. An already-formatted daemon response is not translated a second time.
 

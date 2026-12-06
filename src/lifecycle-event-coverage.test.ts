@@ -13,6 +13,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { HookEventNameSchema } from "agent-hook-schemas/claude"
 import { getAgent } from "./agents.ts"
+import { PRE_SKILL_SHELL_COMMAND } from "./dispatch/pre-skill-shell-command.ts"
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 const DOC_PATH = join(ROOT, "docs", "lifecycle-event-coverage.md")
@@ -28,7 +29,9 @@ function parseCoverageTable(text: string): Record<string, string> {
 }
 
 describe("lifecycle event coverage doc", () => {
-  const claudeEvents = HookEventNameSchema.options as readonly string[]
+  const claudeEvents: readonly string[] = [
+    ...new Set([...HookEventNameSchema.options, PRE_SKILL_SHELL_COMMAND]),
+  ]
   const mappedAgentEvents = new Set(Object.values(getAgent("claude")!.eventMap))
 
   test("coverage doc exists", () => {

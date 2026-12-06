@@ -34,6 +34,25 @@ async function fixture(version?: string) {
 }
 
 describe("PreSkill installation version gate", () => {
+  test("supported version installs one synchronous fail-closed handler", async () => {
+    const { agent } = await fixture("2.1.332")
+    output = spyOn(console, "log").mockImplementation(() => {})
+    await installAgent(agent, false)
+    const saved = await Bun.file(agent.settingsPath).json()
+    expect(saved.hooks[native]).toHaveLength(2)
+    expect(saved.hooks[native][0]).toEqual({ matcher: "Bash", hooks: [user] })
+    expect(saved.hooks[native][1]).toMatchObject({
+      matcher: "Bash|PowerShell",
+      hooks: [{ type: "command", timeout: 11, onFailure: "block" }],
+    })
+    expect(saved.hooks[native][1].hooks[0].command).toContain("|| exit 1;")
+    expect(saved.hooks[native][1].hooks[0].async).toBeUndefined()
+    expect(saved.requiredMinimumVersion).toBeUndefined()
+    const before = await Bun.file(agent.settingsPath).text()
+    await installAgent(agent, false)
+    expect(await Bun.file(agent.settingsPath).text()).toBe(before)
+  })
+
   test("unknown version preserves existing groups exactly and installs ordinary hooks", () => {
     const merged = mergeConfig(claude, existing, { preSkillShellCommand: "unknown" })
     expect(merged[native]).toEqual(existing[native])

@@ -70,6 +70,7 @@ const PUBLIC_HOOK_EVENTS_BY_AGENT: Record<string, Set<string>> = {
   claude: new Set([
     "Stop",
     "PreToolUse",
+    "PreSkillShellCommand",
     "PostToolUse",
     "PostToolUseFailure",
     "SessionStart",
@@ -223,6 +224,7 @@ export const AGENTS: AgentDef[] = registerAgents([
     eventMap: {
       stop: "Stop",
       preToolUse: "PreToolUse",
+      preSkillShellCommand: "PreSkillShellCommand",
       postToolUse: "PostToolUse",
       postToolUseFailure: "PostToolUseFailure",
       sessionStart: "SessionStart",
@@ -281,7 +283,13 @@ export const AGENTS: AgentDef[] = registerAgents([
     },
     // Cursor has no post-compaction hook; only preCompact fires.
     // Cursor has no permission-request hook event.
-    unsupportedEvents: ["postCompact", "permissionRequest", "taskCreated", "taskCompleted"],
+    unsupportedEvents: [
+      "preSkillShellCommand",
+      "postCompact",
+      "permissionRequest",
+      "taskCreated",
+      "taskCompleted",
+    ],
   },
   {
     id: "gemini",
@@ -317,6 +325,7 @@ export const AGENTS: AgentDef[] = registerAgents([
       notification: "Notification",
     },
     unsupportedEvents: [
+      "preSkillShellCommand",
       "postToolUseFailure",
       "postCompact",
       "permissionRequest",
@@ -362,7 +371,13 @@ export const AGENTS: AgentDef[] = registerAgents([
       subagentStart: "SubagentStart",
       subagentStop: "SubagentStop",
     },
-    unsupportedEvents: ["postToolUseFailure", "notification", "taskCreated", "taskCompleted"],
+    unsupportedEvents: [
+      "preSkillShellCommand",
+      "postToolUseFailure",
+      "notification",
+      "taskCreated",
+      "taskCompleted",
+    ],
   },
   // Antigravity CLI (`agy`, Google's Gemini-based agent). Hooks live in a
   // dedicated hooks.json — NOT settings.json — under a named top-level group,
@@ -407,6 +422,7 @@ export const AGENTS: AgentDef[] = registerAgents([
     },
     // No mappings for unsupported session/task lifecycle events.
     unsupportedEvents: [
+      "preSkillShellCommand",
       "postToolUseFailure",
       "sessionEnd",
       "preCompact",

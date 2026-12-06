@@ -18,6 +18,12 @@ Do not run `bun link` inside the plugin cache.
 
 ## Claude Code
 
+Use Claude Code 2.1.332 or newer. The package includes synchronous
+`PreSkillShellCommand` checks for commands injected while skills load, with
+`onFailure: "block"`. Older clients may ignore this event. Verify the version
+of the client actually loading the plugin; plugin metadata and ordinary user
+settings cannot enforce a minimum client version.
+
 ```text
 /plugin marketplace add mherod/swiz
 /plugin install swiz-core@swiz-marketplace
@@ -106,7 +112,7 @@ that the host loaded the change. [swiz-manage-mcp](skills/swiz-manage-mcp/SKILL.
 Hook files contain one dispatcher per supported host event. Swiz retains its
 internal matching and execution policy; the host does not receive hundreds of
 independent hooks. Event coverage follows `src/agents.ts` and the active manifest;
-Codex currently receives the five events implemented by Swiz's Codex adapter.
+only supported events with active handlers are emitted for each host.
 
 After changing event mappings, manifest entries, or dispatch timeouts, run:
 

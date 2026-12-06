@@ -31,6 +31,7 @@ import {
   parseValidatedAgentDispatchWireJson,
   replayBlocking,
   replayContext,
+  replayPreSkillShellCommand,
   replayPreToolUse,
   resetDispatchResponseWriteState,
   shouldCaptureIncomingPayloads,
@@ -546,12 +547,13 @@ async function runReplayMode(args: string[]): Promise<boolean> {
   const filteredGroups = await applyHookSettingFilters(matchingGroups, payload)
   const tReplay = performance.now()
   const strategy = DISPATCH_ROUTES[canonicalEvent] ?? "blocking"
-  const traces =
-    strategy === "preToolUse"
-      ? await replayPreToolUse(filteredGroups, payloadStr)
-      : strategy === "blocking"
-        ? await replayBlocking(filteredGroups, payloadStr, canonicalEvent)
-        : await replayContext(filteredGroups, payloadStr)
+  const replay = {
+    preToolUse: replayPreToolUse,
+    preSkillShellCommand: replayPreSkillShellCommand,
+    blocking: replayBlocking,
+    context: replayContext,
+  }[strategy]
+  const traces = await replay(filteredGroups, JSON.stringify(payload), canonicalEvent)
   log(`   ⏱ cli:replay: ${Math.round(performance.now() - tReplay)}ms`)
   formatTrace(canonicalEvent, strategy, filteredGroups.length, traces, jsonMode)
   log(`   ⏱ cli:total: ${Math.round(performance.now() - t0)}ms`)

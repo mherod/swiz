@@ -847,6 +847,7 @@ async function shouldSkipMcpToolDispatch(ctx: DispatchContext): Promise<boolean>
 const SUBAGENT_FLOOR_EVENTS = GIT_HOOK_EVENTS
 
 async function shouldSkipSubagentDispatch(ctx: DispatchContext): Promise<boolean> {
+  if (ctx.canonicalEvent === "preSkillShellCommand") return false
   if (ctx.canonicalEvent === "preToolUse" && isBannedBrowserTool(ctx.toolName ?? "")) return false
   if (SUBAGENT_FLOOR_EVENTS.has(ctx.canonicalEvent)) return false
   if (!isSubagentSession(ctx.payload)) return false
@@ -873,7 +874,7 @@ function buildSkipResponse(ctx: DispatchContext): Record<string, any> {
 }
 
 async function checkEarlyDispatchSkips(ctx: DispatchContext): Promise<Record<string, any> | null> {
-  if (!ctx.repositoryCapability.isRepo) {
+  if (!ctx.repositoryCapability.isRepo && ctx.canonicalEvent !== "preSkillShellCommand") {
     log(`   ⏭ no .git in cwd, skipping dispatch`)
     return buildSkipResponse(ctx)
   }

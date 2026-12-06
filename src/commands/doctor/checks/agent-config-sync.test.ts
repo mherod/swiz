@@ -4,7 +4,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { AgentDef } from "../../../agents.ts"
 import { manifest } from "../../../manifest.ts"
-import { checkAgentConfigSync } from "./agent-config-sync.ts"
+import { checkAgentConfigSync as checkAgentConfigSyncImpl } from "./agent-config-sync.ts"
+
+const checkAgentConfigSync = (agent: AgentDef) =>
+  checkAgentConfigSyncImpl(agent, async () => ({ preSkillShellCommand: "supported" }))
 
 /** All canonical events the check actually expects (non-scheduled, non-empty-hooks). */
 function expectedCanonicalEvents(): string[] {
@@ -77,6 +80,36 @@ async function withTmpDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
 }
 
 describe("checkAgentConfigSync", () => {
+  test.each([
+    "unknown",
+    "unsupported",
+  ] as const)("%s Claude capability warns without requesting a doomed reinstall", async (preSkillShellCommand) => {
+    await withTmpDir(async (dir) => {
+      const events = expectedCanonicalEvents().filter((event) => event !== "preSkillShellCommand")
+      const settingsPath = join(dir, "settings.json")
+      await writeFile(settingsPath, JSON.stringify({ hooks: buildHooks(events) }))
+      const result = await checkAgentConfigSyncImpl(makeAgent(settingsPath), async () => ({
+        preSkillShellCommand,
+        ...(preSkillShellCommand === "unsupported" ? { claudeVersion: "2.1.331" } : {}),
+      }))
+      expect(result.status).toBe("warn")
+      expect(result.detail).toContain("2.1.332+")
+      expect(result.detail).not.toContain("missing:")
+      expect(result.detail).not.toContain("outdated")
+    })
+  })
+
+  test("supported Claude capability reports a missing PreSkill route", async () => {
+    await withTmpDir(async (dir) => {
+      const events = expectedCanonicalEvents().filter((event) => event !== "preSkillShellCommand")
+      const settingsPath = join(dir, "settings.json")
+      await writeFile(settingsPath, JSON.stringify({ hooks: buildHooks(events) }))
+      const result = await checkAgentConfigSync(makeAgent(settingsPath))
+      expect(result.status).toBe("warn")
+      expect(result.detail).toContain("1 missing: preSkillShellCommand")
+    })
+  })
+
   test("returns warn when settings file does not exist", async () => {
     await withTmpDir(async (dir) => {
       const agent = makeAgent(join(dir, "nonexistent.json"))

@@ -6,7 +6,9 @@ each lifecycle-coverage audit does not have to re-derive the same analysis.
 
 **Source of truth:** the event list is `HookEventNameSchema` in
 [`agent-hook-schemas/claude`](../node_modules/agent-hook-schemas/claude.ts) (the
-installed Claude hook schema dependency). The *mapped* set is derived from Claude's
+installed Claude hook schema dependency), plus the local `PreSkillShellCommand`
+contract in [`src/dispatch/pre-skill-shell-command.ts`](../src/dispatch/pre-skill-shell-command.ts)
+until the pinned dependency includes it. The *mapped* set is derived from Claude's
 `eventMap` in [`src/agents.ts`](../src/agents.ts); the *reserved* set is everything
 in the schema that `eventMap` does not list. `src/lifecycle-event-coverage.test.ts`
 fails if this table drifts from those two sources, so it stays in sync whenever the
@@ -27,6 +29,7 @@ install against it yet.
 | `UserPromptSubmit` | Mapped | `userPromptSubmit` | Injects git/task context and skill-step tasks on each prompt. |
 | `UserPromptExpansion` | Reserved | — | Prompt macro/expansion phase; no swiz transformation needed. |
 | `PreToolUse` | Mapped | `preToolUse` | The primary gate surface (banned commands, task governance, branch gates). |
+| `PreSkillShellCommand` | Mapped | `preSkillShellCommand` | Claude Code 2.1.332+: synchronous injected-command policy without skill-loading prerequisites; failures block. Standalone installation verifies the CLI version first. |
 | `PermissionRequest` | Mapped | `permissionRequest` | Records permission-gated attempts into the infraction layer. |
 | `PostToolUse` | Mapped | `postToolUse` | Post-edit/format, task sync, state transitions, narration. |
 | `PostToolUseFailure` | Mapped | `postToolUseFailure` | Direct tool-failure signal for the retry advisor. |

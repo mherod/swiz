@@ -29,6 +29,18 @@ async function executable(path: string, content: string): Promise<void> {
 }
 
 describe("dual host plugin package", () => {
+  test("only Claude packages the synchronous fail-closed PreSkill handler", () => {
+    const group = buildPluginHooks("claude").hooks.PreSkillShellCommand?.[0]
+    expect(group).toMatchObject({
+      matcher: "Bash|PowerShell",
+      hooks: [{ type: "command", timeout: 11, onFailure: "block" }],
+    })
+    expect(group?.hooks[0]?.command).toContain(
+      "SWIZ_PLUGIN=1 swiz dispatch --agent claude preSkillShellCommand PreSkillShellCommand"
+    )
+    expect(buildPluginHooks("codex").hooks.PreSkillShellCommand).toBeUndefined()
+  })
+
   test("provider and portable manifests agree on identity and contained resources", async () => {
     const claude = await json(".claude-plugin/plugin.json")
     const codex = await json(".codex-plugin/plugin.json")

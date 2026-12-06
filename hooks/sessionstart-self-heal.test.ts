@@ -24,6 +24,37 @@ const payload = {
 }
 
 describe("provider scoped self-heal", () => {
+  test.each([
+    "supported",
+    "unsupported",
+    "unknown",
+  ] as const)("missing PreSkill registration respects %s Claude capability", async (preSkillShellCommand) => {
+    const homeDir = await temp.create()
+    const agent = getAgent("claude")!
+    const hooks = mergeConfig(agent, {}, { preSkillShellCommand: "unsupported" })
+    await Bun.write(
+      join(homeDir, ".claude/settings.json"),
+      buildProposedAgentSettings({}, agent, hooks)
+    )
+    const hash = createHash("sha256")
+      .update(await Bun.file(join(swizRoot, "src/manifest.ts")).text())
+      .digest("hex")
+    await Bun.write(join(homeDir, ".local/share/swiz/manifest-hash-claude"), hash)
+    const called: string[] = []
+    await evaluateSessionstartSelfHeal(
+      { ...payload, _agent: "claude" },
+      {
+        homeDir,
+        resolveCapabilities: () => Promise.resolve({ preSkillShellCommand }),
+        install: (_root, target) => {
+          called.push(target.id)
+          return Promise.resolve(true)
+        },
+      }
+    )
+    expect(called).toEqual(preSkillShellCommand === "supported" ? ["claude"] : [])
+  })
+
   test("Codex reinstall overrides only its own pause and preserves global uninstall", async () => {
     const homeDir = await temp.create()
     const marker = sessionstartSelfHealPausedPath(homeDir)

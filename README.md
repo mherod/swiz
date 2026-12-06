@@ -6,7 +6,7 @@ One manifest of TypeScript hook scripts gets installed across Claude Code, Curso
 
 When `swiz idea` and `swiz continue` are used together, the system can enter a **self-directed loop** — a closed-loop state where the agent's own outputs become the next inputs, expanding the project without external prompts. See [docs/ai-providers.md](docs/ai-providers.md#self-directed-loop) for the canonical terminology.
 
-**177 hooks. 17 event types. Every agent. Zero compromises.**
+**178 hooks. 19 event routes. Every agent. Zero compromises.**
 
 ## Install
 
@@ -101,7 +101,7 @@ The JSON must name a supported agent and contain only valid tool-name strings. M
 
 ## Bundled Hooks
 
-Hook scripts span 17 event types. All TypeScript.
+Swiz defines 19 event routes. Hook scripts are all TypeScript.
 
 `pretooluse-banned-commands.ts` also blocks Chrome DevTools, Playwright, and Puppeteer MCP tool families, directly and through literal Codex `exec` tool calls. Direct browser calls remain checked when MCP skipping or subagent relaxation is enabled. It directs browser automation to `cua_repl`; unrelated tools, textual mentions, and ordinary Playwright test commands remain allowed.
 
@@ -241,6 +241,14 @@ PreToolUse hooks intercept tool calls *before* they execute. A blocking hook her
 | `pretooluse-github-identity.ts` | Selects a verified GitHub account from the effective Git committer email and configures a repository-scoped HTTPS credential helper. Before commits, enables OpenPGP signing, chooses an existing key only when unambiguous, and proves signing against that account's uploaded public keys. Authentication/key failures block with recovery guidance inside the existing five-second hook budget. |
 | `pretooluse-dependency-setup.ts` | Checks literal `ditto` dependency-directory copies for readable lockfile and dependency-manifest mismatches before they overwrite a checkout; guides compatible copies through link checks and normal offline setup. Advises LFS-tracked pushes and direct LFS writes about shared Git-directory permissions. |
 
+### PreSkillShellCommand (1)
+
+Claude Code 2.1.332+ checks commands injected while a skill loads through this separate event. Swiz applies command and sandbox rules without task or skill-loading prerequisites, including outside Git repositories and in subagents. Denials block the command; `continue: false` stops the skill. Failed checks block, and this event never grants permission or rewrites arguments.
+
+| Hook | What it does |
+|------|-------------|
+| `preskillshellcommand-command-policy.ts` | Checks injected Bash and PowerShell commands against the shared command/sandbox policy; blocks PowerShell deletion and defers stash retirement until an ordinary tool call can verify its workflow. |
+
 ### PostToolUse (39)
 
 PostToolUse hooks run after a tool completes. They can feed error context back to the agent or inject advisory information.
@@ -365,6 +373,7 @@ The shared `posttooluse-dependency-setup.ts` hook also reads failure-event error
 The `swiz-core` package supports Claude Code and Codex with shared skills,
 the Swiz MCP task server, and separate hook configurations generated from the
 canonical manifest. It requires Bun and a linked `swiz` CLI on the host's PATH.
+Claude Code plugin hooks require version 2.1.332 or newer for injected-command protection; verify the version of the client loading the plugin.
 
 ```bash
 # In Claude Code
@@ -408,6 +417,7 @@ swiz install --dry-run    # line-by-line unified diff, no writes
 
 - **Codex hook settings and trust** — `swiz install --codex` writes `~/.codex/hooks.json`. Current clients use `features.hooks`; older versions may use `features.codex_hooks`. Check the running client's settings and review the hook definitions in `/hooks` where supported.
 - **Merge, not replace** — user-defined hooks (sound effects, agent hooks, inline scripts, etc.) are preserved. Only swiz-managed hooks are touched.
+- **Claude injected commands** — standalone installation checks `claude --version` and adds `PreSkillShellCommand` only on 2.1.332+. An unknown version preserves existing entries and warns; an older version removes only Swiz-managed entries for this event. After upgrading, re-run installation and verify the client actually loading the settings.
 - **Permission denies** — for Claude Code, install also adds a small set of `permissions.deny` entries (currently `Bash(cd:*)`), a backstop that holds even when the swiz hooks are not running. Existing deny entries are kept, and `swiz uninstall` removes only the entries swiz manages. The set stays deliberately narrow: only safety and sandboxing bans that the `pretooluse-banned-commands` hook already enforces unconditionally, with an obvious safer alternative. A settings deny cannot be overridden by an allow rule and shows the agent no guidance.
 - **Legacy replacement** — if you previously had hooks at `~/.claude/hooks/`, swiz detects and replaces them with the portable versions from the swiz project.
 - **Idempotent** — running install twice produces the same result. Old swiz hooks are stripped before new ones are added.
@@ -1138,7 +1148,7 @@ Hook scripts use the equivalence sets from `hook-utils.ts` (e.g. `isShellTool("r
 
 **Codex CLI** — hook settings use public event names such as `PreToolUse` and `PostToolUse`. Swiz maps eleven public events; `Interrupt`, `PreModelRequest`, and `PostModelRequest` remain reserved. Client hook enablement and trust still apply. See the [compatibility guide](docs/agent-hook-compatibility.md) for permission and timeout constraints.
 
-**Claude skill shell commands** — `PreToolUse` does not cover commands injected while a skill loads. The newer `PreSkillShellCommand` event is not installed by Swiz yet; it needs version gating and a dedicated policy that avoids recursively requiring the skill being loaded.
+**Claude skill shell commands** — injected commands need `PreSkillShellCommand` on Claude Code 2.1.332+. Older or unverified clients do not receive a new standalone registration. Plugin users must verify their running client's version; ordinary user settings cannot enforce the managed-only `requiredMinimumVersion` setting.
 
 **Claude Code settings revert** — a running Claude Code process watches `~/.claude/settings.json` and may revert writes within ~1.5 seconds. Close all Claude Code sessions before running `swiz install`, or the changes won't persist.
 

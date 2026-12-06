@@ -52,6 +52,7 @@ import posttoolusefailureRetryAdvisor from "../hooks/posttoolusefailure-retry-ad
 import precommitStagedValidation from "../hooks/precommit-staged-validation.ts"
 import precompactSpeak from "../hooks/precompact-speak.ts"
 import precompactTaskSnapshot from "../hooks/precompact-task-snapshot.ts"
+import preSkillShellCommandPolicy from "../hooks/preskillshellcommand-command-policy.ts"
 import pretooluseActiveSkills from "../hooks/pretooluse-active-skills.ts"
 import pretooluseApplyDashboardPolishGate from "../hooks/pretooluse-apply-dashboard-polish-gate.ts"
 import pretooluseApplyRscGate from "../hooks/pretooluse-apply-rsc-gate.ts"
@@ -310,6 +311,11 @@ export const bundledHookManifest: HookGroup[] = [
       { hook: stopAutoContinue },
       { hook: speakNarrator },
     ],
+  },
+  {
+    event: "preSkillShellCommand",
+    matcher: "Bash|PowerShell",
+    hooks: [{ hook: preSkillShellCommandPolicy }],
   },
   {
     event: "preToolUse",

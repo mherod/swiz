@@ -19,12 +19,18 @@ import {
   extractContext,
   type HookStatus,
   isAllowWithReason,
+  isAsyncFireAndForgetHook,
   isBlock,
   isDeny,
   log,
   runEntry,
 } from "./engine.ts"
 import { extractCwd } from "./filters.ts"
+import {
+  formatPreSkillShellCommandOutput,
+  preSkillShellCommandDeny,
+} from "./pre-skill-shell-command.ts"
+import { FAILED_PRE_SKILL_CHECK_STATUSES } from "./preSkillShellCommandStrategy.ts"
 import type { DispatchStrategy } from "./types.ts"
 
 // ─── Trace types ────────────────────────────────────────────────────────────
@@ -106,6 +112,45 @@ export async function replayPreToolUse(
       entry.reason = extractAllowReason(resp) ?? undefined
     } else if (resp) {
       entry.status = "ok"
+    }
+    traces.push(entry)
+  }
+  return traces
+}
+
+/** Replay injected commands with the event's veto-only and fail-closed semantics. */
+export async function replayPreSkillShellCommand(
+  groups: HookGroup[],
+  payloadStr: string
+): Promise<TraceEntry[]> {
+  const traces: TraceEntry[] = []
+  const cwd = extractCwd(payloadStr)
+  for (const group of groups) {
+    for (const hook of group.hooks) {
+      if (isAsyncFireAndForgetHook(hook)) {
+        traces.push({
+          ...buildTraceEntry(hook, group, { startTime: Date.now(), status: "deny" }),
+          output: JSON.stringify(
+            preSkillShellCommandDeny("Injected skill-command checks must run synchronously.")
+          ),
+        })
+        return traces
+      }
+    }
+  }
+  for (const { group, hook } of await collectEligibleHooks(groups)) {
+    const { parsed, execution } = await runEntry({ hook, matcher: group.matcher }, payloadStr, cwd)
+    const entry = buildTraceEntry(hook, group, execution)
+    const output = FAILED_PRE_SKILL_CHECK_STATUSES.has(execution.status)
+      ? preSkillShellCommandDeny(
+          `Swiz could not check this injected command: ${execution.file} ${execution.status}.`
+        )
+      : formatPreSkillShellCommandOutput(parsed ?? {})
+    if (output.continue === false || isDeny(output)) {
+      entry.status = output.continue === false ? "block" : "deny"
+      entry.output = JSON.stringify(output)
+      traces.push(entry)
+      return traces
     }
     traces.push(entry)
   }

@@ -15,6 +15,7 @@ import type { DispatchStrategy } from "./types.ts"
 
 export const DISPATCH_ROUTES: Record<string, DispatchStrategy> = {
   preToolUse: "preToolUse",
+  preSkillShellCommand: "preSkillShellCommand",
   stop: "blocking",
   postToolUse: "blocking",
   postToolUseFailure: "context",
@@ -105,6 +106,7 @@ export {
   formatTrace,
   replayBlocking,
   replayContext,
+  replayPreSkillShellCommand,
   replayPreToolUse,
   type TraceEntry,
 } from "./replay.ts"

@@ -20,6 +20,7 @@ export const GITHUB_IDENTITY_HOOK_TIMEOUT_SEC = 7
 export const DISPATCH_TIMEOUTS: Readonly<Record<string, number>> = {
   stop: DISPATCH_BUDGET_SEC,
   preToolUse: DISPATCH_BUDGET_SEC,
+  preSkillShellCommand: DISPATCH_BUDGET_SEC,
   postToolUse: DISPATCH_BUDGET_SEC,
   postToolUseFailure: DISPATCH_BUDGET_SEC,
   sessionStart: DISPATCH_BUDGET_SEC,
