@@ -20,7 +20,8 @@ const usage = "swiz worktree list | swiz worktree mainline <path> [--apply]"
 
 async function gitAt(path: string, ...args: string[]): Promise<string> {
   const result = await getGitClient().run(["-C", path, ...args])
-  if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `Git failed in ${path}`)
+  if (result.exitCode !== 0)
+    throw new Error(result.stderr.trim() || result.stdout.trim() || `Git failed in ${path}`)
   return result.stdout
 }
 
@@ -111,24 +112,140 @@ async function integrationPolicy(primary: Worktree): Promise<string | null> {
   return null
 }
 
-async function fastForward(primary: Worktree, branch: string, head: string): Promise<void> {
-  // Pin the source commit and recheck the destination immediately before the only write.
-  const ref = await gitAt(primary.path, "symbolic-ref", "HEAD")
-  const before = await gitAt(primary.path, "rev-parse", "--verify", "HEAD")
-  if (ref.trim() !== `refs/heads/${branch}` || before.trim() !== primary.head)
+function parentPaths(path: string): string[] {
+  const parents: string[] = []
+  for (let end = path.indexOf("/"); end !== -1; end = path.indexOf("/", end + 1))
+    parents.push(path.slice(0, end))
+  return parents
+}
+
+// An ort merge can overwrite ignored files even with --no-overwrite-ignore.
+// Check the actual merged tree, including file/directory replacements.
+async function localCollision(primary: Worktree, tree: string): Promise<string | null> {
+  const additions = await gitAt(
+    primary.path,
+    "diff-tree",
+    "-r",
+    "--no-renames",
+    "--diff-filter=A",
+    "--name-only",
+    "-z",
+    primary.head,
+    tree
+  )
+  if (!additions) return null
+  const ignoreCase = await gitAt(
+    primary.path,
+    "config",
+    "--bool",
+    "--default=false",
+    "--get",
+    "core.ignorecase"
+  )
+  const fold = (path: string) => (ignoreCase.trim() === "true" ? path.toLowerCase() : path)
+  const paths = additions.split("\0").filter(Boolean).map(fold)
+  const incoming = new Set(paths)
+  const directories = new Set(paths.flatMap(parentPaths))
+  // Include ignored files, but avoid walking unrelated directories such as node_modules.
+  // Fall back to an unrestricted scan if a large merge might exceed the command line limit.
+  const roots = new Set(paths.map((path) => `:(literal,icase)${path.split("/", 1)[0]}`))
+  const scope = roots.size <= 100 ? [...roots] : []
+  const local = await gitAt(primary.path, "ls-files", "--others", "-z", "--", ...scope)
+  return (
+    local.split("\0").find((file) => {
+      const path = fold(file.replace(/\/$/, ""))
+      return (
+        incoming.has(path) ||
+        directories.has(path) ||
+        parentPaths(path).some((dir) => incoming.has(dir))
+      )
+    }) ?? null
+  )
+}
+
+/** Use Git's real three-way merge without touching either index, checkout or branch. */
+async function mergeProblem(
+  primary: Worktree,
+  source: Worktree,
+  apply: boolean
+): Promise<string | null> {
+  const result = await getGitClient().run([
+    "-C",
+    primary.path,
+    "merge-tree",
+    "--write-tree",
+    apply ? "--no-messages" : "--quiet",
+    primary.head,
+    source.head,
+  ])
+  if (result.exitCode === 1) {
+    return (
+      "Merge conflicts prevent mainlining. Inspect the conflicting paths with\n" +
+      `git -C ${quotePosixShellArg(primary.path)} merge-tree --write-tree --name-only ${primary.head} ${source.head}`
+    )
+  }
+  if (result.exitCode !== 0)
+    return `Git could not check the merge. ${result.stderr.trim() || "Check git merge-tree support."}`
+  if (apply) {
+    const tree = result.stdout.trim()
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(tree)) return "Git did not return a merged tree."
+    const collision = await localCollision(primary, tree)
+    if (collision) return `Preserve the local file ${collision} in ${primary.path} before merging.`
+  }
+  return null
+}
+
+async function assertUnchanged(primary: Worktree, source: Worktree, branch: string): Promise<void> {
+  const [ref, primaryProblem, sourceProblem] = await Promise.all([
+    gitAt(primary.path, "symbolic-ref", "HEAD"),
+    checkCheckout(primary),
+    checkCheckout(source),
+  ])
+  if (ref.trim() !== `refs/heads/${branch}`)
     throw new Error("Primary branch changed. Preview again.")
+  const problem = primaryProblem ?? sourceProblem
+  if (problem) throw new Error(problem)
+}
+
+async function applyIntegration(
+  primary: Worktree,
+  source: Worktree,
+  branch: string,
+  diverged: boolean
+): Promise<string> {
+  // Check the same tips again after the merge analysis and merge the exact source commit.
+  await assertUnchanged(primary, source, branch)
+  const options = diverged
+    ? [
+        "--no-ff",
+        "--commit",
+        "--no-edit",
+        "--strategy=ort",
+        "-m",
+        `Merge worktree ${source.branch ?? source.head.slice(0, 12)} into ${branch}`,
+      ]
+    : ["--ff-only"]
   await gitAt(
     primary.path,
     "merge",
-    "--ff-only",
+    ...options,
     "--no-squash",
     "--no-autostash",
     "--no-overwrite-ignore",
-    head
+    source.head
   )
-  const after = await gitAt(primary.path, "rev-parse", "--verify", "HEAD")
-  if (after.trim() !== head)
+  const result = await gitAt(primary.path, "rev-list", "--parents", "-1", "HEAD")
+  const [head, ...parents] = result.trim().split(" ")
+  if (diverged ? parents.join(" ") !== `${primary.head} ${source.head}` : head !== source.head)
     throw new Error("Unexpected HEAD after merge. Inspect the primary checkout.")
+  return diverged
+    ? `Merged ${source.head} into ${branch} at ${head}.`
+    : `Fast-forwarded ${branch} to ${head}.`
+}
+
+function applyHint(source: Worktree, diverged: boolean): string {
+  const action = diverged ? "create a merge commit" : "fast-forward the primary checkout"
+  return `To ${action}, run swiz worktree mainline ${quotePosixShellArg(source.path)} --apply`
 }
 
 async function mainline(primary: Worktree, source: Worktree, apply: boolean): Promise<string> {
@@ -152,30 +269,20 @@ async function mainline(primary: Worktree, source: Worktree, apply: boolean): Pr
       .join("\n")
 
   const review = `git -C ${quotePosixShellArg(primary.path)} log --reverse --oneline ${range}`
+  const diverged = behind !== 0
   const issue =
     primaryProblem ??
     sourceProblem ??
     policyProblem ??
-    (behind === 0
-      ? null
-      : "Histories have diverged. Review the commits and integrate selected changes through the project's merge workflow.")
+    (diverged ? await mergeProblem(primary, source, apply) : null)
   if (issue && apply) throw new Error(`${issue}\n${review}`)
   if (!apply) {
     const commits = await gitAt(primary.path, "log", "--oneline", "--no-decorate", "-10", range)
-    return [
-      ...summary,
-      commits.trimEnd(),
-      review,
-      issue ??
-        `To fast-forward the primary checkout, run swiz worktree mainline ${quotePosixShellArg(source.path)} --apply`,
-    ].join("\n")
+    return [...summary, commits.trimEnd(), review, issue ?? applyHint(source, diverged)].join("\n")
   }
 
-  await fastForward(primary, branch, source.head)
-  return [
-    ...summary,
-    `Fast-forwarded ${branch} to ${source.head}. The linked worktree is intact.`,
-  ].join("\n")
+  const result = await applyIntegration(primary, source, branch, diverged)
+  return [...summary, `${result} The linked worktree is intact.`].join("\n")
 }
 
 function parseMainlineArgs(args: string[]) {
@@ -213,7 +320,8 @@ export const worktreeCommand: Command = {
     { flags: "mainline <path>", description: "Preview commits from a linked worktree" },
     {
       flags: "--apply",
-      description: "Fast-forward the clean primary checkout on its default branch",
+      description:
+        "Fast-forward or create a conflict-free merge commit on the primary default branch",
     },
   ],
   async run(args) {

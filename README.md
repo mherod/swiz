@@ -853,14 +853,14 @@ Run these commands from the primary checkout or a linked worktree. Both `git wor
 ```bash
 swiz worktree list
 swiz worktree mainline "../linked checkout"           # preview only
-swiz worktree mainline "../linked checkout" --apply   # fast-forward the primary checkout
+swiz worktree mainline "../linked checkout" --apply   # integrate into the primary checkout
 ```
 
-The preview shows the source, destination, ahead and behind counts, recent commits, and a command to review the full range. Use `.` as the source from inside the linked checkout's root. The source can be on a branch or at a detached commit.
+Use `.` as the source from the linked checkout's root. The source can be on a branch or at a detached commit. The preview shows the source, destination, ahead and behind counts, recent commits, and a command to review the full range.
 
-`--apply` requires two clean checkouts, the primary checkout on the default branch, and a fast-forward allowed by project policy. Preserve local edits and finish pending Git operations first. Swiz leaves the linked checkout and branch intact and never pushes as part of this command.
+Swiz fast-forwards when possible. If both checkouts have new commits, the preview checks for conflicts and `--apply` creates a merge commit that preserves both histories. If Git detects conflicts, Swiz shows how to inspect them and leaves both checkouts untouched. If the primary checkout already contains the source commit, there is nothing to apply.
 
-If histories have diverged, use the preview's log command to review the commits. Where direct integration is allowed, you can bring selected commits across in order with `git -C <primary> cherry-pick <reviewed-sha>`. For a project requiring pull requests, follow its review workflow instead.
+`--apply` rechecks the current commits and requires two clean checkouts, the primary checkout on the default branch, and a project policy that allows direct integration. Preserve local edits and finish pending Git operations first. Swiz leaves the linked checkout and branch intact and never pushes as part of this command.
 
 ### `swiz stash`
 
