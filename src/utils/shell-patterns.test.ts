@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   extractCodexExecCommands,
+  extractCodexExecInvocations,
   extractShellReadTargetPaths,
   hasGitNoVerifyFlag,
   hasGitPushForceFlag,
@@ -27,6 +28,11 @@ describe("isReadOnlyInspectionCommand", () => {
     "head -20 file.ts",
     "sed -n 1,5p file.ts",
     "git status",
+    "git worktree list",
+    "git -C /repo worktree list --porcelain -z",
+    "swiz worktree",
+    "swiz worktree list",
+    'swiz worktree mainline "../linked checkout"',
     "git -C /repo log --oneline -3",
     "git diff HEAD~1 -- src/",
     "rg foo | head -5",
@@ -36,6 +42,13 @@ describe("isReadOnlyInspectionCommand", () => {
     "",
     "bun run dev",
     "git push origin main",
+    "git worktree add ../linked",
+    "git worktree remove ../linked",
+    "git worktree list && git worktree prune",
+    "git worktree list > trees",
+    "swiz worktree mainline ../linked --apply",
+    "swiz worktree mainline --apply",
+    "swiz worktree list && git push",
     'git commit -m "wip"',
     "bun test",
     "bun run lint",
@@ -105,6 +118,7 @@ describe("quoted Git arguments (#952)", () => {
     { source: String.raw`'some\"$directory'`, value: String.raw`some\"$directory` },
     { source: '"🐛 café \\"目录\\"\\\\tail"', value: '🐛 café "目录"\\tail' },
     { source: '"left\\\nright"', value: "leftright" },
+    { source: "left\\\nright", value: "leftright" },
     { source: '"left\nright"', value: "left\nright" },
     { source: '""', value: "" },
     { source: "''", value: "" },
@@ -293,6 +307,17 @@ describe("isShellFileReadSegment", () => {
 })
 
 describe("extractCodexExecCommands", () => {
+  test("associates each literal command with its own workdir", () => {
+    const code = `tools.exec_command({cmd:"git status",workdir:"../other"});
+      tools.exec_command({workdir: baseDir, cmd:"git branch"});
+      tools.exec_command({cmd:"git diff", env:{workdir:"unused"}})`
+    expect(extractCodexExecInvocations(code)).toEqual([
+      { command: "git status", workdir: "../other" },
+      { command: "git branch", workdir: null },
+      { command: "git diff" },
+    ])
+  })
+
   test("decodes the cmd of each exec_command call", () => {
     const code = `await tools.exec_command({ cmd: "sed -n 1,5p \\"a.ts\\"" }); tools.exec_command({cmd: 'cat b.ts'})`
     expect(extractCodexExecCommands(code)).toEqual(['sed -n 1,5p "a.ts"', "cat b.ts"])

@@ -204,15 +204,29 @@ async function loadAllCommands(): Promise<import("./src/types.ts").Command[]> {
 
 async function runGeneralCli(): Promise<void> {
   const cli = await import("./src/cli.ts")
-  const [commands, { complianceCommand }, { ghCommand }, { boomerangCommand }, { pmCommand }] =
-    await Promise.all([
-      loadAllCommands(),
-      import("./src/commands/compliance.ts"),
-      import("./src/commands/gh.ts"),
-      import("./src/commands/boomerang.ts"),
-      import("./src/commands/pm.ts"),
-    ])
-  for (const command of [...commands, complianceCommand, ghCommand, boomerangCommand, pmCommand])
+  const [
+    commands,
+    { complianceCommand },
+    { ghCommand },
+    { boomerangCommand },
+    { pmCommand },
+    { worktreeCommand },
+  ] = await Promise.all([
+    loadAllCommands(),
+    import("./src/commands/compliance.ts"),
+    import("./src/commands/gh.ts"),
+    import("./src/commands/boomerang.ts"),
+    import("./src/commands/pm.ts"),
+    import("./src/commands/worktree.ts"),
+  ])
+  for (const command of [
+    ...commands,
+    complianceCommand,
+    ghCommand,
+    boomerangCommand,
+    pmCommand,
+    worktreeCommand,
+  ])
     cli.registerCommand(command)
   await cli.run()
 }

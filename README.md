@@ -190,10 +190,10 @@ PreToolUse hooks intercept tool calls *before* they execute. A blocking hook her
 | `pretooluse-pr-head-checkout-gate.ts`          | In `work-on-prs` workflows, blocks PR feedback inspection (`gh pr view --comments`), file edits, commits, rebases, and merges when the current branch does not match the selected PR head branch declared in the transcript. Allows PR selection, branch discovery, remote-ref refresh, and checkout or switch to the PR head branch. Fail-open when no PR head branch has been declared yet.                                                                                                                                                                                                                      |
 | `pretooluse-issue-workflow-gate.ts`            | In `work-on-issue` workflows, enforces the implementation preflight sequence: blocks file edits and mutating git commands until GitHub connectivity or remote-ref sync evidence (`git fetch`) appears in the transcript. If a linked PR head branch is discovered, blocks edits and commits until the worktree is on that branch or the workflow routes to `work-on-prs`. If a target branch is declared, blocks edits and commits until the worktree matches it. Discovery commands, checkout/switch for alignment, and branch creation are always allowed. Also enforces a task-subject skill gate: if the active in-progress task matches a workflow pattern (e.g. "Work on issue #N" or "Push #N"), all file edits and shell commands are blocked until the corresponding skill (`/work-on-issue` or `/push`) has been invoked in the current or a recent project session. |
 | `pretooluse-trunk-mode-branch-gate.ts` | When project trunk mode is enabled, allows checkout/switch to existing branches but blocks branch creation (including implicit remote tracking), reset, orphan, copy and rename operations. Also blocks `gh pr create` and `gh pr checkout` outside the active-review exception. |
-| `pretooluse-trunk-mode-worktree-creation.ts` | When project trunk mode is enabled, allows worktrees for verified existing refs. Blocks branch creation/reset, implicit ref guessing and forced worktrees. Checks refs in the target repository, including `git -C`. Read-only and cleanup worktree commands remain available. |
+| `pretooluse-trunk-mode-worktree-creation.ts` | Denies `git worktree add` unless the target project enables `allow-worktrees`. Checks each repository, including `git -C` targets. Trunk mode also requires a verified existing ref. Listing and managing existing worktrees remain available. |
 | `pretooluse-branch-intent-gate.ts`             | In work-on-issue and work-on-prs workflows, blocks code edits and branch-creating commands until the transcript explicitly declares both the target branch and integration base. Discovery commands (gh issue/pr lookups, read-only git, checkout/switch to align) are always allowed. Clears once the session names both branches, ensuring implementation begins on the correct branch from the correct base.                                                                                                                                                                                                       |
 | `pretooluse-gitflow-integration-base-gate.ts`  | In git-flow repositories (those with origin/dev or origin/develop branches), blocks creating feature branches from or syncing with main. Enforces git-flow discipline: ordinary feature work must use the integration base (dev/develop), not main. Allows explicit hotfix, release, production, backport, and emergency workflows when declared in the transcript.                                                                                                                                                                                                                       |
-| `pretooluse-trunk-mode-worktree.ts` | When project trunk mode is enabled, blocks `EnterWorktree` because it implicitly creates a branch. Use `git worktree add <path> <existing-branch>` for an existing PR branch. |
+| `pretooluse-trunk-mode-worktree.ts` | Denies `EnterWorktree` and `Agent` or `Task` with worktree isolation by default. Trunk mode always blocks these implicit branch creations. |
 | `pretooluse-issue-sync-before-checkout.ts`     | Runs `swiz issue sync` before any branch-switching git command (`checkout`, `switch`). Ensures the local issue store has fresh upstream data before work begins on a new branch. Async, non-blocking — sync failures are swallowed silently.                                                                                                                                                                                                                                                                                                                                                                        |
 | `pretooluse-skill-invocation-gate.ts`          | Blocks `git commit`, `git push`, `gh pr create`, `gh pr merge`, `gh pr checkout`, and `gh pr review --dismiss` unless the corresponding skill has been invoked recently. Trunk mode permits PR merges without `/pr-qa-and-merge` or reviewer approval, leaving mergeability, checks, and branch protection to GitHub. `gh pr checkout` accepts any of `/pr-qa-and-merge`, `/pr-comments-address`, or `/work-on-issue`; other commands require their single paired skill (`/commit`, `/push`, `/pr-open`, `/pr-qa-and-merge`, `/pr-comments-address`). Also gates issue label changes on `/triage-issues` or `/refine-issue`, and self-assignment (`gh issue edit ... --add-assignee @me`) on `/work-on-issue`. Only enforced when the skill is installed on the machine.                                                                         |
 | `pretooluse-no-push-when-instructed.ts`        | Blocks `git push` when the transcript contains an explicit "do not push" instruction (e.g. from the `/commit` skill) without a subsequent push-approval signal. Push requires explicit user authorisation.                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -457,12 +457,12 @@ swiz settings disable auto-continue --session --dir <path>
 
 Writes create a backup first. Use the CLI rather than editing JSON directly so scope validation, conflicts, and typed values are checked. Omit a scope for global settings; project-only settings such as `trunk-mode` and `default-branch` select project scope automatically.
 
-With trunk mode enabled, existing PR branches remain available through `git switch <existing-branch>`, `git checkout <existing-branch>`, or `git worktree add <path> <existing-branch>`. Worktree creation requires an explicit ref that resolves in the target repository; preserve any `git -C <repo>` options. Git and independent ownership/dirty-checkout checks still apply, so a separate worktree can preserve unrelated staged work in the primary checkout.
+Swiz denies new worktrees by default in every project, including worktrees for existing branches and detached commits. You can still [inspect and integrate existing worktrees](#swiz-worktree) or switch to an existing branch in the current checkout. To opt in, run `swiz settings enable allow-worktrees --project` from the target project root. Run `swiz settings disable allow-worktrees --project` to turn creation off again. Neither command changes existing worktrees.
 
-For a remote PR head, fetch it normally, then use `git worktree add --detach <path> refs/remotes/origin/<existing-PR-branch>` (or `git switch --detach` with that ref). Trunk mode does not permit materializing a new local tracking branch, including Git's implicit remote-name guessing. Branch creation/reset flags, orphan branches, forced worktree creation, and the implicit branch-creating `EnterWorktree` tool remain blocked. See [Git's worktree reference](https://git-scm.com/docs/git-worktree) for checkout and branch-ownership semantics.
+With both `allow-worktrees` and trunk mode enabled, the PreToolUse hook permits only an explicit ref that Git can verify in the target repository, such as `git worktree add <path> <existing-branch>`. Preserve any `git -C <repo>` options. Trunk mode still blocks implicit branch creation, branch resets, forced worktrees, `EnterWorktree`, and agent worktree isolation. Git's [branch ownership and checkout checks](https://git-scm.com/docs/git-worktree) still apply.
 
 <details>
-<summary>All 52 CLI settings</summary>
+<summary>CLI settings</summary>
 
 <!-- settings-table:start -->
 | Setting / CLI name | Default | Required? | Scopes | Description | Example value |
@@ -494,6 +494,7 @@ For a remote PR head, fetch it normally, then use `git worktree add --detach <pa
 | `qualityChecksGate` / `quality-checks-gate` | `true` | No | global, project | Run lint and typecheck before stop | `true` |
 | `strictNoDirectMain` / `strict-no-direct-main` | `false` | No | global, project | Require feature branches and PRs for the default branch | `true` |
 | `trunkMode` / `trunk-mode` | `false` | No | project | Work directly on the default branch | `true` |
+| `allowWorktrees` / `allow-worktrees` | `false` | No | project | Allow agents to create new Git worktrees in this project | `true` |
 | `prAgeGateMinutes` / `pr-age-gate` | `10` | No | global | Minimum PR age before merge | `15` |
 | `pushCooldownMinutes` / `push-cooldown-minutes` | `0` | No | global | Minimum interval between pushes | `1` |
 | `taskDurationWarningMinutes` / `task-duration-warning-minutes` | `10` | No | global, project | Warn when an in-progress task runs too long | `20` |
@@ -844,6 +845,22 @@ swiz issue list                             # list open issues and pull requests
 | `cache-bust`         | Clear cached issue/PR/CI data for repo        |
 | `list [<repo>]`      | List open issues and pull requests from store |
 | `--body, -b <text>` | Comment body (for `comment` and `resolve`)    |
+
+### `swiz worktree`
+
+Run these commands from the primary checkout or a linked worktree. Both `git worktree list` and `swiz worktree list` work with creation disabled.
+
+```bash
+swiz worktree list
+swiz worktree mainline "../linked checkout"           # preview only
+swiz worktree mainline "../linked checkout" --apply   # fast-forward the primary checkout
+```
+
+The preview shows the source, destination, ahead and behind counts, recent commits, and a command to review the full range. Use `.` as the source from inside the linked checkout's root. The source can be on a branch or at a detached commit.
+
+`--apply` requires two clean checkouts, the primary checkout on the default branch, and a fast-forward allowed by project policy. Preserve local edits and finish pending Git operations first. Swiz leaves the linked checkout and branch intact and never pushes as part of this command.
+
+If histories have diverged, use the preview's log command to review the commits. Where direct integration is allowed, you can bring selected commits across in order with `git -C <primary> cherry-pick <reviewed-sha>`. For a project requiring pull requests, follow its review workflow instead.
 
 ### `swiz stash`
 

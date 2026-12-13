@@ -281,7 +281,9 @@ function _procUnquoted(state: _TokState, ch: string, seg: string, i: number): nu
     state.quote = ch
     state.started = true
   } else if (ch === "\\" && i + 1 < seg.length) {
-    state.token += seg[++i]!
+    // As in a double-quoted word, backslash-newline continues the current word.
+    const next = seg[++i]!
+    if (next !== "\n") state.token += next
   } else if (ch === " " || ch === "\t") {
     if (state.started || state.token) {
       state.tokens.push({ value: state.token, start: state.start, end: i })
@@ -670,29 +672,38 @@ function _codexToolCallName(tokens: string[], index: number): string | null {
   return null
 }
 
-function _codexCommandField(tokens: string[], index: number): string | null {
+function _codexCommandField(tokens: string[], index: number) {
   if (tokens[index - 1] !== "{" && tokens[index - 1] !== ",") return null
   const key = _codexStringLiteral(tokens[index]) ?? tokens[index]
-  if (key !== "cmd" && key !== "command") return null
-  return tokens[index + 1] === ":" ? _codexStringLiteral(tokens[index + 2]) : null
+  if (key !== "cmd" && key !== "command" && key !== "workdir") return null
+  const value = tokens[index + 1] === ":" ? _codexStringLiteral(tokens[index + 2]) : null
+  return { key, value }
 }
 
 const CODEX_OPEN_DELIMITERS = new Set(["{", "[", "("])
 const CODEX_CLOSE_DELIMITERS = new Set(["}", "]", ")"])
 
-function _codexCommandFields(tokens: string[], start: number): string[] {
+export interface CodexExecCommand {
+  command: string
+  /** An omitted directory inherits the session cwd. A computed one cannot be resolved. */
+  workdir?: string | null
+}
+
+function _codexCommandFields(tokens: string[], start: number): CodexExecCommand[] {
   const commands: string[] = []
+  let workdir: string | null | undefined
   let depth = 1
   for (let index = start; index < tokens.length && depth > 0; index++) {
     const token = tokens[index]!
     if (depth === 1) {
-      const value = _codexCommandField(tokens, index)
-      if (value !== null) commands.push(value)
+      const field = _codexCommandField(tokens, index)
+      if (field?.key === "workdir") workdir = field.value
+      else if (field && field.value !== null) commands.push(field.value)
     }
     if (CODEX_OPEN_DELIMITERS.has(token)) depth++
     if (CODEX_CLOSE_DELIMITERS.has(token)) depth--
   }
-  return commands
+  return commands.map((command) => (workdir === undefined ? { command } : { command, workdir }))
 }
 
 /**
@@ -700,16 +711,20 @@ function _codexCommandFields(tokens: string[], start: number): string[] {
  * Balance delimiters outside strings; browser scripts commonly contain `})` inside `cmd`.
  * This inspects literal values and does not evaluate computed JavaScript expressions.
  */
-export function extractCodexExecCommands(code: string): string[] {
+export function extractCodexExecInvocations(code: string): CodexExecCommand[] {
   const tokens = (code.match(CODEX_CODE_TOKEN_RE) ?? []).filter(
     (token) => !token.startsWith("//") && !token.startsWith("/*")
   )
-  const commands: string[] = []
+  const commands: CodexExecCommand[] = []
   for (let index = 0; index < tokens.length; index++) {
     const start = _codexExecArgumentStart(tokens, index)
     if (start !== null) commands.push(..._codexCommandFields(tokens, start))
   }
   return commands
+}
+
+export function extractCodexExecCommands(code: string): string[] {
+  return extractCodexExecInvocations(code).map(({ command }) => command)
 }
 
 /** Commands that only read in every form this predicate admits (see the per-command guards below). */
@@ -735,13 +750,23 @@ function _hasWriteRedirect(segment: string): boolean {
   return unquoted.includes(">")
 }
 
+function _isReadOnlyGit({ subcommand, args }: ParsedGitInvocationTokens): boolean {
+  const listing = subcommand === "worktree" && args[0] === "list"
+  return (listing || READ_ONLY_GIT_SUBCOMMANDS.has(subcommand)) && !_hasLongFlag(args, "--output")
+}
+
+function _isWorktreeInspection([command, action, path, ...rest]: string[]): boolean {
+  if (command !== "worktree" || rest.length) return false
+  if (action === "mainline") return !!path && !path.startsWith("-")
+  return path === undefined && (action === undefined || action === "list")
+}
+
 function _isReadOnlySegment(segment: string): boolean {
   if (_hasWriteRedirect(segment)) return false
   const git = parseGitInvocationTokens(segment)
-  if (git) {
-    return READ_ONLY_GIT_SUBCOMMANDS.has(git.subcommand) && !_hasLongFlag(git.args, "--output")
-  }
+  if (git) return _isReadOnlyGit(git)
   const [command, ...args] = tokenizeShellSegment(segment)
+  if (command === "swiz") return _isWorktreeInspection(args)
   if (command === "sed") {
     return (
       args.includes("-n") &&

@@ -95,6 +95,7 @@ interface CachedProjectSettingsResponse {
     collaborationMode?: "auto" | "solo" | "team" | "relaxed-collab"
     strictNoDirectMain?: boolean
     trunkMode?: boolean
+    allowWorktrees?: boolean
     gitSandboxEnforcement?: boolean
     trivialMaxFiles?: number
     trivialMaxLines?: number
@@ -120,6 +121,7 @@ interface ProjectSettingsForm {
   prMergeMode: boolean
   strictNoDirectMain: boolean
   trunkMode: boolean
+  allowWorktrees: boolean
   gitSandboxEnforcement: boolean | "inherit"
   trivialMaxFiles: number
   trivialMaxLines: number
@@ -141,6 +143,7 @@ const DEFAULT_PROJECT_FORM: ProjectSettingsForm = {
   prMergeMode: true,
   strictNoDirectMain: false,
   trunkMode: false,
+  allowWorktrees: false,
   gitSandboxEnforcement: "inherit",
   trivialMaxFiles: 2,
   trivialMaxLines: 50,
@@ -238,6 +241,7 @@ const PROJECT_FORM_DEFAULTS: ProjectSettingsForm = {
   prMergeMode: true,
   strictNoDirectMain: false,
   trunkMode: false,
+  allowWorktrees: false,
   gitSandboxEnforcement: "inherit",
   trivialMaxFiles: 2,
   trivialMaxLines: 50,
@@ -264,6 +268,7 @@ function projectSettingsToForm(response: CachedProjectSettingsResponse): Project
       prMergeMode: g.prMergeMode,
       strictNoDirectMain: s.strictNoDirectMain,
       trunkMode: s.trunkMode,
+      allowWorktrees: s.allowWorktrees,
       gitSandboxEnforcement: s.gitSandboxEnforcement ?? ("inherit" as const),
       trivialMaxFiles: s.trivialMaxFiles,
       trivialMaxLines: s.trivialMaxLines,
@@ -1259,6 +1264,7 @@ function projectSectionVisibility(searchQuery: string) {
     "PR merge mode",
     "Strict merge",
     "Trunk mode",
+    "Allow new Git worktrees",
     "Git sandbox enforcement"
   )
   const showAgent = matchesSettingsSearch(
@@ -1331,6 +1337,13 @@ function ProjectGitSettings({ form, set }: { form: ProjectSettingsForm; set: Pro
           label="Trunk mode"
           desc="Work directly on the default branch with no feature branches or PRs. Overrides strict-no-direct-main and branch gate hooks. Blocks checkout/switch to other branches, gh pr checkout, and gh pr create."
           risk
+        />
+        <CheckboxField
+          id="project-allow-worktrees"
+          checked={form.allowWorktrees}
+          onChange={(v) => set({ allowWorktrees: v })}
+          label="Allow new Git worktrees"
+          desc="Agents can always list existing worktrees and bring changes back. Trunk mode still requires a verified existing ref for new worktrees."
         />
       </div>
     </section>

@@ -4,6 +4,7 @@ export const BEHAVIOR_STEERING_SETTING_GROUPS = {
   workflow: [
     "collaborationMode",
     "trunkMode",
+    "allowWorktrees",
     "strictNoDirectMain",
     "prMergeMode",
     "prAgeGateMinutes",
@@ -117,6 +118,7 @@ function buildWorkflowContext(
 ): string {
   const parts = [
     describeWorkflowMode(settings, options),
+    settings.allowWorktrees ? "" : "new worktrees are disabled for this project",
     settings.pushGate ? "push gate needs /push or explicit approval before pushing" : "",
     settings.pushCooldownMinutes > 0
       ? `${settings.pushCooldownMinutes} minute push cooldown is active`

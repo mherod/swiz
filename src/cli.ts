@@ -74,6 +74,11 @@ function resolveCommand(
   return { command, name: commandName, rest }
 }
 
+/** Dispatch and gh own their replay scope. Worktree operations must stay local. */
+export function shouldReplayPendingMutations(command: string): boolean {
+  return !["dispatch", "gh", "worktree"].includes(command)
+}
+
 async function run(): Promise<void> {
   const help = createHelpCommand(commands)
   commands.set("help", help)
@@ -97,7 +102,7 @@ async function run(): Promise<void> {
   // `swiz dispatch` runs replay inside core dispatch, where the repository
   // capability is already verified. Draining here as well would probe the repo a
   // second time on the pre-hook path — the fixed cost this exists to remove (#752).
-  if (resolved.name !== "dispatch" && resolved.name !== "gh") {
+  if (shouldReplayPendingMutations(resolved.name)) {
     await tryReplayPendingMutations()
   }
 

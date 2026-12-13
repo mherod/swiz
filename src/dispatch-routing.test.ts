@@ -2,6 +2,7 @@
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { AGENTS, CONFIGURABLE_AGENTS } from "./agents.ts"
+import { shouldReplayPendingMutations } from "./cli.ts"
 import { DISPATCH_ROUTES } from "./dispatch/index.ts"
 import { manifest, validateDispatchRoutes } from "./manifest.ts"
 
@@ -122,12 +123,11 @@ describe("dispatch routing validation", () => {
 describe("mutation replay wiring", () => {
   const SRC = join(import.meta.dirname ?? ".", "..")
 
-  it("cli.ts skips eager replay for dispatch and account-scoped gh commands", async () => {
-    const src = await Bun.file(join(SRC, "src", "cli.ts")).text()
-    expect(src).toContain("tryReplayPendingMutations")
-    expect(src).toMatch(
-      /if\s*\(resolved\.name\s*!==\s*["']dispatch["']\s*&&\s*resolved\.name\s*!==\s*["']gh["']\)\s*\{\s*await\s+tryReplayPendingMutations\(/
-    )
+  it("skips eager replay for dispatch, account-scoped gh and local worktree commands", () => {
+    for (const name of ["dispatch", "gh", "worktree"]) {
+      expect(shouldReplayPendingMutations(name)).toBe(false)
+    }
+    expect(shouldReplayPendingMutations("issue")).toBe(true)
   })
 
   it("dispatch execute.ts imports and calls tryReplayPendingMutations", async () => {
@@ -152,11 +152,11 @@ describe("mutation replay wiring", () => {
     )
   })
 
-  it("cli.ts skips the process-wide replay for dispatch invocations", async () => {
+  it("cli.ts guards process-wide replay with the command policy", async () => {
     const src = await Bun.file(join(SRC, "src", "cli.ts")).text()
-    // Core dispatch owns replay for this command; draining here too would probe
-    // the repository a second time on the pre-hook path (#752).
-    expect(src).toMatch(/resolved\.name\s*!==\s*"dispatch"/)
+    expect(src).toMatch(
+      /if\s*\(shouldReplayPendingMutations\(resolved\.name\)\)\s*\{\s*await\s+tryReplayPendingMutations\(/
+    )
   })
 
   it("stop-personal-repo-issues issues module calls replayPendingMutations", async () => {

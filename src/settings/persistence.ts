@@ -405,6 +405,7 @@ function normalizeProjectSettings(value: unknown): ProjectSwizSettings | null {
     "autoSteerTranscriptWatching",
     "strictNoDirectMain",
     "trunkMode",
+    "allowWorktrees",
     "ci",
     // Declared on ProjectSwizSettings and listed in PROJECT_OVERRIDABLE_KEYS, but missing
     // here, so a project `actionPlanMerge` was parsed away before it could reach the

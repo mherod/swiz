@@ -306,6 +306,8 @@ interface ProjectPolicyInfo {
   memoryWordThreshold: number
   memoryWordSource: "project" | "user" | "default"
   trunkMode: boolean
+  allowWorktrees: boolean
+  allowWorktreesSource: "project" | "default"
   strictNoDirectMain: boolean
   auditStrictness: string
   auditStrictnessSource: "project" | "user" | "default"
@@ -551,6 +553,12 @@ function printProjectPolicy(projectPolicyInfo: ProjectPolicyInfo, detectedStacks
       value: boolToEnabledDisabled(projectPolicyInfo.trunkMode),
       scope,
     },
+    {
+      label: "allow-worktrees:",
+      value: boolToEnabledDisabled(projectPolicyInfo.allowWorktrees),
+      scope: `(${projectPolicyInfo.allowWorktreesSource})`,
+      description: descFor("allowWorktrees"),
+    },
     ...(projectPolicyInfo.trunkMode && projectPolicyInfo.strictNoDirectMain
       ? [
           {
@@ -655,6 +663,15 @@ function resolveDefaultBranch(
     : { defaultBranch: "auto-detect", defaultBranchSource: "auto" }
 }
 
+function resolveWorktreePolicy(
+  project: ProjectSwizSettings | null
+): Pick<ProjectPolicyInfo, "allowWorktrees" | "allowWorktreesSource"> {
+  return {
+    allowWorktrees: project?.allowWorktrees === true,
+    allowWorktreesSource: project?.allowWorktrees === undefined ? "default" : "project",
+  }
+}
+
 function buildProjectPolicyInfo(
   targetDir: string,
   settings: SwizSettings,
@@ -683,6 +700,7 @@ function buildProjectPolicyInfo(
     memoryWordThreshold: memoryThresholds.memoryWordThreshold,
     memoryWordSource: memoryThresholds.memoryWordSource,
     trunkMode: projectSettings?.trunkMode ?? false,
+    ...resolveWorktreePolicy(projectSettings),
     strictNoDirectMain: projectSettings?.strictNoDirectMain ?? settings.strictNoDirectMain,
     ...resolveAuditStrictness(settings, projectSettings),
     source: policy.source,

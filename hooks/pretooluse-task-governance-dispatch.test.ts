@@ -31,6 +31,7 @@ import pretooluseTaskGovernance, {
   OPEN_TASK_UPDATE_RECENCY_LIMIT_MS,
   partitionStaleOpenTasks,
   STALE_GATE_DENY_RE,
+  taskupdateSchemaHook,
 } from "./pretooluse-task-governance.ts"
 
 const TASK_HOME = join(
@@ -207,6 +208,14 @@ describe("evaluatePendingOverflowGuard", () => {
 })
 
 describe("evaluateNativeTaskUpdatePath", () => {
+  test("worktree isolation belongs to Task delegation, never to TaskUpdate", async () => {
+    const tool_input = { prompt: "Inspect the project", isolation: "worktree" }
+    const evaluate = (tool_name: string) =>
+      taskupdateSchemaHook.run({ _agent: "claude", tool_name, tool_input })
+    expect(await evaluate("Task")).toEqual({})
+    expect(permissionDecision(await evaluate("TaskUpdate"))).toBe("deny")
+  })
+
   test("denies TaskUpdate when toolInput has an unsupported field", async () => {
     const toolInput = { taskId: "1", status: "completed", foo: "bar" }
     const input = { tool_name: "TaskUpdate", tool_input: toolInput }

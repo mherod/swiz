@@ -480,6 +480,20 @@ export const SETTINGS_REGISTRY: SettingDef[] = [
     },
   },
   {
+    key: "allowWorktrees",
+    aliases: ["allow-worktrees", "allowworktrees", "allow_worktrees", "worktrees"],
+    kind: "boolean",
+    scopes: ["project"],
+    default: false,
+    docs: {
+      description: "Allow agents to create new Git worktrees in this project",
+      effectExplanation:
+        "Existing worktrees remain available for inspection and integration. When creation is enabled, trunk mode still requires a verified existing ref.",
+      enableDescription: "Allow new Git worktrees subject to the project's branch policy",
+      disableDescription: "Block new Git worktrees while keeping existing ones available",
+    },
+  },
+  {
     key: "prAgeGateMinutes",
     aliases: ["pr-age-gate", "pragegate", "pr_age_gate", "pragegateminutes", "pr-age-gate-minutes"],
     kind: "numeric",

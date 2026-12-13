@@ -1,39 +1,49 @@
 #!/usr/bin/env bun
 
 /**
- * PreToolUse hook: When project trunk mode is enabled, block the `EnterWorktree`
- * tool because it implicitly creates a branch. Shell worktree commands can reuse
- * a verified existing branch or remote PR head without creating one.
+ * PreToolUse hook: Native worktree creation requires project opt-in.
+ * Trunk mode also prohibits tools that implicitly create branches.
  *
  * Dual-mode: SwizToolHook + runSwizHookAsMain.
  */
 
+import { findGitWorkTree } from "../src/git-helpers.ts"
 import {
   preToolUseDenyWithSystemMessage,
   runSwizHookAsMain,
   type SwizHookOutput,
   type SwizToolHook,
 } from "../src/SwizHook.ts"
-import { toolHookInputSchema } from "../src/schemas.ts"
+import { type ToolHookInput, toolHookInputSchema } from "../src/schemas.ts"
 import { readProjectSettings } from "../src/settings.ts"
-import { trunkModeGuidance } from "../src/utils/trunk-mode-guidance.ts"
+import {
+  denyDisabledWorktreeCreation,
+  trunkModeGuidance,
+} from "../src/utils/trunk-mode-guidance.ts"
+
+function worktreeTool({ tool_name, tool_input }: ToolHookInput): string | null {
+  if (tool_name === "EnterWorktree") return tool_name
+  if ((tool_name === "Agent" || tool_name === "Task") && tool_input?.isolation === "worktree")
+    return "Worktree isolation"
+  return null
+}
 
 export async function evaluatePretooluseTrunkModeWorktree(input: unknown): Promise<SwizHookOutput> {
   const hookInput = toolHookInputSchema.parse(input)
-  const toolName = hookInput.tool_name ?? ""
-
-  if (toolName !== "EnterWorktree") return {}
+  const tool = worktreeTool(hookInput)
+  if (!tool) return {}
 
   const cwd: string = hookInput.cwd ?? process.cwd()
-  const project = await readProjectSettings(cwd)
-  if (!project?.trunkMode) return {}
-  const guidance = trunkModeGuidance(project.defaultBranch)
+  const project = await readProjectSettings(findGitWorkTree(cwd) ?? cwd, { strict: true })
+  if (!project?.allowWorktrees) return denyDisabledWorktreeCreation()
+  if (!project.trunkMode) return {}
+  const guidance = trunkModeGuidance(project.defaultBranch, project.allowWorktrees)
 
   return preToolUseDenyWithSystemMessage(
     `Trunk mode kept work in the current working directory; no git worktree was entered.\n\n` +
       guidance.workflow +
       `\n\n` +
-      `EnterWorktree remains blocked because it creates a branch implicitly.`,
+      `${tool} remains blocked because it creates a branch implicitly.`,
     guidance.summary
   )
 }
@@ -41,7 +51,7 @@ export async function evaluatePretooluseTrunkModeWorktree(input: unknown): Promi
 const pretooluseTrunkModeWorktree: SwizToolHook = {
   name: "pretooluse-trunk-mode-worktree",
   event: "preToolUse",
-  matcher: "EnterWorktree",
+  matcher: "EnterWorktree|Agent|Task",
   timeout: 5,
   run(input) {
     return evaluatePretooluseTrunkModeWorktree(input)

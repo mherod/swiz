@@ -319,6 +319,16 @@ export const bundledHookManifest: HookGroup[] = [
   },
   {
     event: "preToolUse",
+    matcher: "Bash|exec|functions.exec",
+    hooks: [{ hook: pretooluseTrunkModeWorktreeCreation }],
+  },
+  {
+    event: "preToolUse",
+    matcher: "EnterWorktree|Agent",
+    hooks: [{ hook: pretooluseTrunkModeWorktree }],
+  },
+  {
+    event: "preToolUse",
     hooks: [
       { hook: pretooluseActiveSkills },
       { hook: pretooluseProcessMemory },
@@ -329,7 +339,7 @@ export const bundledHookManifest: HookGroup[] = [
   {
     event: "preToolUse",
     matcher: "Task",
-    hooks: [{ hook: pretooluseNoTaskDelegation }],
+    hooks: [{ hook: pretooluseNoTaskDelegation }, { hook: pretooluseTrunkModeWorktree }],
   },
   {
     event: "preToolUse",
@@ -440,7 +450,6 @@ export const bundledHookManifest: HookGroup[] = [
       { hook: pretoolusePrCommentReadGate },
       { hook: pretoolusePrHeadCheckoutGate },
       { hook: pretooluseIssueWorkflowGate },
-      { hook: pretooluseTrunkModeWorktreeCreation },
       { hook: pretooluseTrunkModeBranchGate },
       { hook: pretooluseIssueSyncBeforeCheckout },
       { hook: pretooluseSkillInvocationGate },
@@ -453,11 +462,6 @@ export const bundledHookManifest: HookGroup[] = [
       { hook: pretooluseMeasureTestTime },
       { hook: pretooluseMeasureLintTime },
     ],
-  },
-  {
-    event: "preToolUse",
-    matcher: "EnterWorktree",
-    hooks: [{ hook: pretooluseTrunkModeWorktree }],
   },
   {
     event: "preToolUse",

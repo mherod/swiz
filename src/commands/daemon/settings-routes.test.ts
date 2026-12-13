@@ -201,17 +201,30 @@ describe("settings routes", () => {
     expect(projectWrites).toEqual([])
   })
 
-  test("rejects non-boolean project fields", async () => {
+  test.each([
+    true,
+    false,
+  ])("saves worktree creation only at project scope (%p)", async (allowWorktrees) => {
+    const ctx = createContext()
+    const req = post("/settings/project/update", { cwd: "/repo", updates: { allowWorktrees } })
+    expect((await routes.handleSettingsRoutes(req, new URL(req.url), ctx))?.status).toBe(200)
+    expect(projectWrites).toEqual([{ cwd: "/repo", updates: { allowWorktrees } }])
+    const global = post("/settings/global/update", { updates: { allowWorktrees } })
+    expect((await routes.handleSettingsRoutes(global, new URL(global.url), ctx))?.status).toBe(400)
+    expect(globalWrites).toEqual([])
+  })
+
+  test.each(["strictNoDirectMain", "allowWorktrees"])("rejects non-boolean %s", async (key) => {
     const ctx = createContext()
     const req = post("/settings/project/update", {
       cwd: "/repo",
-      updates: { strictNoDirectMain: "yes" },
+      updates: { [key]: "yes" },
     })
 
     const response = await routes.handleSettingsRoutes(req, new URL(req.url), ctx)
 
     expect(response?.status).toBe(400)
-    expect(await response?.json()).toEqual({ error: "strictNoDirectMain must be a boolean" })
+    expect(await response?.json()).toEqual({ error: `${key} must be a boolean` })
   })
 
   test("splits project updates from the global PR merge setting", async () => {

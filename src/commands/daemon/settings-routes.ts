@@ -124,6 +124,7 @@ function normalizeProjectSettingsUpdates(
     "autoContinue",
     "prMergeMode",
     "strictNoDirectMain",
+    "allowWorktrees",
     "gitSandboxEnforcement",
     "autoSteerTranscriptWatching",
     "speak",
@@ -154,6 +155,7 @@ async function handleProjectSettingsUpdate(
       collaborationMode?: "auto" | "solo" | "team" | "relaxed-collab"
       prMergeMode?: boolean
       strictNoDirectMain?: boolean
+      allowWorktrees?: boolean
       gitSandboxEnforcement?: boolean | "inherit" | null
       trivialMaxFiles?: number | null
       trivialMaxLines?: number | null

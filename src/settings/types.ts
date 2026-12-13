@@ -137,6 +137,8 @@ export interface ProjectSwizSettings {
   strictNoDirectMain?: boolean
   /** When true, work directly on the default branch — no feature branches or PRs. */
   trunkMode?: boolean
+  /** Allow agents to create linked Git worktrees, subject to the project's branch policy. */
+  allowWorktrees?: boolean
   /** Control governance strictness: strict (always enforce), relaxed (relax for exploratory), local-dev (relax locally, strict for push/CI). */
   auditStrictness?: AuditStrictness
   /** Warn when an in-progress task exceeds this runtime. */
@@ -239,6 +241,8 @@ export interface SwizSettings {
   strictNoDirectMain: boolean
   /** When true, work directly on the default branch — no feature branches or PRs. */
   trunkMode: boolean
+  /** New worktrees require an explicit project opt-in. */
+  allowWorktrees: boolean
   /** When true, project state auto-transitions based on git/PR lifecycle events (e.g. developing→reviewing on PR create). Task-status completion is governed separately by taskAutoTransition. */
   autoTransition: boolean
   /** When true, completing a still-pending task auto-transitions it through in_progress in one step (always gated on completion evidence). When false, each status change must be explicit. */
@@ -359,6 +363,7 @@ export const projectSettingsSchema = z.preprocess(
     ci: z.boolean().optional(),
     strictNoDirectMain: z.boolean().optional(),
     trunkMode: z.boolean().optional(),
+    allowWorktrees: z.boolean().optional(),
     auditStrictness: auditStrictnessSchema.optional(),
     taskDurationWarningMinutes: z.number().int().min(1).optional(),
     skillRecencyMaxTurns: z.number().int().min(1).optional(),

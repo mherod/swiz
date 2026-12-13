@@ -294,7 +294,8 @@ export const taskupdateSchemaHook: SwizToolHook = {
   run(rawInput) {
     const input = rawInput as Record<string, any>
     const toolName = String(input.tool_name ?? "")
-    if (!hasTaskGovernanceSurface(input, toolName)) return {}
+    // The broad Task matcher also reaches this hook for agent delegation with worktree isolation.
+    if (!isNativeTaskTool(toolName) || !hasTaskGovernanceSurface(input, toolName)) return {}
     const toolInput: Record<string, any> = (input.tool_input as Record<string, any>) ?? {}
 
     const unsupported = Object.keys(toolInput).filter((k) => !TASK_UPDATE_ALLOWED_FIELDS.has(k))

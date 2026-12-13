@@ -1,7 +1,26 @@
+import { preToolUseDenyWithSystemMessage, type SwizHookOutput } from "../SwizHook.ts"
 import { quotePosixShellArg } from "./shell-patterns.ts"
 
+const worktreeRecovery =
+  "Run `git worktree list` to locate the primary checkout and existing worktrees. " +
+  "Use `git -C <path> status` to check for local changes. " +
+  "Preview committed changes with `swiz worktree mainline <path>` before integrating them."
+
+export function denyDisabledWorktreeCreation(): SwizHookOutput {
+  const summary = "New Git worktrees are disabled for this project. Use the current checkout."
+  return preToolUseDenyWithSystemMessage(
+    `${summary}\n\n${worktreeRecovery}\n\n` +
+      "Use the target repository for these checks, preserving any git -C options. " +
+      "Creating a worktree requires the project's explicit allow-worktrees opt-in.",
+    summary
+  )
+}
+
 /** Keep the visible summary and full denial aligned across trunk-mode gates. */
-export function trunkModeGuidance(defaultBranch?: string): { summary: string; workflow: string } {
+export function trunkModeGuidance(
+  defaultBranch?: string,
+  allowWorktrees = false
+): { summary: string; workflow: string } {
   const branch = defaultBranch || "<default-branch>"
   const branchArg = defaultBranch ? quotePosixShellArg(defaultBranch) : branch
   const resolveBranch = defaultBranch
@@ -21,11 +40,13 @@ export function trunkModeGuidance(defaultBranch?: string): { summary: string; wo
       `Do not create a feature branch or a new PR.\n\n` +
       `Existing work only: reuse a verified branch for recovery or to finish an existing PR:\n` +
       `  git switch <existing-branch>\n` +
-      `  git worktree add <path> <existing-branch>\n` +
+      (allowWorktrees ? `  git worktree add <path> <existing-branch>\n` : `${worktreeRecovery}\n`) +
       `For an existing PR, update its branch and PR; merge it when ready, then resume trunk work on \`${branch}\`.\n` +
-      `For review of a remote PR branch, fetch it as a local branch, then add the worktree on it:\n` +
-      `  git fetch origin <existing-PR-branch>:<existing-PR-branch>\n` +
-      `  git worktree add <path> <existing-PR-branch>\n` +
+      (allowWorktrees
+        ? `For review of a remote PR branch, fetch it as a local branch, then add the worktree on it:\n` +
+          `  git fetch origin <existing-PR-branch>:<existing-PR-branch>\n` +
+          `  git worktree add <path> <existing-PR-branch>\n`
+        : "") +
       `Worktrees must stay on a branch; stop is blocked while a worktree HEAD is detached. ` +
       `Keep Git's dirty-checkout and ownership checks intact.`,
   }

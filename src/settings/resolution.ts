@@ -165,6 +165,8 @@ function buildBaseSettings(
 ): EffectiveSettingsBase {
   const overrides = resolveProjectOverrides(settings, projectSettings)
   return {
+    // A value in a global settings file must never opt a project in.
+    allowWorktrees: projectSettings?.allowWorktrees === true,
     critiquesEnabled: settings.critiquesEnabled,
     narratorVoice: settings.narratorVoice,
     narratorSpeed: settings.narratorSpeed,
