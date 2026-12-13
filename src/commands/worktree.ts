@@ -2,6 +2,7 @@ import { readdir, realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import { getCollaborationModePolicy } from "../collaboration-policy.ts"
 import { getGitClient } from "../git/client.ts"
+import { isPathInsideRoot } from "../session-edit-identity.ts"
 import { settingsStore } from "../settings.ts"
 import type { Command } from "../types.ts"
 import { getDefaultBranch } from "../utils/git-utils.ts"
@@ -16,7 +17,8 @@ interface Worktree {
   locked: boolean
 }
 
-const usage = "swiz worktree list | swiz worktree mainline <path> [--apply]"
+const usage =
+  "swiz worktree list | swiz worktree mainline <path> [--apply] | swiz worktree remove <path> [--apply]"
 
 async function gitAt(path: string, ...args: string[]): Promise<string> {
   const result = await getGitClient().run(["-C", path, ...args])
@@ -72,18 +74,22 @@ const operationMarkers = new Set([
   "sequencer",
 ])
 
-async function checkCheckout(tree: Worktree): Promise<string | null> {
+async function checkCheckout(tree: Worktree, removing = false): Promise<string | null> {
   const gitDir = await gitAt(tree.path, "rev-parse", "--absolute-git-dir")
-  if ((await readdir(gitDir.trimEnd())).some((file) => operationMarkers.has(file)))
+  const files = await readdir(gitDir.trimEnd())
+  if (files.some((file) => operationMarkers.has(file) || (removing && file.endsWith(".lock"))))
     return `Finish the Git operation in progress in ${tree.path} first.`
   const status = await gitAt(
     tree.path,
     "--no-optional-locks",
+    ...(removing ? ["--no-replace-objects", "-c", "core.fsmonitor=false"] : []),
     "status",
     "--porcelain",
-    "--untracked-files=all",
+    ...(removing ? ["--ignored=matching", "--untracked-files=normal"] : ["--untracked-files=all"]),
     "--ignore-submodules=none"
   )
+  if (status.startsWith("!! "))
+    return `Preserve ignored files in ${tree.path} first. Removal would delete ${status.slice(3).split("\n")[0]}.`
   if (status) return `Preserve uncommitted changes in ${tree.path} first.`
   const head = await gitAt(tree.path, "rev-parse", "--verify", "HEAD")
   if (head.trim() !== tree.head) return `HEAD changed in ${tree.path}. Preview again.`
@@ -248,6 +254,10 @@ function applyHint(source: Worktree, diverged: boolean): string {
   return `To ${action}, run swiz worktree mainline ${quotePosixShellArg(source.path)} --apply`
 }
 
+function removalHint(source: Worktree): string {
+  return `Preview cleanup with swiz worktree remove ${quotePosixShellArg(source.path)}`
+}
+
 async function mainline(primary: Worktree, source: Worktree, apply: boolean): Promise<string> {
   const branch = await destinationBranch(primary, source)
   const range = `${primary.head}..${source.head}`
@@ -264,16 +274,16 @@ async function mainline(primary: Worktree, source: Worktree, apply: boolean): Pr
     `${ahead} ahead, ${behind} behind ${branch}.`,
   ]
   if (ahead === 0)
-    return [...summary, "All committed changes are already in the primary checkout.", sourceProblem]
-      .filter(Boolean)
-      .join("\n")
+    return [
+      ...summary,
+      "All committed changes are already in the primary checkout.",
+      sourceProblem ?? removalHint(source),
+    ].join("\n")
 
   const review = `git -C ${quotePosixShellArg(primary.path)} log --reverse --oneline ${range}`
   const diverged = behind !== 0
   const issue =
-    primaryProblem ??
-    sourceProblem ??
-    policyProblem ??
+    [primaryProblem, sourceProblem, policyProblem].find(Boolean) ??
     (diverged ? await mergeProblem(primary, source, apply) : null)
   if (issue && apply) throw new Error(`${issue}\n${review}`)
   if (!apply) {
@@ -282,13 +292,139 @@ async function mainline(primary: Worktree, source: Worktree, apply: boolean): Pr
   }
 
   const result = await applyIntegration(primary, source, branch, diverged)
-  return [...summary, `${result} The linked worktree is intact.`].join("\n")
+  return [...summary, `${result} The linked worktree is intact.`, removalHint(source)].join("\n")
 }
 
-function parseMainlineArgs(args: string[]) {
+/** Removing a worktree also discards its private HEAD reflog. */
+async function unreferencedCommit(source: Worktree): Promise<string | null> {
+  const log = await gitAt(
+    source.path,
+    "--no-replace-objects",
+    "reflog",
+    "show",
+    "--no-show-signature",
+    "--format=%H",
+    "HEAD",
+    "--"
+  )
+  const tips = [...new Set(log.split("\n").filter((id) => id && id !== source.head))]
+  // Bound the argument list even for long-lived worktrees.
+  const batchSize = 256
+  for (let start = 0; start < tips.length; start += batchSize) {
+    const missing = await gitAt(
+      source.path,
+      "--no-replace-objects",
+      "rev-list",
+      "-1",
+      ...tips.slice(start, start + batchSize),
+      "--not",
+      "--all",
+      "--"
+    )
+    if (missing.trim()) return missing.trim()
+  }
+  return null
+}
+
+async function removalProblem(primary: Worktree, source: Worktree): Promise<string | null> {
+  if (source.locked) return `The linked checkout at ${source.path} is locked.`
+  const ancestry = await getGitClient().run([
+    "-C",
+    primary.path,
+    "--no-replace-objects",
+    "merge-base",
+    "--is-ancestor",
+    source.head,
+    primary.head,
+  ])
+  if (ancestry.exitCode === 1)
+    return `The linked checkout has unmerged commits. Preview them with swiz worktree mainline ${quotePosixShellArg(source.path)}.`
+  if (ancestry.exitCode !== 0)
+    throw new Error(`Could not verify the linked commit's ancestry. ${ancestry.stderr.trim()}`)
+
+  const missing = await unreferencedCommit(source)
+  if (missing)
+    return `Removal would discard the worktree reflog for unreferenced commit ${missing}. Preserve it on a branch or tag first.`
+
+  // Status and even unforced removal can miss tracked edits hidden by index flags.
+  const entries = await gitAt(source.path, "ls-files", "-v", "-z")
+  if (entries.split("\0").some((entry) => /^[a-zS] /.test(entry)))
+    return "Cannot verify local changes hidden by assume-unchanged or skip-worktree flags."
+  return checkCheckout(source, true)
+}
+
+async function selectCheckouts(cwd: string, target: string, removing: boolean) {
+  const trees = await listWorktrees(cwd)
+  const [primary, ...linked] = trees
+  const source = linked.find((tree) => tree.path === target)
+  if (!primary || !source) throw new Error("Choose a linked checkout from swiz worktree list.")
+  if (removing) {
+    const nested = trees.find((tree) => isPathInsideRoot(source.path, tree.path))
+    if (nested)
+      throw new Error(`Cannot remove a checkout containing another worktree at ${nested.path}.`)
+  }
+  return { primary, source }
+}
+
+async function assertRemovalTarget(primary: Worktree, source: Worktree): Promise<void> {
+  // Re-read Git's registry after the history and filesystem checks. A new commit
+  // on a detached HEAD could otherwise be lost even if the checkout is clean.
+  const { primary: current, source: target } = await selectCheckouts(
+    primary.path,
+    source.path,
+    true
+  )
+  if (
+    current.path !== primary.path ||
+    current.branch !== primary.branch ||
+    current.head !== primary.head
+  )
+    throw new Error("The primary checkout changed. Preview removal again.")
+  if (
+    target.head !== source.head ||
+    target.branch !== source.branch ||
+    target.locked ||
+    target.prunable
+  )
+    throw new Error("The linked checkout changed. Preview removal again.")
+}
+
+async function removeLinked(
+  primary: Worktree,
+  source: Worktree,
+  cwd: string,
+  apply: boolean
+): Promise<string> {
+  const branch = await destinationBranch(primary, source)
+  const issue = await removalProblem(primary, source)
+  const path = quotePosixShellArg(source.path)
+  if (!apply) {
+    return [
+      `Source  ${describeWorktree(source, 1)}`,
+      `Target  ${describeWorktree(primary, 0)}`,
+      issue ??
+        `This checkout is clean and ${branch} contains its commits.\n` +
+          `From the primary checkout, run swiz worktree remove ${path} --apply`,
+    ].join("\n")
+  }
+  if (issue) throw new Error(issue)
+  const here = await realpath(cwd)
+  if (here === source.path || isPathInsideRoot(source.path, here))
+    throw new Error(
+      `Run removal from outside the linked checkout, for example from ${primary.path}.`
+    )
+  await assertRemovalTarget(primary, source)
+  await gitAt(primary.path, "worktree", "remove", "--", source.path)
+  if ((await listWorktrees(primary.path)).some((tree) => tree.path === source.path))
+    throw new Error(`Git still lists ${path}. Inspect the checkout before retrying.`)
+  const retained = source.branch ? ` Kept branch ${source.branch}.` : ""
+  return `Removed linked checkout ${path}.${retained}`
+}
+
+function parseWorktreeArgs(args: string[]) {
   const [action, path, flag] = args
   if (
-    action !== "mainline" ||
+    (action !== "mainline" && action !== "remove") ||
     !path ||
     path.startsWith("-") ||
     args.length > 3 ||
@@ -296,32 +432,37 @@ function parseMainlineArgs(args: string[]) {
   ) {
     throw new Error(`Usage: ${usage}`)
   }
-  return { path, apply: flag === "--apply" }
+  return { action, path, apply: flag === "--apply" }
 }
 
 export async function runWorktree(args: string[], cwd: string): Promise<string> {
   if (!args.length || (args.length === 1 && args[0] === "list")) {
     return (await listWorktrees(cwd)).map(describeWorktree).join("\n")
   }
-  const { path, apply } = parseMainlineArgs(args)
-  const [primary, ...linked] = await listWorktrees(cwd)
+  const { action, path, apply } = parseWorktreeArgs(args)
   const target = await realpath(resolve(cwd, path))
-  const source = linked.find((tree) => tree.path === target)
-  if (!primary || !source) throw new Error("Choose a linked checkout from swiz worktree list.")
+  const { primary, source } = await selectCheckouts(cwd, target, action === "remove")
+  if (action === "remove") return removeLinked(primary, source, cwd, apply)
   return mainline(primary, source, apply)
 }
 
 export const worktreeCommand: Command = {
   name: "worktree",
-  description: "List existing Git worktrees or bring their commits into the primary checkout",
+  description: "List Git worktrees, integrate their commits or remove a merged checkout",
   usage,
   options: [
     { flags: "list", description: "Show the primary checkout and linked worktrees" },
-    { flags: "mainline <path>", description: "Preview commits from a linked worktree" },
+    {
+      flags: "mainline <path>",
+      description: "Preview a fast-forward or conflict-free merge into the primary checkout",
+    },
+    {
+      flags: "remove <path>",
+      description: "Preview removal of a clean, merged checkout while keeping its branch",
+    },
     {
       flags: "--apply",
-      description:
-        "Fast-forward or create a conflict-free merge commit on the primary default branch",
+      description: "Recheck and perform the requested integration or removal",
     },
   ],
   async run(args) {

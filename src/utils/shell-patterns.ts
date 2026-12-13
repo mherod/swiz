@@ -757,7 +757,7 @@ function _isReadOnlyGit({ subcommand, args }: ParsedGitInvocationTokens): boolea
 
 function _isWorktreeInspection([command, action, path, ...rest]: string[]): boolean {
   if (command !== "worktree" || rest.length) return false
-  if (action === "mainline") return !!path && !path.startsWith("-")
+  if (action === "mainline" || action === "remove") return !!path && !path.startsWith("-")
   return path === undefined && (action === undefined || action === "list")
 }
 

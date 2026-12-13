@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { realpath } from "node:fs/promises"
+import { mkdir, readdir, realpath } from "node:fs/promises"
 import { join } from "node:path"
 import { evaluatePretooluseTrunkModeWorktreeCreation } from "../../hooks/pretooluse-trunk-mode-worktree-creation.ts"
 import { getGitClient, withGitClient } from "../git/client.ts"
@@ -61,6 +61,7 @@ describe("swiz worktree", () => {
     expect(await git(primary, "rev-parse", "HEAD")).toBe(base)
     const applied = await runWorktree(["mainline", ".", "--apply"], source)
     expect(applied).toContain(`Fast-forwarded trunk to ${head}`)
+    expect(applied).toContain("swiz worktree remove")
     expect(await git(primary, "rev-parse", "HEAD")).toBe(head)
     expect(await Bun.file(join(primary, "change.txt")).text()).toBe("linked work\n")
     expect(await git(source, "rev-parse", "HEAD")).toBe(head)
@@ -268,7 +269,13 @@ describe("swiz worktree", () => {
     const before = await git(primary, "worktree", "list", "--porcelain")
     expect(await evaluate("list --porcelain")).toEqual({})
     const deny = { hookSpecificOutput: { permissionDecision: "deny" } }
-    expect(await evaluate("add --detach ../new HEAD")).toMatchObject(deny)
+    const blocked = await evaluate("add --detach ../new HEAD")
+    expect(blocked).toMatchObject(deny)
+    expect(blocked).toMatchObject({
+      hookSpecificOutput: {
+        permissionDecisionReason: expect.stringContaining("swiz worktree remove"),
+      },
+    })
     await Bun.write(config, JSON.stringify({ allowWorktrees: true, trunkMode: true }))
     expect(await evaluate("add --detach ../new HEAD")).toEqual({})
     expect(await evaluate("add -b topic2 ../new")).toMatchObject(deny)
@@ -277,11 +284,207 @@ describe("swiz worktree", () => {
     expect(await git(primary, "worktree", "list", "--porcelain")).toBe(before)
   })
 
+  describe("remove", () => {
+    test.each([
+      false,
+      true,
+    ])("removes only the mainlined checkout on explicit apply (detached %p)", async (detached) => {
+      const { primary, source, head, root } = await fixture("trunk", detached)
+      if (detached) await commitFile(primary, "primary.txt", "primary", "diverge")
+      await runWorktree(["mainline", source, "--apply"], primary)
+      const tip = await commitFile(primary, "later.txt", "later", "move on")
+      await Bun.write(join(primary, "local.txt"), "primary edits")
+      const preview = await runWorktree(["remove", "../linked checkout"], primary)
+      expect(preview).toContain(source)
+      expect(preview).toContain("trunk")
+      expect(preview).toContain("swiz worktree remove")
+      expect(preview).toContain("--apply")
+      expect(await git(source, "rev-parse", "HEAD")).toBe(head)
+      expect(await runWorktree(["list"], primary)).toContain(source)
+
+      const result = await runWorktree(["remove", source, "--apply"], primary)
+      expect(result).toContain("Removed")
+      expect(await readdir(root)).not.toContain("linked checkout")
+      expect(await runWorktree(["list"], primary)).not.toContain(source)
+      expect(await git(primary, "rev-parse", "HEAD")).toBe(tip)
+      expect(await Bun.file(join(primary, "local.txt")).text()).toBe("primary edits")
+      if (!detached) expect(await git(primary, "rev-parse", "refs/heads/topic")).toBe(head)
+    })
+
+    test.each([
+      false,
+      true,
+    ])("refuses commits absent from the primary history (detached %p)", async (detached) => {
+      const { primary, source, head } = await fixture("main", detached)
+      // Identical file contents do not prove the commit has been integrated.
+      await commitFile(primary, "change.txt", "linked work\n", "different history")
+      const preview = await runWorktree(["remove", source], primary)
+      expect(preview).toMatch(/unmerged/i)
+      expect(preview).not.toContain("--apply")
+      await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(/unmerged/i)
+      expect(await git(source, "rev-parse", "HEAD")).toBe(head)
+    })
+
+    test.each([
+      "tracked",
+      "staged",
+      "untracked",
+      "ignored",
+      "hidden",
+    ])("preserves %s local changes", async (kind) => {
+      const { primary, source, head } = await fixture()
+      await runWorktree(["mainline", source, "--apply"], primary)
+      const path =
+        kind === "ignored" ? ".swiz/local.txt" : kind === "untracked" ? "local.txt" : "change.txt"
+      if (kind === "hidden") await git(source, "update-index", "--assume-unchanged", path)
+      await Bun.write(join(source, path), "only here")
+      if (kind === "staged") await git(source, "add", path)
+      const preview = await runWorktree(["remove", source], primary)
+      expect(preview).not.toContain("--apply")
+      await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(
+        /uncommitted|ignored|assume-unchanged/i
+      )
+      expect(await git(source, "rev-parse", "HEAD")).toBe(head)
+      expect(await Bun.file(join(source, path)).text()).toBe("only here")
+      if (kind === "staged") expect(await git(source, "show", ":change.txt")).toBe("only here")
+    })
+
+    test("rejects a primary, unrelated, current or locked checkout", async () => {
+      const { primary, source, head, root } = await fixture()
+      await runWorktree(["mainline", source, "--apply"], primary)
+      for (const path of [primary, root]) {
+        await expect(runWorktree(["remove", path, "--apply"], primary)).rejects.toThrow(
+          "linked checkout"
+        )
+      }
+      expect(await runWorktree(["remove", "."], source)).toContain("primary checkout")
+      await expect(runWorktree(["remove", ".", "--apply"], source)).rejects.toThrow(/outside/i)
+      const nested = join(source, "subdirectory")
+      await mkdir(nested)
+      await expect(runWorktree(["remove", "..", "--apply"], nested)).rejects.toThrow(/outside/i)
+      await git(primary, "worktree", "lock", source)
+      expect(await runWorktree(["remove", source], primary)).not.toContain("--apply")
+      await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(/locked/i)
+      expect(await git(source, "rev-parse", "HEAD")).toBe(head)
+      expect(await git(primary, "rev-parse", "HEAD")).toBe(head)
+    })
+
+    test("refuses a pending operation in the linked checkout", async () => {
+      const { primary, source, head } = await fixture()
+      await runWorktree(["mainline", source, "--apply"], primary)
+      await git(source, "bisect", "start")
+      await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(
+        "Git operation in progress"
+      )
+      expect(await git(source, "rev-parse", "HEAD")).toBe(head)
+    })
+
+    test("never deletes a checkout containing another registered worktree", async () => {
+      const { primary, source, head, config } = await fixture()
+      const nested = join(source, "nested")
+      await runWorktree(["mainline", source, "--apply"], primary)
+      await Bun.write(config, JSON.stringify({ allowWorktrees: true }))
+      await git(primary, "worktree", "add", "--detach", nested, head)
+      await Bun.write(config, JSON.stringify({ defaultBranch: "main" }))
+      await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(
+        "another worktree"
+      )
+      expect(await git(nested, "rev-parse", "HEAD")).toBe(head)
+      expect(await git(source, "rev-parse", "HEAD")).toBe(head)
+    })
+
+    test("rejects a commit made after a safe preview", async () => {
+      const { primary, source } = await fixture()
+      await runWorktree(["mainline", source, "--apply"], primary)
+      expect(await runWorktree(["remove", source], primary)).toContain("--apply")
+      await git(source, "commit", "--allow-empty", "-m", "new work")
+      await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(/unmerged/i)
+      expect(await git(source, "log", "-1", "--format=%s")).toBe("new work")
+    })
+
+    test("protects an earlier detached commit until a retained ref reaches it", async () => {
+      const { primary, source, head, base } = await fixture("main", true)
+      await git(source, "switch", "--detach", base)
+      const preview = await runWorktree(["remove", source], primary)
+      expect(preview).toContain(head)
+      expect(preview).not.toContain("--apply")
+      await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow("reflog")
+      expect(await git(source, "rev-parse", "HEAD@{1}")).toBe(head)
+      await git(primary, "branch", "keep-detached-work", head)
+      await runWorktree(["remove", source, "--apply"], primary)
+      expect(await git(primary, "rev-parse", "refs/heads/keep-detached-work")).toBe(head)
+    })
+
+    test("preserves a new detached commit made during the final safety checks", async () => {
+      const { primary, source, head } = await fixture("main", true)
+      await runWorktree(["mainline", source, "--apply"], primary)
+      const client = getGitClient()
+      let latest = ""
+      await expect(
+        withGitClient(
+          {
+            runSync: client.runSync.bind(client),
+            async run(args, options) {
+              const result = await client.run(args, options)
+              if (args[1] === source && args.includes("--verify") && args.at(-1) === "HEAD") {
+                latest = await commitFile(
+                  source,
+                  "new.txt",
+                  "concurrent work",
+                  "advance detached tip"
+                )
+              }
+              return result
+            },
+          },
+          () => runWorktree(["remove", source, "--apply"], primary)
+        )
+      ).rejects.toThrow("linked checkout changed")
+      expect(await git(source, "rev-parse", "HEAD")).toBe(latest)
+      expect(await git(primary, "rev-parse", "HEAD")).toBe(head)
+    })
+
+    test("checks for ignored files after history inspection", async () => {
+      const { primary, source } = await fixture()
+      await runWorktree(["mainline", source, "--apply"], primary)
+      const client = getGitClient()
+      const local = join(source, ".swiz/local.txt")
+      await expect(
+        withGitClient(
+          {
+            runSync: client.runSync.bind(client),
+            async run(args, options) {
+              const result = await client.run(args, options)
+              if (args.includes("reflog")) await Bun.write(local, "new local work")
+              return result
+            },
+          },
+          () => runWorktree(["remove", source, "--apply"], primary)
+        )
+      ).rejects.toThrow("ignored files")
+      expect(await Bun.file(local).text()).toBe("new local work")
+    })
+
+    test("requires the primary default branch even if another branch contains the commit", async () => {
+      const { primary, source, head } = await fixture()
+      await git(primary, "switch", "-c", "peer", head)
+      await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(
+        "must be on main"
+      )
+      expect(await git(source, "rev-parse", "HEAD")).toBe(head)
+      expect(await git(primary, "branch", "--show-current")).toBe("peer")
+    })
+  })
+
   for (const args of [
     ["add"],
     ["mainline"],
     ["list", "--apply"],
     ["mainline", "path", "--force"],
+    ["remove"],
+    ["remove", "--apply"],
+    ["remove", "path", "--force"],
+    ["remove", "path", "--apply", "extra"],
   ]) {
     test(`rejects invalid arguments ${args.join(" ")}`, async () => {
       await expect(runWorktree(args, ".")).rejects.toThrow("Usage")

@@ -4,7 +4,8 @@ import { quotePosixShellArg } from "./shell-patterns.ts"
 const worktreeRecovery =
   "Run `git worktree list` to locate the primary checkout and existing worktrees. " +
   "Use `git -C <path> status` to check for local changes. " +
-  "Preview committed changes with `swiz worktree mainline <path>` before integrating them."
+  "Preview committed changes with `swiz worktree mainline <path>` before integrating them. " +
+  "After integration, check whether the checkout can be removed with `swiz worktree remove <path>`."
 
 export function denyDisabledWorktreeCreation(): SwizHookOutput {
   const summary = "New Git worktrees are disabled for this project. Use the current checkout."

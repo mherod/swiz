@@ -860,7 +860,22 @@ Use `.` as the source from the linked checkout's root. The source can be on a br
 
 Swiz fast-forwards when possible. If both checkouts have new commits, the preview checks for conflicts and `--apply` creates a merge commit that preserves both histories. If Git detects conflicts, Swiz shows how to inspect them and leaves both checkouts untouched. If the primary checkout already contains the source commit, there is nothing to apply.
 
-`--apply` rechecks the current commits and requires two clean checkouts, the primary checkout on the default branch, and a project policy that allows direct integration. Preserve local edits and finish pending Git operations first. Swiz leaves the linked checkout and branch intact and never pushes as part of this command.
+`swiz worktree mainline <path> --apply` rechecks the current commits and requires two clean checkouts, the primary checkout on the default branch, and a project policy that allows direct integration. Preserve local edits and finish pending Git operations first. Mainlining leaves the linked checkout and branch intact and never pushes.
+
+#### Remove a merged worktree
+
+From the primary checkout, preview cleanup and then apply it explicitly.
+
+```bash
+swiz worktree remove "../linked checkout"
+swiz worktree remove "../linked checkout" --apply
+```
+
+Swiz checks that the linked commit is reachable from the primary checkout's current default branch. This works for both attached and detached checkouts, even after the primary branch has advanced. Matching file contents alone do not prove that the commits were merged. If the worktree's HEAD reflog contains an earlier commit unreachable from any ref, Swiz shows its ID so you can preserve it on a branch or tag before retrying.
+
+Removal stops for staged or unstaged changes, untracked files and ignored files such as `.env`. It also stops for nested worktrees, locks, unfinished Git operations or index flags that can hide edits. Preserve local work first.
+
+You can preview with `swiz worktree remove .` in the linked checkout. Run `--apply` from outside it. Swiz rechecks the worktree and runs `git worktree remove` without `--force`. It keeps the branch and leaves edits in the primary checkout alone.
 
 ### `swiz stash`
 
