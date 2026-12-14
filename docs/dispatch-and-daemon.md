@@ -153,6 +153,8 @@ Created once at startup (`createDaemonState` / `createDaemonCaches` in `daemon.t
 
 When a command works in a shell but its identity check fails in a hook, check which process made each request. The macOS LaunchAgent uses Bun's [system CA support](https://bun.com/docs/runtime/environment-variables) to include certificates trusted by macOS. After upgrading an existing installation, review `swiz install --daemon --dry-run`, then run `swiz install --daemon` to update the service. A restart alone reuses the installed arguments. Keep certificate verification enabled.
 
+Git starts the credential helper and the signature verifier separately. For these and other native GitHub requests on macOS, Swiz includes system roots alongside Bun's defaults when the process has no explicit CA selection. A supplied certificate bundle, CA directory or trust-store flag takes precedence. Swiz chooses the trust settings before the first request and leaves Git's configured helpers and the system keychain unchanged.
+
 | Evidence | Swiz behaviour |
 |---|---|
 | A proxy reports a policy block, requests authentication (407), or TLS verification fails | Required identity verification stops. Optional lookups can defer. The query cache reports the category without forwarding the response body, repeating the request directly or returning stale data. |

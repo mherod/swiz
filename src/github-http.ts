@@ -1,3 +1,4 @@
+import { getCACertificates } from "node:tls"
 import { abortGhCall, recordGhIncident, reserveGhCall } from "./gh-call-window.ts"
 import { acquireGhSlot, observeGhRateLimitHeaders } from "./gh-rate-limit.ts"
 import { observeGithubResponse, parseRetryAfter } from "./gh-response.ts"
@@ -10,6 +11,44 @@ import {
 import { proxyResponseError, transportNetworkError } from "./github-network.ts"
 
 export { GithubConnectionError, GithubIncidentError, GithubTimeoutError }
+
+const trustVariables = [
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  "NODE_USE_SYSTEM_CA",
+  "BUN_CONFIG_CA",
+  "BUN_CONFIG_CA_FILE",
+]
+
+/** Git may start the credential helper outside both the shell and launchd.
+ * Include macOS trust on the first request while respecting explicit CA choices. */
+export function githubTlsOptions(
+  runtime: Pick<NodeJS.Process, "platform" | "env" | "execArgv"> = process,
+  readRoots: (source: "default" | "system") => string[] = getCACertificates
+): { rejectUnauthorized: true; ca?: string[] } {
+  const verified = { rejectUnauthorized: true } as const
+  const { platform, env, execArgv } = runtime
+  if (platform !== "darwin" || trustVariables.some((key) => env[key] !== undefined)) return verified
+  const flags = [...execArgv, env.NODE_OPTIONS, env.BUN_OPTIONS].join(" ")
+  if (/(?:^|\s)--use-(?:system|openssl|bundled)-ca(?:\s|$)/.test(flags)) return verified
+  try {
+    const roots = new Set(readRoots("default"))
+    const initial = roots.size
+    for (const root of readRoots("system")) roots.add(root)
+    if (roots.size > initial) return { ...verified, ca: [...roots] }
+  } catch {
+    // Leave the runtime trust store intact if system roots cannot be enumerated.
+  }
+  return verified
+}
+
+let githubTls: ReturnType<typeof githubTlsOptions> | undefined
+
+function requestTlsOptions() {
+  githubTls ??= githubTlsOptions()
+  return githubTls
+}
 
 export interface GithubCredentials {
   host: string
@@ -150,6 +189,7 @@ async function fetchOnce(
   request.onStart?.()
   const failed = (error: Error): never => requestFailure(request, signal, error)
   const response = await fetch(url, {
+    tls: requestTlsOptions(),
     method: request.method,
     body: request.body,
     headers,

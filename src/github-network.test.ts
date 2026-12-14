@@ -5,7 +5,7 @@ import { resetGhRateLimitStateForTests } from "./gh-rate-limit.ts"
 import { isGhRequestTimeout, isGithubTransientFailure, observeGhResult } from "./gh-response.ts"
 import { deferredGithubCheck, optionalGithubCheck } from "./github-advisories.ts"
 import { githubInvocations } from "./github-hook-identity.ts"
-import { requestGithub } from "./github-http.ts"
+import { githubTlsOptions, requestGithub } from "./github-http.ts"
 import { githubIdentities, verifyNamedFetchAccount } from "./github-identity.ts"
 import { isGithubIncidentError } from "./github-incident.ts"
 import { GithubNetworkError, ghNetworkError } from "./github-network.ts"
@@ -18,6 +18,50 @@ let restoreFetch: (() => void) | undefined
 afterEach(() => {
   restoreFetch?.()
   resetGhRateLimitStateForTests()
+})
+
+test("Git-launched macOS requests include system roots once and keep TLS verification enabled", () => {
+  const runtime = { platform: "darwin" as const, env: {}, execArgv: [] }
+  const roots = (source: string) =>
+    source === "system" ? ["common", "managed"] : ["default", "common"]
+  expect(githubTlsOptions(runtime, roots)).toEqual({
+    rejectUnauthorized: true,
+    ca: ["default", "common", "managed"],
+  })
+  expect(githubTlsOptions(runtime, () => ["same"])).toEqual({ rejectUnauthorized: true })
+  expect(
+    githubTlsOptions(runtime, () => {
+      throw new Error("Keychain unavailable")
+    })
+  ).toEqual({
+    rejectUnauthorized: true,
+  })
+})
+
+test("explicit trust configuration and non-macOS processes retain Bun's certificate selection", () => {
+  const runtime = { platform: "darwin" as const, env: {}, execArgv: [] }
+  let reads = 0
+  const roots = () => {
+    reads++
+    return ["unexpected"]
+  }
+  for (const env of [
+    { SSL_CERT_FILE: "/managed.pem" },
+    { SSL_CERT_DIR: "/managed" },
+    { NODE_EXTRA_CA_CERTS: "/extra.pem" },
+    { NODE_USE_SYSTEM_CA: "0" },
+    { NODE_OPTIONS: "--use-bundled-ca" },
+    { BUN_OPTIONS: "--use-openssl-ca" },
+  ])
+    expect(githubTlsOptions({ ...runtime, env }, roots)).toEqual({ rejectUnauthorized: true })
+  for (const flag of ["--use-system-ca", "--use-openssl-ca", "--use-bundled-ca"])
+    expect(githubTlsOptions({ ...runtime, execArgv: [flag] }, roots)).toEqual({
+      rejectUnauthorized: true,
+    })
+  expect(githubTlsOptions({ ...runtime, platform: "linux" }, roots)).toEqual({
+    rejectUnauthorized: true,
+  })
+  expect(reads).toBe(0)
 })
 
 test.each([
