@@ -85,11 +85,9 @@ async function checkCheckout(tree: Worktree, removing = false): Promise<string |
     ...(removing ? ["--no-replace-objects", "-c", "core.fsmonitor=false"] : []),
     "status",
     "--porcelain",
-    ...(removing ? ["--ignored=matching", "--untracked-files=normal"] : ["--untracked-files=all"]),
+    "--untracked-files=all",
     "--ignore-submodules=none"
   )
-  if (status.startsWith("!! "))
-    return `Preserve ignored files in ${tree.path} first. Removal would delete ${status.slice(3).split("\n")[0]}.`
   if (status) return `Preserve uncommitted changes in ${tree.path} first.`
   const head = await gitAt(tree.path, "rev-parse", "--verify", "HEAD")
   if (head.trim() !== tree.head) return `HEAD changed in ${tree.path}. Preview again.`
@@ -403,7 +401,7 @@ async function removeLinked(
       `Source  ${describeWorktree(source, 1)}`,
       `Target  ${describeWorktree(primary, 0)}`,
       issue ??
-        `This checkout is clean and ${branch} contains its commits.\n` +
+        `This checkout is clean and ${branch} contains its commits. Removal also deletes any Git-ignored files.\n` +
           `From the primary checkout, run swiz worktree remove ${path} --apply`,
     ].join("\n")
   }
@@ -458,7 +456,8 @@ export const worktreeCommand: Command = {
     },
     {
       flags: "remove <path>",
-      description: "Preview removal of a clean, merged checkout while keeping its branch",
+      description:
+        "Preview removal of a clean, merged checkout including ignored files. Its branch is kept.",
     },
     {
       flags: "--apply",

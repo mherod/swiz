@@ -325,24 +325,46 @@ describe("swiz worktree", () => {
       expect(await git(source, "rev-parse", "HEAD")).toBe(head)
     })
 
+    test("removes a mainlined checkout with Git-ignored dependencies and build outputs", async () => {
+      const { primary, source, root } = await fixture()
+      const head = await commitFile(
+        source,
+        ".gitignore",
+        ".swiz/\nnode_modules/\ndist/\n*.generated\n",
+        "ignore generated files"
+      )
+      const files = ["node_modules/pkg/index.js", "packages/web/dist/app.js", "schema.generated"]
+      for (const file of files) await Bun.write(join(source, file), "generated")
+      expect(await git(source, "status", "--porcelain", "--untracked-files=all")).toBe("")
+      await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(/unmerged/i)
+      await runWorktree(["mainline", source, "--apply"], primary)
+
+      const preview = await runWorktree(["remove", source], primary)
+      expect(preview).toContain("--apply")
+      expect(preview).toContain("ignored files")
+      for (const file of files) expect(await Bun.file(join(source, file)).text()).toBe("generated")
+      await runWorktree(["remove", source, "--apply"], primary)
+      expect(await readdir(root)).not.toContain("linked checkout")
+      expect(await git(primary, "rev-parse", "refs/heads/topic")).toBe(head)
+    })
+
     test.each([
       "tracked",
       "staged",
       "untracked",
-      "ignored",
       "hidden",
     ])("preserves %s local changes", async (kind) => {
       const { primary, source, head } = await fixture()
       await runWorktree(["mainline", source, "--apply"], primary)
-      const path =
-        kind === "ignored" ? ".swiz/local.txt" : kind === "untracked" ? "local.txt" : "change.txt"
+      await Bun.write(join(source, ".swiz/cache"), "ignored")
+      const path = kind === "untracked" ? "local.txt" : "change.txt"
       if (kind === "hidden") await git(source, "update-index", "--assume-unchanged", path)
       await Bun.write(join(source, path), "only here")
       if (kind === "staged") await git(source, "add", path)
       const preview = await runWorktree(["remove", source], primary)
       expect(preview).not.toContain("--apply")
       await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(
-        /uncommitted|ignored|assume-unchanged/i
+        /uncommitted|assume-unchanged/i
       )
       expect(await git(source, "rev-parse", "HEAD")).toBe(head)
       expect(await Bun.file(join(source, path)).text()).toBe("only here")
@@ -444,11 +466,20 @@ describe("swiz worktree", () => {
       expect(await git(primary, "rev-parse", "HEAD")).toBe(head)
     })
 
-    test("checks for ignored files after history inspection", async () => {
+    test("protects an unignored file added among build outputs during history inspection", async () => {
       const { primary, source } = await fixture()
+      await commitFile(
+        source,
+        ".gitignore",
+        ".swiz/\n!dist/\ndist/*\n!dist/notes.txt\n",
+        "keep notes"
+      )
       await runWorktree(["mainline", source, "--apply"], primary)
+      await Bun.write(join(source, "dist/bundle.js"), "generated")
+      await git(source, "config", "--local", "status.showUntrackedFiles", "no")
+      expect(await runWorktree(["remove", source], primary)).toContain("--apply")
       const client = getGitClient()
-      const local = join(source, ".swiz/local.txt")
+      const local = join(source, "dist/notes.txt")
       await expect(
         withGitClient(
           {
@@ -461,7 +492,7 @@ describe("swiz worktree", () => {
           },
           () => runWorktree(["remove", source, "--apply"], primary)
         )
-      ).rejects.toThrow("ignored files")
+      ).rejects.toThrow("uncommitted changes")
       expect(await Bun.file(local).text()).toBe("new local work")
     })
 
