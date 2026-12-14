@@ -13,6 +13,7 @@ import posttooluseAgentMessageGraph from "../hooks/posttooluse-agent-message-gra
 import posttooluseAutoSteer from "../hooks/posttooluse-auto-steer.ts"
 import posttooluseCommitAuthorVerification from "../hooks/posttooluse-commit-author-verification.ts"
 import posttooluseDependencySetup from "../hooks/posttooluse-dependency-setup.ts"
+import posttooluseDetachedHead from "../hooks/posttooluse-detached-head.ts"
 import posttooluseFileTruncationGuard from "../hooks/posttooluse-file-truncation-guard.ts"
 import posttoolusGitContext from "../hooks/posttooluse-git-context.ts"
 import posttooluseGitTaskAutocomplete from "../hooks/posttooluse-git-task-autocomplete.ts"
@@ -72,6 +73,7 @@ import pretooluseClaudeWordLimit from "../hooks/pretooluse-claude-word-limit.ts"
 import pretooluseCollaborateSkillGate from "../hooks/pretooluse-collaborate-skill-gate.ts"
 import pretooluseConcurrentSessionEdits from "../hooks/pretooluse-concurrent-session-edits.ts"
 import pretooluseDependencySetup from "../hooks/pretooluse-dependency-setup.ts"
+import pretooluseDetachedHead from "../hooks/pretooluse-detached-head.ts"
 import pretooluseDirtyWorktreeGate from "../hooks/pretooluse-dirty-worktree-gate.ts"
 import pretoolusEslintConfigStrength from "../hooks/pretooluse-eslint-config-strength.ts"
 import pretooluseGitIndexLock from "../hooks/pretooluse-git-index-lock.ts"
@@ -344,7 +346,7 @@ export const bundledHookManifest: HookGroup[] = [
   {
     event: "preToolUse",
     matcher: SESSION_EDIT_OBSERVATION_MATCHER,
-    hooks: [{ hook: pretooluseSessionEdits }],
+    hooks: [{ hook: pretooluseSessionEdits }, { hook: pretooluseDetachedHead }],
   },
   {
     event: "preToolUse",
@@ -495,6 +497,7 @@ export const bundledHookManifest: HookGroup[] = [
       { hook: posttooluseProcessMemory },
       { hook: posttooluseSessionEdits },
       { hook: posttooluseReadClaims },
+      { hook: posttooluseDetachedHead },
       { hook: posttoolusGitContext },
       { hook: posttooluseLastCommitAge },
       { hook: posttooluseMcpChannelTrace },

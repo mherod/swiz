@@ -1,5 +1,37 @@
+import { stat } from "node:fs/promises"
+import { resolve } from "node:path"
 import { getGitClient } from "../git/client.ts"
+import { resolveGitPaths } from "../git-helpers.ts"
 import type { ParsedGitInvocationTokens } from "./shell-patterns.ts"
+
+export interface WorktreeHead {
+  workTree: string
+  commit: string | null
+  operation: "rebase" | "bisect" | null
+}
+
+/** Read the checkout's own HEAD without spawning Git or relying on a cached branch name. */
+export async function readWorktreeHead(cwd: string): Promise<WorktreeHead | null> {
+  const paths = await resolveGitPaths(cwd)
+  if (!paths) return null
+  const gitDir = resolve(paths.workTree, paths.gitDir)
+  const head = (
+    await Bun.file(resolve(gitDir, "HEAD"))
+      .text()
+      .catch(() => "")
+  ).trim()
+  if (head.startsWith("ref: ")) return { workTree: paths.workTree, commit: null, operation: null }
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(head)) return null
+
+  // Rebase and bisect can intentionally detach a linked checkout independently of the main one.
+  const [merge, apply, bisect] = await Promise.all(
+    ["rebase-merge", "rebase-apply", "BISECT_LOG"].map((marker) =>
+      stat(resolve(gitDir, marker)).catch(() => null)
+    )
+  )
+  const operation = merge || apply ? "rebase" : bisect ? "bisect" : null
+  return { workTree: paths.workTree, commit: head, operation }
+}
 
 /** Resolve the repository Git will actually use, including repeated -C and --git-dir. */
 export async function resolveGitRepository(

@@ -157,9 +157,14 @@ function describeWorkflowPolicy(branch: string, options: GitContextLineOptions):
   return parts.length > 0 ? ` ${parts.join(" ")}` : ""
 }
 
-/** Warning displayed when the repository is in a detached HEAD state. */
+/** Detached commits and uncommitted files need different kinds of preservation. */
 export const DETACHED_HEAD_WARNING =
-  "HEAD is detached, so new commits will not belong to a branch. We should create a branch with 'git switch -c <name>' or 'git checkout -b <name>' before committing work we need to keep."
+  "New commits won't advance a branch. Before leaving, keep needed commits reachable from a branch or tag and save your uncommitted changes separately."
+
+/** Porcelain v2 and the daemon use different labels for a detached checkout. */
+export function isDetachedBranch(branch: string): boolean {
+  return branch === "(detached)" || /^detached@[a-f0-9]{7,64}$/i.test(branch)
+}
 
 /**
  * Single-line git summary for agent context (PostToolUse / status line style).
@@ -173,15 +178,16 @@ export function buildGitContextLine(
   const { branch, total: uncommitted, ahead, behind, upstream, upstreamGone } = gitStatus
   const options = normalizeGitContextLineOptions(collabModeOrOptions)
 
-  let line = branch === "(detached)" ? "HEAD is detached" : `On branch ${branch}`
+  if (isDetachedBranch(branch)) {
+    const files = uncommitted ? ` ${plural(uncommitted, "uncommitted file")}.` : ""
+    return `HEAD is detached.${files} ${DETACHED_HEAD_WARNING}`
+  }
+
+  let line = `On branch ${branch}`
   line += describeUpstream(upstream, upstreamGone)
   line += describeWorkingTree(uncommitted, options.peerOnlyChanges, options.peerOwnedChanges)
   line += describeSyncState(ahead, behind, hasBranchPolicyConflict(options))
   line += describeUnpushedCommitSummaries(ahead, unpushedCommitSummaries)
-
-  if (branch === "(detached)") {
-    line += ` ${DETACHED_HEAD_WARNING}`
-  }
 
   line += describeWorkflowPolicy(branch, options)
 
@@ -233,6 +239,7 @@ export function buildBranchStateSystemMessage(
   effective: BranchStateSettings
 ): string {
   const { branch, total: uncommitted, ahead, behind } = gitStatus
+  if (isDetachedBranch(branch)) return DETACHED_HEAD_WARNING
   const branchPolicyConflict = hasBranchPolicyConflict(effective)
   const parts = [
     branchPolicyConflict ? BRANCH_POLICY_CONFLICT_MESSAGE : "",

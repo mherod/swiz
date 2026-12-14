@@ -18,11 +18,14 @@ import {
   type SwizHookOutput,
 } from "../src/SwizHook.ts"
 import type { ToolHookInput } from "../src/schemas.ts"
+import type { EffectiveSwizSettings } from "../src/settings.ts"
 import { containsConcurrentWorkGuidance } from "../src/utils/concurrent-work-guidance.ts"
+import { detachedHeadToolContext } from "../src/utils/detached-head-context.ts"
+import { readWorktreeHead } from "../src/utils/git-checkout.ts"
 import {
   buildBranchStateSystemMessage,
   buildGitContextLine,
-  DETACHED_HEAD_WARNING,
+  isDetachedBranch,
 } from "../src/utils/git-context-messages.ts"
 import {
   appendBranchProtectionFromStore,
@@ -59,7 +62,12 @@ async function getGitStatus(
   fetchGitStatusFromDaemon: (cwd: string) => Promise<GitStatusV2 | null>,
   getGitStatusV2: (cwd: string) => Promise<GitStatusV2 | null>
 ) {
-  return (await fetchGitStatusFromDaemon(cwd)) ?? (await getGitStatusV2(cwd))
+  const cached = await fetchGitStatusFromDaemon(cwd)
+  // A checkout can detach or reattach between daemon snapshots.
+  if (!cached || isDetachedBranch(cached.branch) || (await readWorktreeHead(cwd))?.commit) {
+    return await getGitStatusV2(cwd)
+  }
+  return cached
 }
 
 function shouldLoadDirectives(
@@ -69,7 +77,7 @@ function shouldLoadDirectives(
   isShellTool: (name: string) => boolean,
   GIT_ANY_CMD_RE: RegExp
 ): boolean {
-  if (!gitStatus || gitStatus.total === 0) return false
+  if (!gitStatus || gitStatus.total === 0 || isDetachedBranch(gitStatus.branch)) return false
   if (!tool_name || !isShellTool(tool_name)) return false
   const command = (input.tool_input as Record<string, any>)?.command as string | undefined
   if (!command) return false
@@ -98,13 +106,11 @@ async function loadGitDirectives(
 
 async function buildPostToolGitStatusLine(
   cwd: string,
-  effective: any,
-  gitStatus: GitStatusV2 | null,
-  sessionId?: string
+  effective: EffectiveSwizSettings,
+  gitStatus: GitStatusV2
 ): Promise<string> {
-  if (!gitStatus) return ""
   const unpushedCommitSummaries = gitStatus.ahead > 0 ? await getUnpushedCommitSummaries(cwd) : []
-  let gitLine = buildGitContextLine(
+  return buildGitContextLine(
     gitStatus,
     {
       collaborationMode: effective.collaborationMode,
@@ -113,13 +119,26 @@ async function buildPostToolGitStatusLine(
     },
     unpushedCommitSummaries
   )
+}
 
-  if (gitStatus.total > 0 && gitStatus.lines && gitStatus.lines.length > 0) {
-    const ownership = await resolveSessionFileOwnership(cwd, sessionId, gitStatus.lines)
-    gitLine = appendSessionFileOwnershipContext(gitLine, ownership)
+async function postToolGitMessages(
+  cwd: string,
+  effective: EffectiveSwizSettings,
+  gitStatus: GitStatusV2,
+  input: ToolHookInput
+) {
+  // The dedicated hook already explains this checkout. Keep file ownership without repeating advice.
+  const detailed =
+    isDetachedBranch(gitStatus.branch) && Boolean(await detachedHeadToolContext(input, false))
+  let statusLine = detailed ? "" : await buildPostToolGitStatusLine(cwd, effective, gitStatus)
+  if (gitStatus.total > 0 && gitStatus.lines?.length) {
+    const ownership = await resolveSessionFileOwnership(cwd, input.session_id, gitStatus.lines)
+    statusLine = appendSessionFileOwnershipContext(statusLine, ownership).trim()
   }
-
-  return gitLine
+  return {
+    statusLine,
+    systemMsg: detailed ? "" : buildBranchStateSystemMessage(gitStatus, effective),
+  }
 }
 
 const posttoolusGitContext: SwizHook = {
@@ -157,23 +176,22 @@ const posttoolusGitContext: SwizHook = {
       payload: input as Record<string, any>,
     })
     const gitStatus = await getGitStatus(cwd, fetchGitStatusFromDaemon, getGitStatusV2)
-    const statusLine = await buildPostToolGitStatusLine(cwd, effective, gitStatus, input.session_id)
+    if (!gitStatus) return {}
+    const { statusLine, systemMsg } = await postToolGitMessages(cwd, effective, gitStatus, input)
+    if (!statusLine) return {}
 
     let directives: string[] = []
     if (shouldLoadDirectives(tool_name, input, gitStatus, isShellTool, GIT_ANY_CMD_RE)) {
-      directives = await loadGitDirectives(cwd, effective, gitStatus!, getRepoSlug)
-    }
-
-    if (gitStatus?.branch === "(detached)") {
-      directives.push(DETACHED_HEAD_WARNING)
+      directives = await loadGitDirectives(cwd, effective, gitStatus, getRepoSlug)
     }
 
     const additionalContext = [statusLine, ...directives].filter(Boolean).join("\n")
-    if (!additionalContext) return {}
-    const systemMsg = gitStatus ? buildBranchStateSystemMessage(gitStatus, effective) : undefined
     const hasExplicitBranchPolicy = Boolean(effective.trunkMode || effective.strictNoDirectMain)
     return buildSplitContextHookOutput("PostToolUse", additionalContext, systemMsg, {
-      rephrase: !hasExplicitBranchPolicy && !containsConcurrentWorkGuidance(additionalContext),
+      rephrase:
+        !hasExplicitBranchPolicy &&
+        !isDetachedBranch(gitStatus.branch) &&
+        !containsConcurrentWorkGuidance(additionalContext),
     })
   },
 }

@@ -6,7 +6,7 @@ One manifest of TypeScript hook scripts gets installed across Claude Code, Curso
 
 When `swiz idea` and `swiz continue` are used together, the system can enter a **self-directed loop** — a closed-loop state where the agent's own outputs become the next inputs, expanding the project without external prompts. See [docs/ai-providers.md](docs/ai-providers.md#self-directed-loop) for the canonical terminology.
 
-**178 hooks. 19 event routes. Every agent. Zero compromises.**
+**180 hooks. 19 event routes. Every agent. Zero compromises.**
 
 ## Install
 
@@ -143,7 +143,7 @@ Stop hooks run before the agent is allowed to end a session. They're the last li
 | `stop-git-status.ts` | Modular git workflow validation — detects uncommitted changes, unpushed commits, branch divergence. Blocks stop until git state is clean. Separated into independent validators (context, uncommitted-changes, remote-state, push-cooldown, background-push-detector, action-plan, evaluate) for testability and reusability. See [hook-extraction-pattern.md](docs/hook-extraction-pattern.md) for modular architecture details. |
 | `stop-personal-repo-issues.ts` | Blocks stop if there are unassigned issues on a personal repository. |
 
-### PreToolUse (90)
+### PreToolUse (91)
 
 PreToolUse hooks intercept tool calls *before* they execute. A blocking hook here prevents the action entirely — the agent has to find another way.
 
@@ -237,6 +237,7 @@ PreToolUse hooks intercept tool calls *before* they execute. A blocking hook her
 | `pretooluse-measure-lint-time.ts`              | Identifies full lint suite runs and writes start times to temporary sentinel files. Excludes single file or limited directory lint runs to focus on complete suite evaluations. |
 
 | `pretooluse-session-edits.ts` | Captures file fingerprints before edit, shell and Codex code-mode calls; correlates observations by session and tool call. |
+| `pretooluse-detached-head.ts` | Before an explicit detach or work in a detached checkout, reminds the agent to preserve commits and local changes. Leaves tool permissions unchanged. |
 | `pretooluse-install-registry.ts` | Blocks npm, yarn, pnpm, and bun dependency installs unless each invocation specifies a registry or explicitly runs offline. Accepts registry flags and command-scoped registry environment variables, rejects cache preferences as an offline guarantee, and suggests `ditto` from a compatible worktree checkout. |
 | `pretooluse-github-identity.ts` | Selects a verified GitHub account from the effective Git committer email and configures a repository-scoped HTTPS credential helper. Before commits, enables OpenPGP signing, chooses an existing key only when unambiguous, and proves signing against that account's uploaded public keys. Authentication/key failures block with recovery guidance inside the existing five-second hook budget. |
 | `pretooluse-dependency-setup.ts` | Checks literal `ditto` dependency-directory copies for readable lockfile and dependency-manifest mismatches before they overwrite a checkout; guides compatible copies through link checks and normal offline setup. Advises LFS-tracked pushes and direct LFS writes about shared Git-directory permissions. |
@@ -249,7 +250,7 @@ Claude Code 2.1.332+ checks commands injected while a skill loads through this s
 |------|-------------|
 | `preskillshellcommand-command-policy.ts` | Checks injected Bash and PowerShell commands against the shared command/sandbox policy; blocks PowerShell deletion and defers stash retirement until an ordinary tool call can verify its workflow. |
 
-### PostToolUse (39)
+### PostToolUse (40)
 
 PostToolUse hooks run after a tool completes. They can feed error context back to the agent or inject advisory information.
 
@@ -262,7 +263,8 @@ Git LFS diagnostics distinguish shared-cache filesystem denials, missing executa
 | `posttooluse-active-skills.ts` | Refreshes the configured recently active skill context after every tool call so it remains available for the next action. |
 | `posttooluse-dependency-setup.ts` | Diagnoses registry TLS, incomplete offline caches, copied workspace layouts, native cache permissions, pnpm lockfile writes, failed Git-hook preparation and Git LFS failures; supplies scoped repair and verification steps. |
 | `posttooluse-process-memory.ts` | Reports the same excess-RAM context after tools complete, with an independent one-minute cooldown per session and project. Process-inspection failures remain silent. |
-| `posttooluse-git-context.ts` | Injects current git status context after every tool use (branch, upstream, uncommitted count, ahead/behind). After git Bash commands, also injects active swiz settings (trunk mode, push gate, collab mode) and synced branch protection rules. Keeps the agent informed of repo state and policy without repeated status/settings queries. |
+| `posttooluse-detached-head.ts` | Checks the target worktree after edits and shell commands, even during a skill or the Git summary cooldown. Identifies the detached commit and explains how to preserve it. During a rebase or bisect, advises finishing the operation in place. |
+| `posttooluse-git-context.ts` | Summarises Git status at most once per minute. After Git commands on a dirty branch, includes active Swiz settings and synced branch protection rules. Detached checkouts get preservation advice. |
 | `posttooluse-last-commit-age.ts` | Injects how long ago the current HEAD commit was made after tool use, refreshing at most once per minute so prolonged periods without committed progress stay visible. |
 | `posttooluse-commit-author-verification.ts` | After `git commit`, verifies the exact created SHA against the command's effective author and committer identity, including Git directory/config and environment overrides. Preserves explicitly reused authors and rejects placeholder identities. |
 | `posttooluse-github-identity.ts` | Rebinds repository credentials after Git identity changes and verifies the exact created commit's OpenPGP signature against the selected account's uploaded keys. Remains active during skills; reports failures and unverified output directly to the agent. |
