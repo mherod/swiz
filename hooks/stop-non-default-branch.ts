@@ -8,7 +8,7 @@
 // A linked checkout can already have its work delivered by the primary trunk checkout.
 // A conflicting linked worktree is the preservation exception: once its work is
 // pushed to an open PR, forcing checkout or integration could make recovery harder.
-// A positively peer-only dirty checkout also stays on its branch when an observer stops.
+// An observer leaves a verified peer's dirty files or clean branch in place.
 //
 // Dual-mode: SwizStopHook for inline dispatch + subprocess via runSwizHookAsMain.
 
@@ -38,6 +38,7 @@ import { recoveryPolicy } from "../src/utils/detached-head-recovery.ts"
 import { getDefaultBranch, getGitStatusV2, isDefaultBranch } from "../src/utils/git-utils.ts"
 import { checkCheckout, listWorktrees } from "../src/utils/git-worktree-state.ts"
 import { blockStopObj } from "../src/utils/hook-response.ts"
+import { cleanPeerBranch, peerBranchGuidance } from "../src/utils/session-branch-ownership.ts"
 import {
   buildOwnershipHoldReason,
   hasOnlyPeerOwnedChanges,
@@ -306,6 +307,9 @@ export async function evaluateStopNonDefaultBranch(input: StopHookInput): Promis
   const peerHeldFiles = await resolvePeerHeldFiles(cwd, parsed.session_id)
   const ownershipOutput = await peerOwnershipStopOutput(cwd, parsed.session_id, peerHeldFiles)
   if (ownershipOutput) return ownershipOutput
+  if ((await cleanPeerBranch(parsed)) === branch) {
+    return { systemMessage: peerBranchGuidance(branch), suppressOutput: true }
+  }
 
   const result = (await deferGithubAdvice(parsed))
     ? deferredGithubCheck

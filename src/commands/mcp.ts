@@ -923,7 +923,8 @@ export function registerFileOwnershipTool(server: McpToolServer, cwd: ToolCwd): 
       description:
         "Coordinate work lanes in this project with list, claim, hold and release. " +
         "Claims are exclusive, expiring reservations; hold renews only your active leases. " +
-        "Mutations require your actual sessionId and explicit file paths and are all-or-nothing. " +
+        "File mutations require your actual sessionId and explicit file paths and are all-or-nothing. " +
+        "Use release-branch with your sessionId and no paths to hand off your automatic branch lease. " +
         "Never pass another session's ID. No force takeover or peer release. " +
         "List includes recent edit evidence; releasing a lease does not erase uncommitted edits. " +
         "Use the same session ID as your editing hooks so the existing ownership checks recognise you.",

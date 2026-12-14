@@ -163,9 +163,11 @@ export async function findGeminiSessions(
   return limitSessionList(sessions, limit)
 }
 
+const CODEX_ID_SUFFIX = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 function parseCodexIdFromFilename(name: string): string {
   const base = name.replace(/\.(jsonl|json)$/i, "")
-  const uuidMatch = base.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+  const uuidMatch = base.match(CODEX_ID_SUFFIX)
   return uuidMatch?.[0] ?? base
 }
 
@@ -303,6 +305,21 @@ async function readCodexSessionMeta(
   const meta = { id, cwd, source }
   cacheCodexSessionMeta(sessionPath, fingerprint, meta)
   return meta
+}
+
+/** A tool workdir can differ from the Codex session's original project.
+ * Require the exact owner ID in live metadata, never just a filename match. */
+export async function hasLiveCodexTranscript(sessionId: string, since: number): Promise<boolean> {
+  if (sessionId.match(CODEX_ID_SUFFIX)?.[0] !== sessionId) return false
+  const cwd = join(getHomeDir(), ".codex", "sessions")
+  const files = new Bun.Glob(`**/*-${sessionId}.jsonl`)
+  for await (const path of files.scan({ cwd, absolute: true, onlyFiles: true })) {
+    const info = await stat(path)
+    if (info.mtimeMs < since) continue
+    const meta = await readCodexSessionMeta(path, info)
+    if (meta.id === sessionId && meta.cwd && meta.source !== "guardian") return true
+  }
+  return false
 }
 
 interface CodexScan {

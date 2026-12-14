@@ -59,6 +59,7 @@ export const BEHAVIOR_STEERING_SETTING_GROUPS = {
 
 export interface BehaviorSteeringContextOptions {
   defaultBranch?: string
+  observingPeerBranch?: boolean
   memoryLineThreshold?: number
   memoryWordThreshold?: number
   includeAutomation?: boolean
@@ -134,22 +135,28 @@ function describeCiGate(settings: EffectiveSwizSettings): string {
   return "passing GitHub CI"
 }
 
-function enabledGateRows(settings: EffectiveSwizSettings): Array<[boolean, string]> {
+function enabledGateRows(
+  settings: EffectiveSwizSettings,
+  ownBranch: boolean
+): Array<[boolean, string]> {
   return [
-    [settings.gitStatusGate, "clean git state before stop"],
-    [settings.nonDefaultBranchGate, "default-branch sync for any already-existing feature work"],
-    [settings.changesRequestedGate, "review feedback on any already-existing PR"],
+    [ownBranch && settings.gitStatusGate, "clean git state before stop"],
+    [
+      ownBranch && settings.nonDefaultBranchGate,
+      "default-branch sync for any already-existing feature work",
+    ],
+    [ownBranch && settings.changesRequestedGate, "review feedback on any already-existing PR"],
     [settings.personalRepoIssuesGate, "triaged actionable GitHub issues"],
     [settings.issueCloseGate, "explicit approval before closing issues"],
     [settings.qualityChecksGate, "lint/typecheck quality checks"],
-    [settings.enforceEndOfDay, "end-of-day handoff for unpushed commits"],
+    [ownBranch && settings.enforceEndOfDay, "end-of-day handoff for unpushed commits"],
   ]
 }
 
-function buildStopGateContext(settings: EffectiveSwizSettings): string {
+function buildStopGateContext(settings: EffectiveSwizSettings, ownBranch: boolean): string {
   const gates = [
-    ...enabledGateRows(settings).flatMap(([enabled, label]) => (enabled ? [label] : [])),
-    describeCiGate(settings),
+    ...enabledGateRows(settings, ownBranch).flatMap(([enabled, label]) => (enabled ? [label] : [])),
+    ownBranch ? describeCiGate(settings) : "",
   ].filter(Boolean)
 
   if (gates.length === 0) return ""
@@ -229,8 +236,8 @@ export function buildBehaviorSteeringContext(
   options: BehaviorSteeringContextOptions = {}
 ): string {
   const lines = [
-    buildWorkflowContext(settings, options),
-    buildStopGateContext(settings),
+    options.observingPeerBranch ? "" : buildWorkflowContext(settings, options),
+    buildStopGateContext(settings, !options.observingPeerBranch),
     buildTaskGovernanceContext(settings),
     buildSafeguardsContext(settings),
     buildMemoryContext(settings, options),

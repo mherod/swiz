@@ -60,7 +60,10 @@ export function worktreeOperation(files: string[]): (typeof operationMarkers)[nu
   return operationMarkers.find(([marker]) => files.includes(marker))?.[1] ?? null
 }
 
-export async function checkCheckout(tree: Worktree, removing = false): Promise<string | null> {
+export async function checkCheckout(
+  tree: Pick<Worktree, "path" | "head">,
+  removing = false
+): Promise<string | null> {
   const gitDir = await gitAt(tree.path, "rev-parse", "--absolute-git-dir")
   const files = await readdir(gitDir.trimEnd())
   if (worktreeOperation(files) || (removing && files.some((file) => file.endsWith(".lock"))))

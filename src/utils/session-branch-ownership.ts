@@ -1,0 +1,224 @@
+import { AsyncLocalStorage } from "node:async_hooks"
+import { isAbsolute, resolve } from "node:path"
+import { resolveShellCwd } from "../cwd.ts"
+import { commitDidNotComplete, createdCommitSha } from "../github-hook-identity.ts"
+import { resolveProjectRoot } from "../project-identity.ts"
+import type { HookBase, JsonLike, PostToolHookInput } from "../schemas.ts"
+import type { SessionBranchClaim } from "../session-branch-claims.ts"
+import { editContinuationOutput, failedEditResponse } from "../session-edit-snapshot.ts"
+import { resolveSafeSessionId } from "../session-id.ts"
+import { isShellTool } from "../tool-matchers.ts"
+import { resolveGitRepository } from "./git-checkout.ts"
+import { checkCheckout, gitAt } from "./git-worktree-state.ts"
+import { isJsonLikeRecord } from "./hook-json-helpers.ts"
+import { LIVE_SESSION_WINDOW_MS, listLiveSessionIds } from "./session-file-ownership.ts"
+import {
+  type CodexExecCommand,
+  extractCodexExecInvocations,
+  parseGitInvocationTokens,
+  splitShellSegments,
+} from "./shell-patterns.ts"
+
+function explicitSession(input: HookBase): string | null {
+  const inferred = input._inferredFields
+  if (Array.isArray(inferred) && inferred.includes("session_id")) return null
+  if (input.session_id === "unknown-session") return null
+  return resolveSafeSessionId(input.session_id)
+}
+
+function checkoutIdentity(input: HookBase) {
+  const sessionId = explicitSession(input)
+  const inferred = input._inferredFields
+  if (Array.isArray(inferred) && inferred.includes("cwd")) return null
+  if (!sessionId || !input.cwd || !isAbsolute(input.cwd)) return null
+  return { sessionId, sessionCwd: input.cwd }
+}
+
+async function branchClaims() {
+  const { getIssueStore } = await import("../issue-store.ts")
+  const store = getIssueStore()
+  return store.isNoOp ? null : store.branchClaims
+}
+
+/** Associate a receipt only with a single unambiguous shell command. */
+function commitCall(input: PostToolHookInput): CodexExecCommand | undefined {
+  const name = input.tool_name ?? ""
+  const tool = input.tool_input ?? {}
+  const command = tool.command ?? tool.cmd
+  if (isShellTool(name) && typeof command === "string") return { command }
+  const code = tool.code ?? tool.input
+  if (!["exec", "functions.exec"].includes(name) || typeof code !== "string") return
+  const calls = extractCodexExecInvocations(code)
+  return calls.length === 1 ? calls[0] : undefined
+}
+
+async function commitCheckout(
+  input: PostToolHookInput,
+  call: CodexExecCommand
+): Promise<string | null> {
+  if (call.workdir === null) return null
+  const segments = splitShellSegments(call.command)
+  if (segments.length !== 1) return null
+  const invocation = parseGitInvocationTokens(segments[0]!)
+  if (invocation?.subcommand !== "commit") return null
+  if (invocation.args.some((arg) => ["--dry-run", "--help", "-h"].includes(arg))) return null
+  const cwd = resolve(resolveShellCwd(input).cwd, call.workdir ?? ".")
+  const target = await resolveGitRepository(invocation, cwd)
+  return target && resolveProjectRoot(target)
+}
+
+/** An intervening checkout (even away and back to the same SHA) changes the reflog action. */
+async function readTip(checkout: string) {
+  const [ref, entry] = await Promise.all([
+    gitAt(checkout, "symbolic-ref", "--quiet", "HEAD"),
+    gitAt(
+      checkout,
+      "--no-replace-objects",
+      "reflog",
+      "show",
+      "-1",
+      "--no-show-signature",
+      "--format=%H%x00%P%x00%gs",
+      "HEAD",
+      "--"
+    ),
+  ])
+  const [head, parent, action] = entry.split("\0")
+  if (!ref.startsWith("refs/heads/") || !head || !parent || parent.includes(" ")) return null
+  if (!action?.startsWith("commit: ") && !action?.startsWith("commit (amend): ")) return null
+  return { branch: ref.trimEnd().slice("refs/heads/".length), head, parent }
+}
+
+function unsuccessfulResult(response: Record<string, JsonLike>): boolean {
+  const code = response.exit_code ?? response.exitCode ?? response.code
+  if (code !== undefined && code !== 0 && code !== "0") return true
+  if (response.success === false || response.error || response.interrupted) return true
+  return (
+    typeof response.status === "string" &&
+    !/^(?:ok|success|succeeded|completed)$/i.test(response.status)
+  )
+}
+
+function commitReceipt(input: PostToolHookInput): string | undefined {
+  const response = input.tool_response
+  if (input.error || failedEditResponse(input) || editContinuationOutput(response)) return
+  if (commitDidNotComplete(response)) return
+  if (isJsonLikeRecord(response) && !Array.isArray(response) && unsuccessfulResult(response)) return
+  return createdCommitSha(response)
+}
+
+/** Never infer a new commit from an edit, a clean status or a session timestamp. */
+export async function recordBranchCommit(input: PostToolHookInput): Promise<void> {
+  try {
+    const call = commitCall(input)
+    if (!call?.command.includes("commit")) return
+    const owner = checkoutIdentity(input)
+    if (!owner) return
+    const sha = commitReceipt(input)
+    if (!sha) return
+    const checkout = await commitCheckout(input, call)
+    if (!checkout) return
+    const tip = await readTip(checkout)
+    if (!tip || !tip.head.startsWith(sha)) return
+    const claims = await branchClaims()
+    if (claims) claims.recordCommit({ checkout, ...owner, ...tip })
+  } catch {
+    // Missing Git or storage evidence leaves the ordinary Stop gates in force.
+  }
+}
+
+export async function releaseSessionBranches(input: HookBase): Promise<void> {
+  const sessionId = explicitSession(input)
+  if (!sessionId) return
+  const claims = await branchClaims()
+  if (claims) claims.release(sessionId)
+}
+
+/** A peer tip cannot excuse earlier local commits by the observer or an unknown writer. */
+async function coversOutgoingCommits(claim: SessionBranchClaim, defaultBranch: string) {
+  const { checkout, branch, head, base } = claim
+  const ref = `refs/heads/${branch}`
+  const state = await gitAt(checkout, "for-each-ref", "--format=%(objectname)%00%(upstream)", ref)
+  const [current, upstream] = state.trimEnd().split("\0")
+  if (current !== head || upstream === undefined) return false
+  if (upstream && !upstream.startsWith("refs/remotes/")) return false
+  // Trunk is shared even after publication. Never compare it with itself.
+  if (branch === defaultBranch) {
+    if (!upstream) return false
+    const pending = await gitAt(
+      checkout,
+      "--no-replace-objects",
+      "rev-list",
+      "-1",
+      head,
+      "--not",
+      upstream,
+      "--"
+    )
+    if (!pending) return false
+  }
+  await gitAt(
+    checkout,
+    "--no-replace-objects",
+    "merge-base",
+    "--is-ancestor",
+    base,
+    upstream || `refs/heads/${defaultBranch}`
+  )
+  return true
+}
+
+async function ownerIsActive({ sessionCwd, sessionId }: SessionBranchClaim): Promise<boolean> {
+  if ((await listLiveSessionIds(sessionCwd)).includes(sessionId)) return true
+  const { hasLiveCodexTranscript } = await import("../transcript-sessions-discovery.ts")
+  return hasLiveCodexTranscript(sessionId, Date.now() - LIVE_SESSION_WINDOW_MS)
+}
+
+async function matchesLiveCheckout(claim: SessionBranchClaim): Promise<boolean> {
+  const { checkout, head, branch } = claim
+  const { getDefaultBranch } = await import("./git-utils.ts")
+  if (!(await coversOutgoingCommits(claim, await getDefaultBranch(checkout)))) return false
+  if (!(await ownerIsActive(claim))) return false
+  if (await checkCheckout({ path: checkout, head }, true)) return false
+  const tip = await readTip(checkout)
+  return tip?.branch === branch && tip.head === head
+}
+
+async function lookupPeerBranch(cwd: string, sessionId: string): Promise<string | null> {
+  try {
+    const checkout = await resolveProjectRoot(cwd)
+    const claims = await branchClaims()
+    if (!claims) return null
+    const claim = claims.active(checkout)
+    if (!claim || claim.sessionId === sessionId) return null
+    if (!(await matchesLiveCheckout(claim))) return null
+    // A release or a new commit during the probes supersedes the original claim.
+    const active = claims.active(checkout)
+    return active?.sessionId === claim.sessionId && active.head === claim.head ? claim.branch : null
+  } catch {
+    return null
+  }
+}
+
+// All inline Stop hooks share one local decision. Never accept a waiver in an agent payload.
+export const stopBranchLookups = new AsyncLocalStorage<Map<string, Promise<string | null>>>()
+
+export async function cleanPeerBranch(
+  input: HookBase,
+  status?: { branch: string; total: number } | null
+): Promise<string | null> {
+  if (status === null || (status && status.total !== 0)) return null
+  const observer = checkoutIdentity(input)
+  if (!observer) return null
+  const { sessionCwd, sessionId } = observer
+  const scope = stopBranchLookups.getStore()
+  const key = JSON.stringify([sessionCwd, sessionId])
+  const result = scope?.get(key) ?? lookupPeerBranch(sessionCwd, sessionId)
+  scope?.set(key, result)
+  const branch = await result
+  return status && branch !== status.branch ? null : branch
+}
+
+export function peerBranchGuidance(branch: string): string {
+  return `Another live session owns '${branch}'. You may stop and leave the checkout in place once your own work is complete. The owner handles delivery and branch changes.`
+}

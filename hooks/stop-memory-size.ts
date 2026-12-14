@@ -29,6 +29,7 @@ import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import { type StopHookInput, stopHookInputSchema } from "../src/schemas.ts"
 import { skillAdvice } from "../src/skill-utils.ts"
 import { blockStopObj } from "../src/utils/hook-response.ts"
+import { cleanPeerBranch } from "../src/utils/session-branch-ownership.ts"
 import { countStats, isMemoryFile, resolveThresholds } from "./posttooluse-memory-size.ts"
 
 interface MemoryViolation {
@@ -214,6 +215,10 @@ function buildMemoryViolationReason(
   )
 }
 
+function hasIndexEntries(index: MemoryIndex, updated: MemoryIndex): boolean {
+  return Object.keys(index).length > 0 || Object.keys(updated).length > 0
+}
+
 export async function evaluateStopMemorySize(input: StopHookInput): Promise<SwizHookOutput> {
   const parsed = stopHookInputSchema.parse(input)
   const cwd = parsed.cwd ?? process.cwd()
@@ -236,7 +241,9 @@ export async function evaluateStopMemorySize(input: StopHookInput): Promise<Swiz
 
   const index = await loadIndex(cwd)
   const { updatedIndex, violations } = await scanMemoryFiles(allFiles, index, thresholds)
-  await saveIndex(cwd, updatedIndex)
+  // An observer's cache write can itself create an unowned change during Stop.
+  if (hasIndexEntries(index, updatedIndex) && !(await cleanPeerBranch(parsed)))
+    await saveIndex(cwd, updatedIndex)
 
   if (violations.length === 0) return {}
   return blockStopObj(

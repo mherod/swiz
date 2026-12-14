@@ -16,6 +16,7 @@ import { readHookTasks } from "../../src/tasks/task-recovery.ts"
 export interface FillerContext {
   cwd: string
   sessionId?: string
+  skipGit?: boolean
   editedFiles?: string[]
   input?: object
 }
@@ -82,7 +83,7 @@ function suggestFromEditedFiles(editedFiles: string[] | undefined): string {
 export async function buildFillerSuggestion(ctx: FillerContext): Promise<string> {
   const { cwd, sessionId, editedFiles, input = {} } = ctx
 
-  const gitSuggestion = suggestFromGitState(await getGitState(cwd, input))
+  const gitSuggestion = ctx.skipGit ? "" : suggestFromGitState(await getGitState(cwd, input))
   if (gitSuggestion) return gitSuggestion
 
   if (sessionId) {

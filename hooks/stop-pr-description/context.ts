@@ -8,6 +8,7 @@ import { getOpenPrForBranch, git, hasGhCli, isGitHubRemote } from "../../src/git
 import { isGitRepoForHookPayload } from "../../src/repository-capability.ts"
 import type { StopHookInput } from "../../src/schemas.ts"
 import { getDefaultBranch, isDefaultBranch } from "../../src/utils/git-utils.ts"
+import { cleanPeerBranch } from "../../src/utils/session-branch-ownership.ts"
 import type { PRCheckContext } from "./types.ts"
 
 export async function resolvePRCheckContext(input: StopHookInput): Promise<PRCheckContext | null> {
@@ -22,6 +23,7 @@ export async function resolvePRCheckContext(input: StopHookInput): Promise<PRChe
 
   const defaultBranch = await getDefaultBranch(cwd)
   if (isDefaultBranch(branch, defaultBranch)) return null
+  if ((await cleanPeerBranch(input)) === branch) return null
 
   const pr = await getOpenPrForBranch<{ number: number; title: string; body: string }>(
     branch,

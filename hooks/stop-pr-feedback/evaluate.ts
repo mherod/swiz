@@ -3,6 +3,7 @@ import { mergeActionPlanIntoTasks } from "../../src/action-plan.ts"
 import type { SwizHookOutput } from "../../src/SwizHook.ts"
 import { type StopHookInput, stopHookInputSchema } from "../../src/schemas.ts"
 import { blockStopObj } from "../../src/utils/hook-response.ts"
+import { cleanPeerBranch } from "../../src/utils/session-branch-ownership.ts"
 import { buildStopPlanSteps, formatStopReason } from "./action-plan.ts"
 import {
   buildStopContext,
@@ -28,7 +29,10 @@ export async function collectPrFeedbackStopParsed(
     const ctx = await resolveRepoContext(parsed)
     if (!ctx) return null
 
-    const prs = await gatherPRFeedback(ctx.cwd, ctx.currentUser)
+    const peerBranch = await cleanPeerBranch(parsed)
+    const prs = (await gatherPRFeedback(ctx.cwd, ctx.currentUser)).filter(
+      (pr) => !peerBranch || pr.headRefName !== peerBranch
+    )
     const preservedConflictPrNumbers = await getPreservedConflictPrNumbers(ctx.cwd, prs)
     const stopCtx = buildStopContext(ctx, prs, preservedConflictPrNumbers)
     if (!stopCtx) return null

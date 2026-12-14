@@ -11,6 +11,7 @@ upgrading so the client discovers the new tool.
 | `claim` | Acquire free files or renew your existing reservations | `sessionId`, `paths` |
 | `hold` | Renew only reservations you currently own | `sessionId`, `paths` |
 | `release` | Release only your reservations | `sessionId`, `paths` |
+| `release-branch` | Hand off your automatic branch lease in this checkout | `sessionId` |
 
 Pass the actual agent session ID used by editing hooks (`session_id`). Do not
 use `swiz session` (which heuristically returns the latest mtime transcript across
@@ -53,8 +54,8 @@ creating a file does not change its owner. If the probe cannot run, or missing
 non-ASCII components require case folding on an insensitive volume, the operation
 returns an explicit error without changing leases. Existing Unicode names still
 resolve through the filesystem.
-Mutations accept at most 100 paths and require a nonempty explicit selection;
-omitting paths never releases an entire session. `list` can omit paths to show
+File mutations accept at most 100 paths and require a nonempty explicit selection.
+Omitting paths never releases an entire session. `list` can omit paths to show
 all lanes, and an optional `sessionId` does not hide peers.
 
 Every mutation is atomic across its selected files. If any file has an active
@@ -104,6 +105,36 @@ reservations; it continues to provide advisory context for recent edits without
 a reservation. File hooks must be installed and enabled for enforcement. Shell
 commands, external editors and other clients that bypass those hooks are not
 filesystem-locked by this tool.
+
+### Clean branches in shared checkouts
+
+After a successful `git commit`, PostToolUse can verify the reported commit
+against the current branch tip and its local HEAD reflog. This gives the
+committing session a 30-minute lease on that exact checkout, branch and tip.
+Another verified commit renews the lease. A file reservation, a branch read,
+an empty status or another session's activity never acquires or renews it.
+
+Stop also requires activity in the owner's transcript within the last
+15 minutes. If a Codex command's working directory differs from the original
+project, Swiz checks the exact session ID in the transcript metadata.
+Switching branches, moving HEAD, an active Git operation, dirty
+files or uncertain evidence invalidate the clean-branch exception. Every
+outgoing commit must belong to the same verified sequence since the upstream
+or, without tracking, the default branch. A peer's last commit cannot hide
+your earlier unpushed work.
+
+On a confirmed non-default branch, a finished observer can leave the checkout
+in place even after publication. On the default branch, this applies only
+while a remote-tracking ref confirms there are outgoing commits and all of
+them belong to the peer. The owner keeps its delivery checks. Other worktrees,
+incomplete tasks and unrelated checks still apply. Dirty files keep their own rules.
+No Git state changes when a session stops or releases a lease.
+
+SessionEnd releases the owner's leases. For an earlier handoff, use
+`{"action":"release-branch","sessionId":"<session-id>"}` in the checkout.
+This leaves file leases and edit records intact. If the provider never sends
+SessionEnd, the time limits still apply. Without a verifiable commit receipt,
+live owner or readable store, the usual branch and delivery checks apply.
 
 ### Automatic edit observation
 

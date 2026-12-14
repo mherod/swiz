@@ -24,6 +24,7 @@ import {
   getGitStatusV2,
   getUnpushedCommitSummaries,
 } from "../../src/utils/git-utils.ts"
+import { cleanPeerBranch } from "../../src/utils/session-branch-ownership.ts"
 import { applyDisowns, readDisownedPaths } from "../../src/utils/session-file-disowns.ts"
 import {
   appendSessionFileOwnershipContext,
@@ -141,7 +142,8 @@ async function buildStopGitSummary(
 /**
  * Determine if git status warrants stop hook evaluation.
  */
-function gitStatusWarrantsStopHook(gitStatus: GitStatus): boolean {
+function gitStatusWarrantsStopHook(gitStatus: GitStatus | null): gitStatus is GitStatus {
+  if (!gitStatus) return false
   const { total, ahead, behind } = gitStatus
   if (total > 0) return true
   return ahead > 0 || behind > 0 || gitStatus.upstreamGone
@@ -189,7 +191,8 @@ export async function resolveGitContext(input: StopHookInput): Promise<GitContex
     git(["remote", "get-url", "origin"], cwd),
   ])
 
-  if (!gitStatus || !gitStatusWarrantsStopHook(gitStatus)) return null
+  if (!gitStatusWarrantsStopHook(gitStatus)) return null
+  if (await cleanPeerBranch(input, gitStatus)) return null
 
   const { branch } = gitStatus
   const defaultBranch = await getDefaultBranch(cwd)

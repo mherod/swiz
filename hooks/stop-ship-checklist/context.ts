@@ -11,6 +11,7 @@ import type { StopHookInput } from "../../src/schemas.ts"
 import type { EffectiveSwizSettings } from "../../src/settings.ts"
 import { stopContinuationModeForHook } from "../../src/stop-continuation.ts"
 import { getEffectiveSwizSettingsForToolHook } from "../../src/utils/hook-effective-settings.ts"
+import { cleanPeerBranch } from "../../src/utils/session-branch-ownership.ts"
 import type { ShipChecklistContext, WorkflowGates } from "./types.ts"
 
 function resolveWorkflowGates(
@@ -53,6 +54,8 @@ export async function resolveShipChecklistContext(
     if (mode === "commit") return null
     const deliveryOnly = mode === "delivery"
     const gates = resolveWorkflowGates(effective, deliveryOnly)
+    // Git still checks detached worktrees and the project issue gate remains independent.
+    if (gates.ci && (await cleanPeerBranch(input))) gates.ci = false
 
     // Fail-open: if all gates are disabled, no evaluation needed
     if (!hasEnabledGate(gates)) return null

@@ -13,12 +13,17 @@ import type { SwizHookOutput, SwizStopHook } from "../src/SwizHook.ts"
 import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import type { StopHookInput } from "../src/schemas.ts"
 import { stopHookInputSchema } from "../src/schemas.ts"
+import { cleanPeerBranch, peerBranchGuidance } from "../src/utils/session-branch-ownership.ts"
 import { collectGitWorkflowStop, evaluateStopGitStatus } from "./stop-git-status/evaluate.ts"
 import { markPushPrompted } from "./stop-git-status/push-cooldown-validator.ts"
 
 export async function evaluateStopGitStatusHook(input: StopHookInput): Promise<SwizHookOutput> {
   const parsed = stopHookInputSchema.parse(input)
-  return await evaluateStopGitStatus(parsed)
+  const result = await evaluateStopGitStatus(parsed)
+  if (Object.keys(result).length) return result
+  // Standalone dispatch may omit the hosted branch hook.
+  const peer = await cleanPeerBranch(parsed)
+  return peer ? { systemMessage: peerBranchGuidance(peer), suppressOutput: true } : result
 }
 
 // Re-export for stop-ship-checklist composition

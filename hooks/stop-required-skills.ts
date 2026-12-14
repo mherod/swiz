@@ -32,6 +32,7 @@ import {
 } from "../src/transcript-summary.ts"
 import { blockStopObj } from "../src/utils/hook-response.ts"
 import { type ActionPlanItem, formatActionPlan } from "../src/utils/inline-hook-helpers.ts"
+import { cleanPeerBranch } from "../src/utils/session-branch-ownership.ts"
 
 interface RequiredStopSkillContext {
   cwd: string
@@ -189,7 +190,7 @@ async function isEndOfDayApplicable(ctx: RequiredStopSkillContext): Promise<bool
   }
 
   const ahead = await getUnpushedCommitCount(ctx.cwd)
-  if (ahead > 0) {
+  if (ahead > 0 && !(await cleanPeerBranch(ctx.input))) {
     debugRequiredSkills(`end-of-day: ${ahead} commits ahead`)
     ctx.ahead = ahead
     return true
@@ -224,7 +225,9 @@ const REQUIRED_STOP_SKILLS: readonly RequiredStopSkillRule[] = [
         plan.push(`Session shortlist incomplete (${ctx.incompleteCount} tasks remain).`)
       }
       plan.push(
-        `Invoke ${skillReference} to push commits, post resolution evidence, and file follow-up issues before stopping.`
+        ctx.ahead
+          ? `Invoke ${skillReference} to push commits, post resolution evidence, and file follow-up issues before stopping.`
+          : `Invoke ${skillReference} for your remaining tasks. Leave peer-owned branches in place.`
       )
       return plan
     },

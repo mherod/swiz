@@ -50,6 +50,7 @@ import {
   type TranscriptSummary,
 } from "../transcript-summary.ts"
 import { getEffectiveSwizSettingsForToolHook } from "../utils/hook-effective-settings.ts"
+import { releaseSessionBranches, stopBranchLookups } from "../utils/session-branch-ownership.ts"
 import { checkIncompleteTasks } from "../utils/stop-incomplete-tasks-core.ts"
 import { type HookContextRewriter, humaniseHookContext } from "./context-humanise.ts"
 import { injectDeadlineContext } from "./deadline-context.ts"
@@ -137,6 +138,7 @@ const DISPATCH_TIMEOUT_SENTINEL = Symbol("dispatch-timeout")
 
 const TOOL_NAME_OPTIONAL_EVENTS = new Set([
   "sessionStart",
+  "sessionEnd",
   "subagentStart",
   "subagentStop",
   "userPromptSubmit",
@@ -524,6 +526,10 @@ async function buildDispatchContext(
   merge(payload, validated)
   // An inbound flag must never suppress the registered task check.
   unset(payload, "_fastPathTaskScanComplete")
+  // SessionEnd has no required hook group and may arrive from outside the checkout.
+  if (canonicalEvent === "sessionEnd") {
+    await releaseSessionBranches(payload).catch(() => log("Could not release branch leases"))
+  }
   const { toolName, trigger } = getHookContext(canonicalEvent, payload)
   const agentId = detectCurrentAgentFromHookPayload(payload)?.id ?? null
 
@@ -633,7 +639,9 @@ function buildLifecycleEvent(
 
 export function executeDispatch(req: DispatchRequest): Promise<DispatchResult> {
   return withLogBuffer(async () => {
-    const result = await performDispatch(req)
+    const result = isStopLikeDispatchEvent(req.canonicalEvent)
+      ? await stopBranchLookups.run(new Map(), () => performDispatch(req))
+      : await performDispatch(req)
     mergeLifecycleStopAdvisory(result.response, req.lifecycleStopAdvisory)
     const settings = await readSwizSettings({ home: req.settingsHomeOverride })
     await humaniseHookContext(result.response, {

@@ -19,26 +19,23 @@ import {
   getRepoNameWithOwner,
   isDefaultBranch,
 } from "../../src/utils/git-utils.ts"
+import { cleanPeerBranch } from "../../src/utils/session-branch-ownership.ts"
 import type { PRCheckContext } from "./types.ts"
 
-export async function resolvePRCheckContext(input: StopHookInput): Promise<PRCheckContext | null> {
-  const cwd = input.cwd ?? process.cwd()
-
-  // Load and validate settings
+async function shouldCheckReviews(cwd: string, input: StopHookInput): Promise<boolean> {
+  if (!hasGhCli() || !(await isGitRepoForHookPayload(input, cwd))) return false
   const [globalSettings, projectSettings] = await Promise.all([
     readSwizSettings(),
     readProjectSettings(cwd),
   ])
   const effective = getEffectiveSwizSettings(globalSettings, input.session_id, projectSettings)
-  const modePolicy = getCollaborationModePolicy(effective.collaborationMode)
+  if (!getCollaborationModePolicy(effective.collaborationMode).requirePeerReview) return false
+  return (await isGitHubRemote(cwd)) && !(await cleanPeerBranch(input))
+}
 
-  // Fail open: if peer review not required, skip hook
-  if (!modePolicy.requirePeerReview) return null
-
-  // Fail open: prerequisites
-  if (!(await isGitRepoForHookPayload(input, cwd))) return null
-  if (!hasGhCli()) return null
-  if (!(await isGitHubRemote(cwd))) return null
+export async function resolvePRCheckContext(input: StopHookInput): Promise<PRCheckContext | null> {
+  const cwd = input.cwd ?? process.cwd()
+  if (!(await shouldCheckReviews(cwd, input))) return null
 
   // Resolve current branch, default branch, repo, and current user in parallel
   const [branch, defaultBranch, repo, currentUser] = await Promise.all([

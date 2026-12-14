@@ -21,6 +21,7 @@ import {
 } from "../src/settings.ts"
 import { stopActionId } from "../src/stop-actions.ts"
 import { blockStopObj } from "../src/utils/hook-response.ts"
+import { cleanPeerBranch } from "../src/utils/session-branch-ownership.ts"
 import { checkChangelogStaleness } from "./stop-auto-continue/changelog-staleness.ts"
 import { checkReviewingState } from "./stop-auto-continue/reviewing-state.ts"
 import {
@@ -210,13 +211,16 @@ async function generateDeterministicResponse(
 ): Promise<{
   next: string
 }> {
-  const reviewingDirective = await checkReviewingState(cwd, projectState, input)
+  const peerBranch = await cleanPeerBranch(input)
+  const reviewingDirective = peerBranch ? null : await checkReviewingState(cwd, projectState, input)
   if (reviewingDirective) terminate("block", reviewingDirective)
 
   // Parallel: deterministic filler suggestion + refinement/changelog checks
   const { buildFillerSuggestion } = await import("./stop-auto-continue/filler-suggestions.ts")
   const [filler, refinementStatus, changelogStatus] = await Promise.all([
-    buildFillerSuggestion({ cwd, sessionId: input.session_id ?? undefined, input }).catch(() => ""),
+    buildFillerSuggestion({ cwd, sessionId: input.session_id, input, skipGit: !!peerBranch }).catch(
+      () => ""
+    ),
     checkRefinementNeeds(cwd, input),
     checkChangelogStaleness(cwd, input),
   ])

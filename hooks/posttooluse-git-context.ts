@@ -12,6 +12,7 @@ import { z } from "zod"
 import { promptObject } from "../src/ai-providers.ts"
 import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import {
+  buildContextHookOutput,
   buildSplitContextHookOutput,
   runSwizHookAsMain,
   type SwizHook,
@@ -36,6 +37,7 @@ import {
   getDefaultBranch,
   getUnpushedCommitSummaries,
 } from "../src/utils/git-utils.ts"
+import { cleanPeerBranch, peerBranchGuidance } from "../src/utils/session-branch-ownership.ts"
 import {
   appendSessionFileOwnershipContext,
   resolveSessionFileOwnership,
@@ -196,6 +198,12 @@ const posttoolusGitContext: SwizHook = {
     })
     const gitStatus = await getGitStatus(cwd, fetchGitStatusFromDaemon, getGitStatusV2)
     if (!gitStatus) return {}
+    const peer = await cleanPeerBranch(input, gitStatus)
+    if (peer) {
+      return buildContextHookOutput("PostToolUse", peerBranchGuidance(peer), {
+        rephrase: false,
+      })
+    }
     const { statusLine, systemMsg } = await postToolGitMessages(cwd, effective, gitStatus, input)
     if (!statusLine) return {}
 

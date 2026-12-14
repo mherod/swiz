@@ -11,6 +11,7 @@ import { userPromptSubmitHookInputSchema } from "../src/schemas.ts"
 import { buildBehaviorSteeringContext } from "../src/settings/behavior-context.ts"
 import { containsConcurrentWorkGuidance } from "../src/utils/concurrent-work-guidance.ts"
 import { buildGitContextLine, DETACHED_HEAD_WARNING } from "../src/utils/git-context-messages.ts"
+import { cleanPeerBranch, peerBranchGuidance } from "../src/utils/session-branch-ownership.ts"
 import {
   appendSessionFileOwnershipContext,
   resolveSessionFileOwnership,
@@ -19,7 +20,8 @@ import { readSessionLines } from "../src/utils/transcript.ts"
 
 async function resolveBehaviorContext(
   cwd: string,
-  sessionId?: string
+  sessionId?: string,
+  observingPeerBranch = false
 ): Promise<{
   context: string
   gitOptions: {
@@ -42,6 +44,7 @@ async function resolveBehaviorContext(
     return {
       context: buildBehaviorSteeringContext(effective, {
         defaultBranch,
+        observingPeerBranch,
         memoryLineThreshold: projectSettings?.memoryLineThreshold,
         memoryWordThreshold: projectSettings?.memoryWordThreshold,
       }),
@@ -88,39 +91,46 @@ export async function shouldEmitSteeringContext(transcriptPath?: string): Promis
 async function resolveSteeringGatedBehaviorContext(
   cwd: string,
   sessionId?: string,
-  transcriptPath?: string
+  transcriptPath?: string,
+  observingPeerBranch = false
 ): Promise<Awaited<ReturnType<typeof resolveBehaviorContext>>> {
-  const resolved = await resolveBehaviorContext(cwd, sessionId)
+  const resolved = await resolveBehaviorContext(cwd, sessionId, observingPeerBranch)
   if (await shouldEmitSteeringContext(transcriptPath)) return resolved
   return { ...resolved, context: "" }
+}
+
+async function fallbackGitContext(cwd: string): Promise<string> {
+  const branch = (await git(["branch", "--show-current"], cwd)).trim()
+  return branch ? `On branch ${branch}.` : `HEAD is detached. ${DETACHED_HEAD_WARNING}`
 }
 
 export async function evaluateUserpromptsubmitGitContext(input: unknown): Promise<SwizHookOutput> {
   const hookInput = userPromptSubmitHookInputSchema.parse(input)
   const cwd = hookInput.cwd ?? process.cwd()
+  // Dynamic import to avoid circular dep (manifest → git-utils → settings → manifest)
+  const { getGitStatusV2 } = await import("../src/utils/git-utils.ts")
+  const gitStatus = await getGitStatusV2(cwd)
+  const peer = await cleanPeerBranch(hookInput, gitStatus)
   const behavior = await resolveSteeringGatedBehaviorContext(
     cwd,
     hookInput.session_id,
-    hookInput.transcript_path
+    hookInput.transcript_path,
+    Boolean(peer)
   )
   const hasExplicitBranchPolicy = Boolean(
     behavior.gitOptions.trunkMode || behavior.gitOptions.strictNoDirectMain
   )
 
-  // Dynamic import to avoid circular dep (manifest → git-utils → settings → manifest)
-  const { getGitStatusV2 } = await import("../src/utils/git-utils.ts")
-  const gitStatus = await getGitStatusV2(cwd)
-
   if (!gitStatus) {
-    const branch = (await git(["branch", "--show-current"], cwd)).trim() || "(unknown)"
-    const line =
-      branch === "(unknown)" ? `HEAD is detached. ${DETACHED_HEAD_WARNING}` : `On branch ${branch}.`
+    const line = await fallbackGitContext(cwd)
     return buildContextHookOutput("UserPromptSubmit", combineContext(line, behavior.context), {
       rephrase: !hasExplicitBranchPolicy,
     })
   }
 
-  let gitLine = buildGitContextLine(gitStatus, behavior.gitOptions)
+  let gitLine = peer
+    ? peerBranchGuidance(peer)
+    : buildGitContextLine(gitStatus, behavior.gitOptions)
   if (gitStatus.total > 0 && gitStatus.lines && gitStatus.lines.length > 0) {
     const ownership = await resolveSessionFileOwnership(cwd, hookInput.session_id, gitStatus.lines)
     gitLine = appendSessionFileOwnershipContext(gitLine, ownership)
@@ -128,7 +138,7 @@ export async function evaluateUserpromptsubmitGitContext(input: unknown): Promis
 
   const context = combineContext(gitLine, behavior.context)
   return buildContextHookOutput("UserPromptSubmit", context, {
-    rephrase: !hasExplicitBranchPolicy && !containsConcurrentWorkGuidance(context),
+    rephrase: !peer && !hasExplicitBranchPolicy && !containsConcurrentWorkGuidance(context),
   })
 }
 

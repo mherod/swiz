@@ -1,6 +1,7 @@
 import { statSync } from "node:fs"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import { z } from "zod"
+import { findGitWorkTree } from "./git-helpers.ts"
 import { getIssueStore, type IssueStore } from "./issue-store.ts"
 import type { McpToolInput } from "./mcp-tool-core.ts"
 import {
@@ -15,12 +16,13 @@ import {
 } from "./session-file-claims.ts"
 import { CONCURRENT_EDIT_WINDOW_MS } from "./utils/session-file-ownership.ts"
 
+const ownershipAction = z.enum(["list", "claim", "hold", "release", "disown", "release-branch"])
+
 export const fileOwnershipInputSchema = {
-  action: z
-    .enum(["list", "claim", "hold", "release", "disown"])
+  action: ownershipAction
     .optional()
     .describe(
-      "Defaults to list. claim reserves files; hold renews existing owned leases; release frees them; disown records that this session did not make these changes (no lease is taken or freed)."
+      "Defaults to list. claim reserves files, hold renews them and release frees them. disown records that this session did not make these changes. release-branch hands off your automatic branch lease in this checkout without changing files or reservations."
     ),
   sessionId: z
     .string()
@@ -37,7 +39,7 @@ export const fileOwnershipInputSchema = {
     .max(100)
     .optional()
     .describe(
-      "Exact file paths relative to the project or absolute within it. Literal brackets are supported; no globs. New or duplicate paths return warnings. Required for mutations; optional list filter."
+      "Exact file paths relative to the project or absolute within it. Literal brackets are supported. New or duplicate paths return warnings. Required for file mutations, optional for list. Omit for release-branch."
     ),
   lane: z
     .string()
@@ -65,7 +67,8 @@ const claimSchema = z.object({
 })
 
 export const fileOwnershipResultSchema = z.object({
-  action: z.enum(["list", "claim", "hold", "release", "disown"]),
+  action: ownershipAction,
+  branchReleased: z.boolean().optional(),
   cwd: z.string(),
   sessionId: z.string().optional(),
   ok: z.boolean(),
@@ -125,12 +128,20 @@ function resolveOwnershipSelection(cwd: string, input: string[] | undefined) {
   return { paths: input ? [...paths.values()] : undefined, nonexistentPaths, duplicates }
 }
 
-function validateOwnershipInput(raw: McpToolInput): OwnershipInput {
-  const input = inputSchema.parse(raw)
+function validateSelection(input: OwnershipInput): void {
   const action = input.action ?? "list"
-  if (action !== "list" && (!input.sessionId || !input.paths)) {
+  if (action === "release-branch") {
+    if (!input.sessionId || input.paths)
+      throw new Error("release-branch requires your sessionId and takes no paths")
+  } else if (action !== "list" && (!input.sessionId || !input.paths)) {
     throw new Error("sessionId and paths are required for claim, hold, release and disown")
   }
+}
+
+function validateOwnershipInput(raw: McpToolInput): OwnershipInput {
+  const input = inputSchema.parse(raw)
+  validateSelection(input)
+  const action = input.action ?? "list"
   const hasLeaseOptions = input.leaseSeconds !== undefined || input.lane !== undefined
   if (hasLeaseOptions && !LEASE_ACTIONS.has(action)) {
     throw new Error("lane and leaseSeconds apply only to claim and hold")
@@ -160,6 +171,12 @@ function applyOwnershipAction(
       missing: [],
       released: [],
     }
+  }
+  if (action === "release-branch") {
+    const checkout = findGitWorkTree(root)
+    if (!checkout) throw new Error("release-branch requires a Git checkout")
+    const branchReleased = store.branchClaims.release(input.sessionId!, checkout) > 0
+    return { ok: true, branchReleased, claims: [], conflicts: [], missing: [], released: [] }
   }
   if (action === "disown") return { ok: true, claims: [], conflicts: [], missing: [], released: [] }
   return store.fileClaims.mutate({
@@ -229,7 +246,10 @@ export function manageFileOwnership(
   if (store.isNoOp)
     throw new Error("Ownership store is unavailable; no files were claimed or released")
   // Resolve all read/validation work before mutating, so a failed call cannot hide a successful claim.
-  const history = resolveRecentEdits(store, cwd, paths, clock())
+  const history =
+    action === "release-branch"
+      ? { recentEdits: [], unresolvedEdits: [], historyWarnings: [] }
+      : resolveRecentEdits(store, cwd, paths, clock())
   const result = applyOwnershipAction(store, { ...input, paths }, root, clock)
   return { action, cwd: root, sessionId: input.sessionId, ...result, ...history, ...diagnostics }
 }
@@ -266,6 +286,13 @@ function renderSelectionWarnings(result: FileOwnershipResult): string[] {
 }
 
 export function renderFileOwnership(result: FileOwnershipResult): string {
+  if (result.action !== "release-branch") return renderFileSelection(result)
+  return result.branchReleased
+    ? "Released your branch lease. File leases are unchanged."
+    : "Your session held no branch lease in this checkout."
+}
+
+function renderFileSelection(result: FileOwnershipResult): string {
   const lines = [
     `FileOwnership ${result.action}: ${result.ok ? "ok" : "no changes; batch refused"}.`,
   ]

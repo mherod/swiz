@@ -8,6 +8,7 @@
  * - `ci_status`: TTL-cached CI run status per commit SHA
  * - `pending_mutations`: Queued outbound mutations for offline replay
  * - `session_commits`: Last commit timestamp per project key + session
+ * - `session_branch_claims`: Expiring verified commit chains per checkout
  */
 
 import { Database, type Statement } from "bun:sqlite"
@@ -34,6 +35,7 @@ import {
 } from "./issue-store-rest-fallback.ts"
 import type { PrBranchDetail } from "./pr-branch-detail.ts"
 import type { RepositoryCapability } from "./repository-capability.ts"
+import { SessionBranchClaimStore } from "./session-branch-claims.ts"
 import { SessionEditObservationStore } from "./session-edit-observations.ts"
 import { SessionFileClaimStore } from "./session-file-claims.ts"
 
@@ -490,6 +492,7 @@ export class IssueStore {
   }
 
   private db: Database
+  readonly branchClaims: SessionBranchClaimStore
   readonly fileClaims: SessionFileClaimStore
   readonly editObservations: SessionEditObservationStore
   private _stmtListIssues!: Statement<{ data: string }>
@@ -518,6 +521,7 @@ export class IssueStore {
     this.db.run("PRAGMA journal_mode=WAL")
     this.db.run("PRAGMA busy_timeout=5000")
     this.migrate()
+    this.branchClaims = new SessionBranchClaimStore(this.db)
     this.fileClaims = new SessionFileClaimStore(this.db)
     this.editObservations = new SessionEditObservationStore(this.db)
     this._stmtDashboardIssues = this.db.prepare(dashboardListSql("issues"))
@@ -1401,6 +1405,7 @@ export class IssueStore {
         run("DELETE FROM ci_status WHERE synced_at < ?", staleBefore)
         run("DELETE FROM session_edits WHERE updated_at < ?", staleBefore)
         run("DELETE FROM session_commits WHERE updated_at < ?", staleBefore)
+        run("DELETE FROM session_branch_claims WHERE expires_at <= ?", now)
         run(
           "DELETE FROM session_edit_observations WHERE finished_at IS NOT NULL AND finished_at < ?",
           now - r.finishedObservationMaxAgeMs

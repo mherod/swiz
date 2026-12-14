@@ -14,6 +14,7 @@ import {
 import { isGitRepoForHookPayload } from "../../src/repository-capability.ts"
 import type { StopHookInput } from "../../src/schemas.ts"
 import { getDefaultBranch, isDefaultBranch } from "../../src/utils/git-utils.ts"
+import { cleanPeerBranch } from "../../src/utils/session-branch-ownership.ts"
 import type { BranchCheckContext } from "./types.ts"
 
 export async function resolveBranchCheckContext(
@@ -28,6 +29,7 @@ export async function resolveBranchCheckContext(
 
   const defaultBranch = await getDefaultBranch(cwd)
   if (isDefaultBranch(branch, defaultBranch)) return null
+  if ((await cleanPeerBranch(input)) === branch) return null
 
   const forkCheck = (await deferGithubAdvice(input))
     ? deferredGithubCheck
