@@ -20,18 +20,19 @@ import {
   buildGitContextLine,
 } from "../../src/utils/git-context-messages.ts"
 import {
+  excludeGitStatusPaths,
   getDefaultBranch,
   getGitStatusV2,
   getUnpushedCommitSummaries,
 } from "../../src/utils/git-utils.ts"
 import { cleanPeerBranch } from "../../src/utils/session-branch-ownership.ts"
-import { applyDisowns, readDisownedPaths } from "../../src/utils/session-file-disowns.ts"
 import {
   appendSessionFileOwnershipContext,
   hasOnlyPeerOwnedChanges,
   resolveSessionFileOwnershipResult,
   type SessionFileOwnership,
   type SessionFileOwnershipResult,
+  sessionChangeCount,
 } from "../../src/utils/session-file-ownership.ts"
 import type { GitContext, GitStatus } from "./types.ts"
 
@@ -91,17 +92,9 @@ async function getVisibleUnpushedCommitSummaries(
   }
 }
 
-function appendUncommittedFileContext(
-  gitLine: string,
-  ownership: SessionFileOwnership | null
-): string {
-  if (!ownership) return gitLine
-  return appendSessionFileOwnershipContext(gitLine, ownership)
-}
-
 async function buildStopGitSummary(
   cwd: string,
-  ownership: SessionFileOwnership | null,
+  ownership: SessionFileOwnership,
   gitStatus: GitStatus,
   upstream: string,
   options: {
@@ -131,10 +124,11 @@ async function buildStopGitSummary(
       defaultBranch: effective.defaultBranch,
       peerOnlyChanges,
       peerOwnedChanges,
+      sessionChangeCount: sessionChangeCount(ownership),
     },
     unpushedCommitSummaries
   )
-  gitLine = appendUncommittedFileContext(gitLine, ownership)
+  gitLine = appendSessionFileOwnershipContext(gitLine, ownership)
 
   return [constructiveSummary, "Git context:", gitLine].filter(Boolean).join("\n\n")
 }
@@ -149,80 +143,66 @@ function gitStatusWarrantsStopHook(gitStatus: GitStatus | null): gitStatus is Gi
   return ahead > 0 || behind > 0 || gitStatus.upstreamGone
 }
 
-/** Files this session explicitly disowned are left for their owner, like a peer's files. */
-async function withTranscriptDisowns(
-  result: SessionFileOwnershipResult,
-  input: StopHookInput,
-  cwd: string
-): Promise<SessionFileOwnershipResult> {
-  if (!result.known) return result
-  const disowned = await readDisownedPaths(input.transcript_path, cwd)
-  if (disowned.size === 0) return result
-  const gitRoot = (await git(["rev-parse", "--show-toplevel"], cwd)).trim()
-  if (!gitRoot) return result
-  const ownership = await applyDisowns(result.ownership, {
-    gitRoot,
-    disowned,
-    expandDirectory: async (dir) =>
-      (await git(["ls-files", "--others", "--exclude-standard", "-z", "--", dir], gitRoot))
-        .split("\0")
-        .filter(Boolean),
-  })
-  return { known: true, ownership }
-}
-
 function hasPeerOwnedChanges(files: string[], ownership: SessionFileOwnershipResult): boolean {
   return ownership.known && files.some((file) => ownership.ownership.editedByOthers.includes(file))
 }
 
-/**
- * Resolve git context and collaboration settings.
- * Returns null (fail-open) if not a git repo or if status doesn't warrant checking.
- */
+/** Keep branch checks on the actual checkout and scope commit advice to the session. */
+async function resolveStopSnapshot(input: StopHookInput, cwd: string) {
+  const byPath = new Map<string, string>()
+  const [snapshot, remoteUrl] = await Promise.all([
+    getGitStatusV2(cwd, byPath),
+    git(["remote", "get-url", "origin"], cwd),
+  ])
+
+  if (!gitStatusWarrantsStopHook(snapshot)) return null
+  if (await cleanPeerBranch(input, snapshot)) return null
+
+  // Use one snapshot for the summary, commit path list and next action. An
+  // explicit correction does not create a peer hold or clear remote work.
+  const ownership = await resolveSessionFileOwnershipResult(
+    cwd,
+    input.session_id,
+    snapshot.lines,
+    Date.now(),
+    input.transcript_path
+  )
+  const gitStatus = ownership.known
+    ? excludeGitStatusPaths(snapshot, byPath, ownership.ownership.disowned)
+    : snapshot
+  if (!gitStatusWarrantsStopHook(gitStatus)) return null
+  return { gitStatus, ownership, remoteUrl }
+}
+
+/** Resolve git context and collaboration settings only for actionable work. */
 export async function resolveGitContext(input: StopHookInput): Promise<GitContext | null> {
   const cwd = input.cwd
   if (!cwd?.trim()) return null
   if (!(await isGitRepoForHookPayload(input, cwd))) return null
-
+  const snapshot = await resolveStopSnapshot(input, cwd)
+  if (!snapshot) return null
+  const { gitStatus, ownership, remoteUrl } = snapshot
   const effective = await resolveEffectiveSettings(input, cwd)
-
-  const [gitStatus, remoteUrl] = await Promise.all([
-    getGitStatusV2(cwd),
-    git(["remote", "get-url", "origin"], cwd),
-  ])
-
-  if (!gitStatusWarrantsStopHook(gitStatus)) return null
-  if (await cleanPeerBranch(input, gitStatus)) return null
-
   const { branch } = gitStatus
   const defaultBranch = await getDefaultBranch(cwd)
   const trunkMode = effective.trunkMode
   const upstream = gitStatus.upstream ?? `origin/${branch}`
-  // Resolved once here so both the prose summary and the action plan see the
-  // same ownership snapshot — the plan previously ignored it (issue #841).
-  const ownership = await withTranscriptDisowns(
-    await resolveSessionFileOwnershipResult(cwd, input.session_id, gitStatus.lines),
-    input,
-    cwd
-  )
   const peerOnlyChanges = hasOnlyPeerOwnedChanges(gitStatus.lines, ownership)
   const peerOwnedChanges = hasPeerOwnedChanges(gitStatus.lines, ownership)
   const hasUncommitted = gitStatus.total > 0 && !peerOwnedChanges
   const attribution = ownership.known
     ? ownership.ownership
     : { editedByUs: [], editedByOthers: [], unattributed: [...gitStatus.lines] }
-  const summary = await buildStopGitSummary(
-    cwd,
-    gitStatus.total > 0 ? attribution : null,
-    gitStatus as GitStatus,
-    upstream,
-    { effective: { ...effective, defaultBranch }, peerOnlyChanges, peerOwnedChanges }
-  )
+  const summary = await buildStopGitSummary(cwd, attribution, gitStatus, upstream, {
+    effective: { ...effective, defaultBranch },
+    peerOnlyChanges,
+    peerOwnedChanges,
+  })
 
   return {
     cwd,
     sessionId: input.session_id,
-    gitStatus: gitStatus as GitStatus,
+    gitStatus,
     summary,
     hasUncommitted,
     hasRemote: !!remoteUrl,

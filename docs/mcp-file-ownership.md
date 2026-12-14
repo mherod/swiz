@@ -11,6 +11,7 @@ upgrading so the client discovers the new tool.
 | `claim` | Acquire free files or renew your existing reservations | `sessionId`, `paths` |
 | `hold` | Renew only reservations you currently own | `sessionId`, `paths` |
 | `release` | Release only your reservations | `sessionId`, `paths` |
+| `disown` | Mark existing changes as outside this session's work | `sessionId`, `paths` |
 | `release-branch` | Hand off your automatic branch lease in this checkout | `sessionId` |
 
 Pass the actual agent session ID used by editing hooks (`session_id`). Do not
@@ -58,7 +59,7 @@ File mutations accept at most 100 paths and require a nonempty explicit selectio
 Omitting paths never releases an entire session. `list` can omit paths to show
 all lanes, and an optional `sessionId` does not hide peers.
 
-Every mutation is atomic across its selected files. If any file has an active
+Every reservation change is atomic across its selected files. If any file has an active
 peer lease, none of the files change. `hold` also refuses the whole batch when
 any lease is missing or expired. Results include owners, lanes, expiry timestamps,
 conflicts and missing leases. There is no force takeover or peer-release action.
@@ -105,6 +106,24 @@ reservations; it continues to provide advisory context for recent edits without
 a reservation. File hooks must be installed and enabled for enforcement. Shell
 commands, external editors and other clients that bypass those hooks are not
 filesystem-locked by this tool.
+
+### Pre-existing edits
+
+After checking the diff, use `{"action":"disown","sessionId":"<session-id>","paths":[".gitignore"]}`
+to leave a pre-existing change untouched. Swiz records the project, session,
+exact path and file version in `session_file_disowns` in `issues.db`. This
+survives a restart or missing transcript. File contents, the Git index,
+reservations and edit history stay unchanged.
+
+Stop checks recorded edits and active leases first. The correction applies
+only to otherwise unattributed changes, even with just one live session.
+A changed or replaced file requires fresh attribution. Other files in the
+same checkout and outstanding delivery checks remain in scope.
+
+For sessions that used an older Swiz version, the transcript can supply
+the correction. Codex needs a completed, successful Swiz call for the
+same checkout and session. Claude needs a matching successful tool result.
+A failed or unfinished request leaves the path in scope.
 
 ### Clean branches in shared checkouts
 

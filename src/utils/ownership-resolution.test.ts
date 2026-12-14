@@ -6,7 +6,12 @@ import { resolvePeerHeldFiles, resolveSessionFileOwnership } from "./session-fil
 
 const ownQuery = mock(() => [] as { file_path: string }[])
 const peerQuery = mock(() => [] as { file_path: string }[])
-const store = { isNoOp: false, listOtherSessionEdits: peerQuery, fileClaims: { list: () => [] } }
+const corrections = mock(() => new Map<string, string>())
+const store = {
+  isNoOp: false,
+  listOtherSessionEdits: peerQuery,
+  fileClaims: { list: () => [], listDisowns: corrections },
+}
 beforeAll(() =>
   mock.module("../issue-store.ts", () => ({
     getIssueStore: () => store,
@@ -21,6 +26,7 @@ beforeEach(() => {
   store.isNoOp = false
   ownQuery.mockReset().mockReturnValue([])
   peerQuery.mockReset().mockReturnValue([])
+  corrections.mockReset().mockReturnValue(new Map())
   projectKey.mockReset().mockReturnValue("repo")
   git.mockReset().mockResolvedValue("/repo")
   status.mockReset().mockResolvedValue({
@@ -46,6 +52,16 @@ describe("ownership resolution certainty", () => {
   test("successful discovery reports positive peer evidence", async () => {
     peerQuery.mockReturnValue([{ file_path: "file.ts" }])
     expect(await resolvePeerHeldFiles("/repo", "self")).toEqual({ known: true, files: ["file.ts"] })
+    expect(corrections).not.toHaveBeenCalled()
+  })
+  test("a failed correction lookup leaves unattributed paths unresolved", async () => {
+    corrections.mockImplementation(() => {
+      throw new Error("unavailable")
+    })
+    expect(await resolvePeerHeldFiles("/repo", "self")).toEqual({
+      known: false,
+      reason: "query-failed",
+    })
   })
   test("missing cwd never queries the daemon checkout", async () => {
     expect(await resolvePeerHeldFiles(undefined, "self")).toEqual({

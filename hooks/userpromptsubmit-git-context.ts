@@ -14,7 +14,8 @@ import { buildGitContextLine, DETACHED_HEAD_WARNING } from "../src/utils/git-con
 import { cleanPeerBranch, peerBranchGuidance } from "../src/utils/session-branch-ownership.ts"
 import {
   appendSessionFileOwnershipContext,
-  resolveSessionFileOwnership,
+  resolveGitContextOwnership,
+  sessionChangeCount,
 } from "../src/utils/session-file-ownership.ts"
 import { readSessionLines } from "../src/utils/transcript.ts"
 
@@ -128,13 +129,14 @@ export async function evaluateUserpromptsubmitGitContext(input: unknown): Promis
     })
   }
 
+  const ownership = await resolveGitContextOwnership(cwd, hookInput, gitStatus)
   let gitLine = peer
     ? peerBranchGuidance(peer)
-    : buildGitContextLine(gitStatus, behavior.gitOptions)
-  if (gitStatus.total > 0 && gitStatus.lines && gitStatus.lines.length > 0) {
-    const ownership = await resolveSessionFileOwnership(cwd, hookInput.session_id, gitStatus.lines)
-    gitLine = appendSessionFileOwnershipContext(gitLine, ownership)
-  }
+    : buildGitContextLine(gitStatus, {
+        ...behavior.gitOptions,
+        sessionChangeCount: sessionChangeCount(ownership),
+      })
+  if (ownership) gitLine = appendSessionFileOwnershipContext(gitLine, ownership)
 
   const context = combineContext(gitLine, behavior.context)
   return buildContextHookOutput("UserPromptSubmit", context, {

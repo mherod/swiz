@@ -2,7 +2,7 @@ import { statSync } from "node:fs"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import { z } from "zod"
 import { findGitWorkTree } from "./git-helpers.ts"
-import { getIssueStore, type IssueStore } from "./issue-store.ts"
+import { getIssueStore, ISSUE_STORE_RETENTION, type IssueStore } from "./issue-store.ts"
 import type { McpToolInput } from "./mcp-tool-core.ts"
 import {
   LEGACY_EDIT_HISTORY_WARNING,
@@ -178,7 +178,16 @@ function applyOwnershipAction(
     const branchReleased = store.branchClaims.release(input.sessionId!, checkout) > 0
     return { ok: true, branchReleased, claims: [], conflicts: [], missing: [], released: [] }
   }
-  if (action === "disown") return { ok: true, claims: [], conflicts: [], missing: [], released: [] }
+  if (action === "disown") {
+    store.fileClaims.recordDisowns(
+      projectKey,
+      input.sessionId!,
+      input.paths!,
+      clock(),
+      ISSUE_STORE_RETENTION.staleRowMaxAgeMs
+    )
+    return { ok: true, claims: [], conflicts: [], missing: [], released: [] }
+  }
   return store.fileClaims.mutate({
     projectKey,
     sessionId: input.sessionId!,
@@ -313,7 +322,7 @@ function renderFileSelection(result: FileOwnershipResult): string {
     lines.push(`Released ${result.released.length} lease(s). Edit history is preserved.`)
   if (result.action === "disown")
     lines.push(
-      "Recorded that this session did not make these changes; the unowned-changes stop gate will skip them. Leases are unchanged."
+      "Recorded these changes as pre-existing for this session. Recorded edits and active leases still take precedence."
     )
   if (result.action === "list" && !result.claims.length)
     lines.push("No active leases for this selection.")

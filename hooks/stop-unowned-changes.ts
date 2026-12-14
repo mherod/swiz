@@ -20,7 +20,6 @@ import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import type { StopHookInput } from "../src/schemas.ts"
 import { stopHookInputSchema } from "../src/schemas.ts"
 import { blockStopObj } from "../src/utils/hook-response.ts"
-import { applyDisowns, readDisownedPaths } from "../src/utils/session-file-disowns.ts"
 import { resolveSessionFileOwnershipResult } from "../src/utils/session-file-ownership.ts"
 
 const MAX_LISTED_FILES = 30
@@ -79,12 +78,15 @@ export async function evaluateStopUnownedChanges(input: StopHookInput): Promise<
   const files = parseDirtyFiles(status)
   if (files.length === 0) return {}
 
-  const result = await resolveSessionFileOwnershipResult(cwd, sessionId, files)
+  const result = await resolveSessionFileOwnershipResult(
+    cwd,
+    sessionId,
+    files,
+    Date.now(),
+    parsed.transcript_path
+  )
   if (!result.known) return {}
-  const ownership = await applyDisowns(result.ownership, {
-    gitRoot,
-    disowned: await readDisownedPaths(parsed.transcript_path, cwd),
-  })
+  const { ownership } = result
   if (ownership.unattributed.length === 0) return {}
   return blockStopObj(buildUnownedChangesReason(ownership.unattributed, sessionId))
 }

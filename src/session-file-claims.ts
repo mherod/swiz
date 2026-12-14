@@ -137,6 +137,18 @@ export interface ClaimMutationResult {
   released: string[]
 }
 
+/** A disown applies to this version of the path, never a future replacement.
+ * Keep only filesystem metadata, including for files too large to hash here. */
+export function disownVersion(path: string): string {
+  try {
+    const stat = statSync(path, { bigint: true })
+    return [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(":")
+  } catch (error) {
+    if ((error as { code?: string }).code === "ENOENT") return "missing"
+    throw error
+  }
+}
+
 /** Explicit leases share issues.db with the edit ledger, but never rewrite edit history. */
 export class SessionFileClaimStore {
   constructor(private readonly db: Database) {
@@ -150,6 +162,43 @@ export class SessionFileClaimStore {
       expires_at INTEGER NOT NULL,
       PRIMARY KEY (project_key, file_path)
     )`)
+    db.exec(`CREATE TABLE IF NOT EXISTS session_file_disowns (
+      project_key TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      version TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (project_key, session_id, file_path)
+    )`)
+  }
+
+  recordDisowns(
+    projectKey: string,
+    sessionId: string,
+    paths: string[],
+    now: number,
+    maxAgeMs: number
+  ): void {
+    const rows = paths.map((path) => ({ path, version: disownVersion(path) }))
+    const upsert = this.db.query(`INSERT INTO session_file_disowns
+      (project_key, session_id, file_path, version, updated_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(project_key, session_id, file_path) DO UPDATE SET
+        version = excluded.version, updated_at = excluded.updated_at`)
+    this.db
+      .transaction(() => {
+        this.db.query("DELETE FROM session_file_disowns WHERE updated_at < ?").run(now - maxAgeMs)
+        for (const { path, version } of rows) upsert.run(projectKey, sessionId, path, version, now)
+      })
+      .immediate()
+  }
+
+  listDisowns(projectKey: string, sessionId: string): Map<string, string> {
+    const rows = this.db
+      .query<{ file_path: string; version: string }, [string, string]>(
+        "SELECT file_path, version FROM session_file_disowns WHERE project_key = ? AND session_id = ?"
+      )
+      .all(projectKey, sessionId)
+    return new Map(rows.map((row) => [row.file_path, row.version]))
   }
 
   list(projectKey: string, now = Date.now()): SessionFileClaim[] {

@@ -19,7 +19,6 @@ import {
 import type { PostToolHookInput } from "../src/schemas.ts"
 import { canonicalClaimPath } from "../src/session-file-claims.ts"
 import { getFileReadTargets } from "../src/tool-matchers.ts"
-import { readDisownedPaths } from "../src/utils/session-file-disowns.ts"
 import { resolveSessionFileOwnershipResult } from "../src/utils/session-file-ownership.ts"
 
 /** Canonical absolute paths with uncommitted changes (modified, staged or untracked). */
@@ -50,10 +49,14 @@ async function unownedDirtyReads(input: PostToolHookInput, cwd: string, sessionI
   const absolute = [...new Set(targets.map((path) => canonicalClaimPath(resolve(cwd, path))))]
   const dirty = await dirtyPaths(cwd, absolute)
   if (dirty.length === 0) return []
-  const result = await resolveSessionFileOwnershipResult(cwd, sessionId, dirty)
-  if (!result.known || result.ownership.unattributed.length === 0) return []
-  const disowned = await readDisownedPaths(input.transcript_path, cwd)
-  return result.ownership.unattributed.filter((path) => !disowned.has(path))
+  const result = await resolveSessionFileOwnershipResult(
+    cwd,
+    sessionId,
+    dirty,
+    Date.now(),
+    input.transcript_path
+  )
+  return result.known ? result.ownership.unattributed : []
 }
 
 export async function evaluatePosttooluseReadClaims(

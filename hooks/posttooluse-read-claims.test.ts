@@ -129,13 +129,23 @@ describe("posttooluse-read-claims", () => {
             type: "tool_use",
             id: "t1",
             name: "mcp__swiz__FileOwnership",
-            input: { action: "disown", paths: ["dirty.ts"] },
+            input: { action: "disown", sessionId: SESSION, paths: ["dirty.ts"] },
           },
         ],
       },
     }
-    await Bun.write(transcript, `${JSON.stringify(disown)}\n`)
-    await read("Read", { file_path: join(repo, "dirty.ts") }, { transcript_path: transcript })
+    const result = (id: string) =>
+      JSON.stringify({
+        type: "user",
+        message: { content: [{ type: "tool_result", tool_use_id: id, is_error: false }] },
+      })
+    const check = () =>
+      read("Read", { file_path: join(repo, "dirty.ts") }, { transcript_path: transcript })
+    const pending = `${JSON.stringify(disown)}\n${result("unrelated")}\n`
+    await Bun.write(transcript, pending)
+    expect(JSON.stringify(await check())).toContain("dirty.ts")
+    await Bun.write(transcript, `${pending}${result("t1")}\n`)
+    expect(await check()).toEqual({})
     expect(claims()).toEqual([])
   })
 

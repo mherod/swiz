@@ -16,6 +16,7 @@ export interface GitContextMessageStatus {
 }
 
 interface BranchStateSettings {
+  sessionChangeCount?: number
   defaultBranch?: string
   trunkMode: boolean
   strictNoDirectMain: boolean
@@ -29,6 +30,8 @@ export const CHECK_UPSTREAM =
   "Inspect git branch -vv and git remote -v. Confirm the intended remote and branch before setting upstream tracking."
 
 export interface GitContextLineOptions {
+  /** When set, zero means that real changes remain outside this session. */
+  sessionChangeCount?: number
   collaborationMode?: string
   trunkMode?: boolean
   strictNoDirectMain?: boolean
@@ -205,8 +208,9 @@ export function buildGitContextLine(
   collabModeOrOptions: string | GitContextLineOptions = "auto",
   unpushedCommitSummaries: string[] = []
 ): string {
-  const { branch, total: uncommitted, ahead, behind, upstream, upstreamGone } = gitStatus
+  const { branch, ahead, behind, upstream, upstreamGone } = gitStatus
   const options = normalizeGitContextLineOptions(collabModeOrOptions)
+  const uncommitted = options.sessionChangeCount ?? gitStatus.total
 
   if (isDetachedBranch(branch)) {
     const files = uncommitted ? ` ${plural(uncommitted, "uncommitted file")}.` : ""
@@ -216,12 +220,14 @@ export function buildGitContextLine(
   const recovery = branchRecoveryAdvice(branch, options, uncommitted > 0 || ahead > 0)
   let line = `On branch ${branch}`
   line += describeUpstream(upstream, upstreamGone, !!recovery)
-  line += describeWorkingTree(
-    uncommitted,
-    options.peerOnlyChanges,
-    options.peerOwnedChanges,
-    !!recovery
-  )
+  if (options.sessionChangeCount !== 0) {
+    line += describeWorkingTree(
+      uncommitted,
+      options.peerOnlyChanges,
+      options.peerOwnedChanges,
+      !!recovery
+    )
+  }
   line += describeSyncState(ahead, behind, !!recovery)
   line += describeUnpushedCommitSummaries(ahead, unpushedCommitSummaries)
 
@@ -266,7 +272,8 @@ export function buildBranchStateSystemMessage(
   gitStatus: GitContextMessageStatus,
   effective: BranchStateSettings
 ): string {
-  const { branch, total: uncommitted, ahead, behind } = gitStatus
+  const { branch, ahead, behind } = gitStatus
+  const uncommitted = effective.sessionChangeCount ?? gitStatus.total
   if (isDetachedBranch(branch)) return DETACHED_HEAD_WARNING
   const recovery = branchRecoveryAdvice(branch, effective, uncommitted > 0 || ahead > 0)
   if (recovery) return recovery

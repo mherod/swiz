@@ -40,7 +40,8 @@ import {
 import { cleanPeerBranch, peerBranchGuidance } from "../src/utils/session-branch-ownership.ts"
 import {
   appendSessionFileOwnershipContext,
-  resolveSessionFileOwnership,
+  resolveGitContextOwnership,
+  sessionChangeCount,
 } from "../src/utils/session-file-ownership.ts"
 
 /** @deprecated Import from `src/utils/git-utils.ts` or `hook-utils` re-exports. */
@@ -77,13 +78,14 @@ async function getGitStatus(
 }
 
 function shouldLoadDirectives(
-  tool_name: string | undefined,
   input: ToolHookInput,
-  gitStatus: GitStatusV2 | null,
+  gitStatus: GitStatusV2,
+  excludedOnly: boolean,
   isShellTool: (name: string) => boolean,
   GIT_ANY_CMD_RE: RegExp
 ): boolean {
-  if (!gitStatus || gitStatus.total === 0 || isDetachedBranch(gitStatus.branch)) return false
+  if (excludedOnly || gitStatus.total === 0 || isDetachedBranch(gitStatus.branch)) return false
+  const { tool_name } = input
   if (!tool_name || !isShellTool(tool_name)) return false
   const command = (input.tool_input as Record<string, any>)?.command as string | undefined
   if (!command) return false
@@ -112,13 +114,14 @@ async function loadGitDirectives(
 
 async function buildPostToolGitStatusLine(
   cwd: string,
-  effective: EffectiveSwizSettings & { defaultBranch?: string },
+  effective: EffectiveSwizSettings & { defaultBranch?: string; sessionChangeCount?: number },
   gitStatus: GitStatusV2
 ): Promise<string> {
   const unpushedCommitSummaries = gitStatus.ahead > 0 ? await getUnpushedCommitSummaries(cwd) : []
   return buildGitContextLine(
     gitStatus,
     {
+      sessionChangeCount: effective.sessionChangeCount,
       defaultBranch: effective.defaultBranch,
       collaborationMode: effective.collaborationMode,
       trunkMode: effective.trunkMode,
@@ -146,18 +149,18 @@ async function postToolGitMessages(
   // The dedicated hook already explains this checkout. Keep file ownership without repeating advice.
   const detailed =
     isDetachedBranch(gitStatus.branch) && Boolean(await detachedHeadToolContext(input, false))
+  const ownership = await resolveGitContextOwnership(cwd, input, gitStatus)
   const policy = {
     ...effective,
+    sessionChangeCount: sessionChangeCount(ownership),
     defaultBranch:
       !detailed && needsDefaultBranch(effective) ? await getDefaultBranch(cwd) : undefined,
   }
   let statusLine = detailed ? "" : await buildPostToolGitStatusLine(cwd, policy, gitStatus)
-  if (gitStatus.total > 0 && gitStatus.lines?.length) {
-    const ownership = await resolveSessionFileOwnership(cwd, input.session_id, gitStatus.lines)
-    statusLine = appendSessionFileOwnershipContext(statusLine, ownership).trim()
-  }
+  if (ownership) statusLine = appendSessionFileOwnershipContext(statusLine, ownership).trim()
   return {
     statusLine,
+    excludedOnly: policy.sessionChangeCount === 0,
     systemMsg: detailed ? "" : buildBranchStateSystemMessage(gitStatus, policy),
   }
 }
@@ -170,7 +173,7 @@ const posttoolusGitContext: SwizHook = {
   timeout: 5,
 
   async run(input: ToolHookInput): Promise<SwizHookOutput> {
-    const { tool_name, cwd } = input
+    const { cwd } = input
     if (!cwd) return {}
 
     const [
@@ -204,11 +207,16 @@ const posttoolusGitContext: SwizHook = {
         rephrase: false,
       })
     }
-    const { statusLine, systemMsg } = await postToolGitMessages(cwd, effective, gitStatus, input)
+    const { statusLine, systemMsg, excludedOnly } = await postToolGitMessages(
+      cwd,
+      effective,
+      gitStatus,
+      input
+    )
     if (!statusLine) return {}
 
     let directives: string[] = []
-    if (shouldLoadDirectives(tool_name, input, gitStatus, isShellTool, GIT_ANY_CMD_RE)) {
+    if (shouldLoadDirectives(input, gitStatus, excludedOnly, isShellTool, GIT_ANY_CMD_RE)) {
       directives = await loadGitDirectives(cwd, effective, gitStatus, getRepoSlug)
     }
 

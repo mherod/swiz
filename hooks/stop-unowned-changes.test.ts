@@ -19,11 +19,17 @@ async function tempDir(prefix: string): Promise<string> {
   return dir
 }
 
-function transcriptLine(name: string, input: Record<string, unknown>): string {
-  return JSON.stringify({
+function transcriptLine(name: string, input: Record<string, unknown>, failed = false): string {
+  const id = crypto.randomUUID()
+  const call = JSON.stringify({
     type: "assistant",
-    message: { content: [{ type: "tool_use", id: "t1", name, input }] },
+    message: { content: [{ type: "tool_use", id, name, input: { sessionId: "self", ...input } }] },
   })
+  const result = JSON.stringify({
+    type: "user",
+    message: { content: [{ type: "tool_result", tool_use_id: id, is_error: failed }] },
+  })
+  return `${call}\n${result}`
 }
 
 async function run(cmd: string[], cwd: string, env?: Record<string, string>) {
@@ -98,16 +104,21 @@ describe("disowns", () => {
     ])
   })
 
-  test("moves only unattributed disowned files, expanding untracked directories", async () => {
+  test("separates only unattributed disowned files from real peers, expanding untracked directories", async () => {
     const dir = await tempDir("swiz-disown-")
     const disowned = new Set([join(dir, "x.ts"), join(dir, "mine.ts"), join(dir, "new/one.ts")])
     const result = await applyDisowns(
-      { editedByUs: ["mine.ts"], editedByOthers: [], unattributed: ["x.ts", "y.ts", "new/"] },
+      {
+        editedByUs: ["mine.ts"],
+        editedByOthers: ["peer.ts"],
+        unattributed: ["x.ts", "y.ts", "new/"],
+      },
       { gitRoot: dir, disowned, expandDirectory: () => Promise.resolve(["new/one.ts"]) }
     )
     expect(result).toEqual({
       editedByUs: ["mine.ts"],
-      editedByOthers: ["x.ts", "new/"],
+      editedByOthers: ["peer.ts"],
+      disowned: ["x.ts", "new/"],
       unattributed: ["y.ts"],
     })
   })
@@ -129,14 +140,13 @@ describe("stop-unowned-changes hook", () => {
     expect(blocked.decision).toBe("block")
     expect(blocked.reason).toContain("stray.ts")
 
-    await Bun.write(
-      transcript,
-      transcriptLine("mcp__swiz__FileOwnership", {
-        action: "disown",
-        sessionId: "unowned-session",
-        paths: ["stray.ts"],
-      })
-    )
+    const selection = { action: "disown", sessionId: "unowned-session", paths: ["stray.ts"] }
+    const rejected = transcriptLine("mcp__swiz__FileOwnership", selection, true)
+    await Bun.write(transcript, rejected)
+    expect((await runHook(payload, repo, env)).decision).toBe("block")
+
+    const accepted = transcriptLine("mcp__swiz__FileOwnership", selection)
+    await Bun.write(transcript, `${rejected}\n${accepted}\n`)
     const allowed = await runHook(payload, repo, env)
     expect(allowed.decision).toBeUndefined()
   }, 30_000)

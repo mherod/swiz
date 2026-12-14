@@ -8,6 +8,7 @@ import {
   type SessionFileClaim,
 } from "../session-file-claims.ts"
 import { buildConcurrentWorkGuidance } from "./concurrent-work-guidance.ts"
+import { applyDisowns, readDisownedPaths } from "./session-file-disowns.ts"
 
 export interface SessionFileEdit {
   file_path: string
@@ -18,6 +19,8 @@ export interface SessionFileOwnership {
   editedByUs: string[]
   editedByOthers: string[]
   unattributed: string[]
+  /** Pre-existing edits explicitly excluded by this session, without a peer claim. */
+  disowned?: string[]
 }
 
 export interface UnknownOwnership {
@@ -120,13 +123,36 @@ export function classifySessionFileOwnership({
   return ownership
 }
 
+/** Use the same transcript and file list for prompt and post-tool Git advice. */
+export async function resolveGitContextOwnership(
+  cwd: string,
+  input: { session_id?: string; transcript_path?: string },
+  status: { total: number; lines: string[] }
+): Promise<SessionFileOwnership | undefined> {
+  if (!status.total || !status.lines?.length) return undefined
+  return resolveSessionFileOwnership(
+    cwd,
+    input.session_id,
+    status.lines,
+    Date.now(),
+    input.transcript_path
+  )
+}
+
 export async function resolveSessionFileOwnership(
   cwd: string,
   sessionId: string | undefined,
   files: readonly string[],
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  transcriptPath?: string
 ): Promise<SessionFileOwnership> {
-  const result = await resolveSessionFileOwnershipResult(cwd, sessionId, files, nowMs)
+  const result = await resolveSessionFileOwnershipResult(
+    cwd,
+    sessionId,
+    files,
+    nowMs,
+    transcriptPath
+  )
   return result.known
     ? result.ownership
     : { editedByUs: [], editedByOthers: [], unattributed: [...files] }
@@ -156,12 +182,47 @@ function classifyWithClaims(
   return ownership
 }
 
-/** Preserve query certainty separately from the three attribution buckets. */
+/** Only an unaccounted-for file can inherit ownership from the sole live session. */
+async function resolveUnattributed(
+  ownership: SessionFileOwnership,
+  options: {
+    cwd: string
+    gitRoot: string
+    sessionId: string
+    nowMs: number
+    transcriptPath?: string
+    versions: ReadonlyMap<string, string>
+  }
+): Promise<SessionFileOwnership> {
+  const { cwd, gitRoot, sessionId, nowMs, transcriptPath, versions } = options
+  const needsHistory = ownership.unattributed.some(
+    (file) => !versions.has(canonicalClaimPath(resolve(gitRoot, file)))
+  )
+  const corrected = await applyDisowns(ownership, {
+    gitRoot,
+    versions,
+    disowned: needsHistory ? await readDisownedPaths(transcriptPath, cwd, sessionId) : new Set(),
+  })
+  if (
+    !corrected.unattributed.length ||
+    !isSoleLiveSession(sessionId, await listLiveSessionIds(cwd, nowMs))
+  ) {
+    return corrected
+  }
+  return {
+    ...corrected,
+    editedByUs: [...corrected.editedByUs, ...corrected.unattributed],
+    unattributed: [],
+  }
+}
+
+/** Preserve query certainty separately from file attribution. */
 export async function resolveSessionFileOwnershipResult(
   cwd: string | undefined,
   sessionId: string | undefined,
   files: readonly string[],
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  transcriptPath?: string
 ): Promise<SessionFileOwnershipResult> {
   if (!hasIdentity(cwd)) return { known: false, reason: "missing-cwd" }
   if (!hasIdentity(sessionId)) return { known: false, reason: "missing-session" }
@@ -170,12 +231,6 @@ export async function resolveSessionFileOwnershipResult(
     const projectKeys = sessionEditProjectKeys(cwd)
     if (files.length === 0) {
       return { known: true, ownership: { editedByUs: [], editedByOthers: [], unattributed: [] } }
-    }
-    if (isSoleLiveSession(sessionId, await listLiveSessionIds(cwd, nowMs))) {
-      return {
-        known: true,
-        ownership: { editedByUs: [...files], editedByOthers: [], unattributed: [] },
-      }
     }
     const [{ getIssueStore, getIssueStoreReader }, { git }] = await Promise.all([
       import("../issue-store.ts"),
@@ -197,12 +252,22 @@ export async function resolveSessionFileOwnershipResult(
     const gitRoot = (await git(["rev-parse", "--show-toplevel"], cwd)).trim()
     if (!gitRoot) return { known: false, reason: "git-root-unavailable" }
 
+    const projectKey = fileClaimProjectKey(cwd)
     const ownership = classifyWithClaims(
       { cwd, gitRoot, files, ownEdits, otherEdits },
-      store.fileClaims.list(fileClaimProjectKey(cwd), nowMs),
+      store.fileClaims.list(projectKey, nowMs),
       sessionId
     )
-    return { known: true, ownership }
+    if (!ownership.unattributed.length) return { known: true, ownership }
+    const resolved = await resolveUnattributed(ownership, {
+      cwd,
+      gitRoot,
+      sessionId,
+      nowMs,
+      transcriptPath,
+      versions: store.fileClaims.listDisowns(projectKey, sessionId),
+    })
+    return { known: true, ownership: resolved }
   } catch {
     return { known: false, reason: "query-failed" }
   }
@@ -264,6 +329,14 @@ function appendFileSection(
   if (files.length > limit) sections.push(`    ... and ${files.length - limit} more file(s)`)
 }
 
+/** An explicit exclusion narrows commit advice without declaring the checkout clean. */
+export function sessionChangeCount(ownership?: SessionFileOwnership | null): number | undefined {
+  if (!ownership?.disowned?.length) return undefined
+  return (
+    ownership.editedByUs.length + ownership.editedByOthers.length + ownership.unattributed.length
+  )
+}
+
 export function appendSessionFileOwnershipContext(
   gitLine: string,
   ownership: SessionFileOwnership,
@@ -297,6 +370,7 @@ export function appendSessionFileOwnershipContext(
   )
 
   if (ownership.editedByOthers.length > 0) sections.push("", buildConcurrentWorkGuidance())
+  if (sections.length === 1) return gitLine
   return `${gitLine}\n${sections.join("\n")}`
 }
 
@@ -327,8 +401,8 @@ export async function listLiveSessionIds(
 }
 
 /**
- * True when `sessionId` is the only session running for the directory. Its sole
- * occupant inherits every dirty file: no live peer remains to own any of them.
+ * True when `sessionId` is the only session running for the directory. This
+ * fallback never overrides actual edits, active leases or explicit corrections.
  */
 export function isSoleLiveSession(sessionId: string, liveSessionIds: readonly string[]): boolean {
   return liveSessionIds.length === 1 && liveSessionIds[0] === sessionId

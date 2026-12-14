@@ -341,18 +341,47 @@ function porcelainEntryPath(line: string): string {
   return head.split(" ").slice(fieldsBeforePath).join(" ")
 }
 
-function parseFileEntry(line: string, counts: FileCounts, lines: string[]): void {
+function parseFileEntry(
+  line: string,
+  counts: FileCounts,
+  lines: string[],
+  byPath?: Map<string, string>
+): void {
   if (line.startsWith("1 ") || line.startsWith("2 ")) {
     const xy = line.split(" ")[1] ?? ".."
     parseXYStatus(xy, counts)
-    lines.push(porcelainEntryPath(line))
+    const path = porcelainEntryPath(line)
+    lines.push(path)
+    byPath?.set(path, xy)
   } else if (line.startsWith("? ")) {
     counts.untracked++
     lines.push(line.slice(2))
+    byPath?.set(line.slice(2), "?")
   }
 }
 
-export function parseGitStatusV2Output(out: string): GitStatusV2 | null {
+/** Recount only the selected paths from the same snapshot, preserving branch state. */
+export function excludeGitStatusPaths(
+  status: GitStatusV2,
+  byPath: ReadonlyMap<string, string>,
+  excluded: readonly string[] = []
+): GitStatusV2 {
+  if (!excluded.length) return status
+  const omit = new Set(excluded)
+  const lines = status.lines.filter((path) => !omit.has(path))
+  const counts = { modified: 0, added: 0, deleted: 0, untracked: 0 }
+  for (const path of lines) {
+    const xy = byPath.get(path)
+    if (xy === "?") counts.untracked++
+    else if (xy) parseXYStatus(xy, counts)
+  }
+  return { ...status, ...counts, lines, total: lines.length }
+}
+
+export function parseGitStatusV2Output(
+  out: string,
+  byPath?: Map<string, string>
+): GitStatusV2 | null {
   if (!out) return null
 
   const info: BranchInfo = {
@@ -366,7 +395,7 @@ export function parseGitStatusV2Output(out: string): GitStatusV2 | null {
   const lines: string[] = []
 
   for (const line of out.split("\n")) {
-    if (!parseBranchHeader(line, info)) parseFileEntry(line, counts, lines)
+    if (!parseBranchHeader(line, info)) parseFileEntry(line, counts, lines, byPath)
   }
 
   const upstreamGone = info.upstream !== null && !info.upstreamAbSeen
@@ -386,9 +415,14 @@ export function parseGitStatusV2Output(out: string): GitStatusV2 | null {
  * Run `git status --porcelain=v2 --branch` once and parse branch name,
  * ahead/behind counts, and file-change breakdown. Replaces five separate git calls.
  */
-export async function getGitStatusV2(cwd: string): Promise<GitStatusV2 | null> {
-  const out = await git(["--no-optional-locks", "status", "--porcelain=v2", "--branch"], cwd)
-  const status = parseGitStatusV2Output(out)
+export async function getGitStatusV2(
+  cwd: string,
+  byPath?: Map<string, string>
+): Promise<GitStatusV2 | null> {
+  const args = ["--no-optional-locks", "status", "--porcelain=v2", "--branch"]
+  // Per-file ownership cannot safely cover an entire untracked directory.
+  if (byPath) args.push("--untracked-files=all")
+  const status = parseGitStatusV2Output(await git(args, cwd), byPath)
   if (!status?.upstream || status.ahead <= 0) return status
   return {
     ...status,
