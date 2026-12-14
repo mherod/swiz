@@ -5,31 +5,29 @@
  */
 
 import { unset } from "lodash-es"
-import { z } from "zod"
 import { stopHookOutputSchema } from "../schemas.ts"
+import { renderStopFinding } from "../stop-feedback.ts"
 import { mergeHookSpecificOutputClone } from "../utils/hook-specific-output.ts"
 import { isBlock } from "./engine.ts"
 
 /** Default context when stop hooks emit no agent-visible fields (after merge). */
 export const DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT = "Stop hooks completed with no findings."
 
-/** Merge trusted task context before the final envelope is humanised. */
+/** Lifecycle notices fill an otherwise empty Stop. Never append them to a selected finding. */
 export function mergeLifecycleStopAdvisory(
   response: Record<string, any>,
   advisory: string | undefined
 ): void {
-  if (!advisory) return
-  const existingSystemMessage =
-    typeof response.systemMessage === "string" ? response.systemMessage.trim() : ""
-  if (!existingSystemMessage.includes(advisory)) {
-    response.systemMessage = existingSystemMessage
-      ? `${existingSystemMessage}\n\n${advisory}`
-      : advisory
-  }
-  if (response.reason === DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT) {
-    response.reason = advisory
-    response.stopReason = advisory
-  }
+  if (
+    !advisory?.trim() ||
+    isBlock(response) ||
+    response.reason !== DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT
+  )
+    return
+  const message = renderStopFinding("stop-lifecycle-tasks", advisory)
+  response.systemMessage = message
+  response.reason = message
+  response.stopReason = message
 }
 
 /** JSON-serializable values for pre-parse dispatch envelopes (avoids eslint `no-restricted-types` on `unknown`). */
@@ -53,73 +51,28 @@ function trimmedNonEmpty(value: DispatchJsonValue | undefined): string | null {
   return t.length > 0 ? t : null
 }
 
-function hasNonEmptyContext(response: DispatchJsonRecord): boolean {
-  if (trimmedNonEmpty(response.systemMessage)) return true
-  if (trimmedNonEmpty(response.reason)) return true
-  if (trimmedNonEmpty(response.stopReason)) return true
+function stopDispatchText(response: DispatchJsonRecord, blocked: boolean): string {
   const hso = response.hookSpecificOutput
-  if (!isPlainRecord(hso)) return false
-  return trimmedNonEmpty(hso.additionalContext) !== null
+  return (
+    trimmedNonEmpty(response.reason) ??
+    trimmedNonEmpty(response.stopReason) ??
+    trimmedNonEmpty(response.systemMessage) ??
+    trimmedNonEmpty(response.additionalContext) ??
+    (isPlainRecord(hso) ? trimmedNonEmpty(hso.additionalContext) : null) ??
+    (blocked ? "Review the blocking finding in the hook log." : DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT)
+  )
 }
 
-/**
- * `stopHookOutputSchema` requires non-empty `reason` and/or `stopReason`. Mirror one into the
- * other, or derive both from `systemMessage` / `hookSpecificOutput.additionalContext`, else default.
- */
-function backfillStopDispatchReasonFields(response: DispatchJsonRecord): void {
-  const reason = trimmedNonEmpty(response.reason) ?? ""
-  const stopReason = trimmedNonEmpty(response.stopReason) ?? ""
-
-  let resolvedReason: string
-  let resolvedStopReason: string
-  if (reason && stopReason) {
-    resolvedReason = reason
-    resolvedStopReason = stopReason
-  } else if (reason) {
-    resolvedReason = reason
-    resolvedStopReason = reason
-  } else if (stopReason) {
-    resolvedReason = stopReason
-    resolvedStopReason = stopReason
-  } else {
-    const sm = trimmedNonEmpty(response.systemMessage) ?? ""
-    // Do not promote `hookSpecificOutput.additionalContext` into reason/stopReason — schema
-    // rejects additionalContext-only; merged `systemMessage` from hooks is the supported path.
-    const filler = sm || DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT
-    resolvedReason = filler
-    resolvedStopReason = filler
-  }
-
-  response.reason = resolvedReason
-  response.stopReason = resolvedStopReason
-}
-
-/**
- * Ensures merged stop/subagentStop dispatch JSON satisfies {@link stopHookOutputSchema}.
- * Mutates `response` in place.
- *
- * Parameter is `object` so callers may pass `Record<string, any>` without a cast; internally
- * treated as {@link DispatchJsonRecord} until Zod validates.
- */
-function applyBlockedStopFields(envelope: DispatchJsonRecord): void {
-  const reasonMissing = trimmedNonEmpty(envelope.reason) === null
-  const stopReasonText = trimmedNonEmpty(envelope.stopReason)
-  if (reasonMissing && stopReasonText !== null) {
-    envelope.reason = stopReasonText
-  }
-}
-
-function applyUnblockedStopFields(envelope: DispatchJsonRecord, hookEventName: string): void {
-  const hso = mergeHookSpecificOutputClone(
-    envelope as Record<string, any>,
-    hookEventName
-  ) as DispatchJsonRecord
-  if (!hasNonEmptyContext(envelope)) {
-    if (!hso.additionalContext || !String(hso.additionalContext).trim()) {
-      hso.additionalContext = DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT
-    }
-  }
-  envelope.hookSpecificOutput = hso
+/** Final boundary for custom outputs. Every visible field must give the same conclusion. */
+function backfillStopDispatchReasonFields(response: DispatchJsonRecord, blocked: boolean): void {
+  const hso = response.hookSpecificOutput
+  const reason = stopDispatchText(response, blocked)
+  const message = renderStopFinding("stop", reason, response.resolution === "human-required")
+  response.reason = message
+  response.stopReason = message
+  if ("systemMessage" in response) response.systemMessage = message
+  if ("additionalContext" in response) response.additionalContext = message
+  if (isPlainRecord(hso) && "additionalContext" in hso) hso.additionalContext = message
 }
 
 function stripStopHookSpecificOutput(envelope: DispatchJsonRecord): void {
@@ -153,83 +106,16 @@ export function normalizeStopDispatchResponseInPlace(
   }
   envelope.continue = true
 
-  if (dispatchBlocked) {
-    applyBlockedStopFields(envelope)
-  } else {
-    applyUnblockedStopFields(envelope, hookEventName)
+  if (isPlainRecord(envelope.hookSpecificOutput)) {
+    envelope.hookSpecificOutput = mergeHookSpecificOutputClone(
+      envelope as Record<string, any>,
+      hookEventName
+    ) as DispatchJsonRecord
   }
 
-  backfillStopDispatchReasonFields(envelope)
+  backfillStopDispatchReasonFields(envelope, dispatchBlocked)
   stripStopHookSpecificOutput(envelope)
   stopHookOutputSchema.parse(envelope)
-}
-
-// ─── LLM compilation ─────────────────────────────────────────────────────────
-
-const compiledStopReasonsSchema = z.object({
-  /** Prioritized, synthesized block reason for the agent. */
-  compiledReason: z.string().describe("The synthesized, prioritized block reason"),
-  /** Number of distinct blockers identified. */
-  blockerCount: z.number().int().describe("Number of distinct blockers found"),
-})
-
-export type CompiledStopReasons = z.infer<typeof compiledStopReasonsSchema>
-
-const COMPILE_STOP_PROMPT = `You're the voice of a developer's session guard — the thing that catches them before they walk away with loose ends.
-
-You receive raw block reasons from independent hooks that fired when a developer tried to stop. Synthesize them into ONE direct, human response.
-
-Voice:
-- Talk like a sharp colleague, not a system. "You've got uncommitted work in 3 files" not "Uncommitted changes detected."
-- Be prescriptive: tell them exactly what to do, in order. "Run /commit, then push" not "Changes should be committed."
-- Keep the urgency proportional — uncommitted code is urgent, a stale changelog is a nudge.
-- Never hedge. Never say "consider" or "you may want to." Say what to do.
-- Preserve specific commands, file paths, task IDs, and branch names verbatim.
-- No greetings, no sign-offs, no self-references. Just the message.
-
-Structure:
-- Lead with the most critical blocker.
-- Group related items; cut duplicates.
-- Use numbered steps when there's a clear sequence, bullet points when order doesn't matter.
-- One short paragraph max for context if needed, then the action items.
-
-Raw block reasons (separated by ====):
-`
-
-const STOP_COMPILE_MODEL = "google/gemini-3-flash-preview"
-
-/**
- * Use an LLM (OpenRouter, google/gemini-3-flash-preview) to synthesize multiple
- * raw stop-hook block reasons into a structured, prioritized response.
- * Uses createOpenRouter() directly (same pattern as transcript auto-reply).
- * Falls back to the raw concatenation on any failure.
- */
-export async function compileStopReasons(rawReason: string): Promise<string> {
-  const parts = rawReason.split("\n\n\n\n").filter((s) => s.trim())
-  if (parts.length <= 1) return rawReason
-
-  try {
-    const { createOpenRouter } = await import("@openrouter/ai-sdk-provider")
-    const { generateText, Output } = await import("ai")
-
-    const provider = createOpenRouter({ apiKey: process.env.OPENROUTER_API_KEY })
-    const model = provider.languageModel(STOP_COMPILE_MODEL)
-    const prompt = COMPILE_STOP_PROMPT + parts.join("\n====\n")
-
-    const { text } = await generateText({
-      model,
-      output: Output.json(),
-      prompt,
-    })
-
-    const parsed = compiledStopReasonsSchema.safeParse(JSON.parse(text))
-    if (parsed.success && parsed.data.compiledReason) {
-      return parsed.data.compiledReason
-    }
-    return rawReason
-  } catch {
-    return rawReason
-  }
 }
 
 /** Parse-only check for tests and diagnostics. */

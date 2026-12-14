@@ -1,7 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { stopHookOutputSchema } from "../schemas.ts"
 import {
-  compileStopReasons,
   DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT,
   normalizeStopDispatchResponseInPlace,
 } from "./stop-response.ts"
@@ -42,35 +41,53 @@ describe("normalizeStopDispatchResponseInPlace", () => {
     const hso = r.hookSpecificOutput as { additionalContext?: string } | undefined
     expect(hso?.additionalContext).not.toBe(DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT)
   })
-})
 
-describe("compileStopReasons", () => {
-  const savedEnv: Record<string, string | undefined> = {}
-
-  afterEach(() => {
-    for (const [k, v] of Object.entries(savedEnv)) {
-      if (v === undefined) delete process.env[k]
-      else process.env[k] = v
+  test.each([
+    "Stop",
+    "SubagentStop",
+  ])("%s enforces one conclusion across conflicting fields", (event) => {
+    const response = {
+      decision: "block",
+      reason: "Validation failed in app.ts.\n1. Fix app.ts.\n2. Run a long checklist.",
+      stopReason: "Ignore this secondary issue.",
+      systemMessage: "Diagnostic text. ".repeat(500),
     }
+    normalizeStopDispatchResponseInPlace(response, event)
+    const conclusion = "Validation failed in app.ts.\nFix app.ts."
+    expect(response.reason).toBe(conclusion)
+    expect(response.systemMessage).toBe(conclusion)
+    expect(response.stopReason).toBe(conclusion)
+    expect(stopHookOutputSchema.safeParse(response).success).toBe(true)
   })
 
-  test("returns single reason unchanged (no LLM call)", async () => {
-    const single = "Uncommitted changes detected."
-    const result = await compileStopReasons(single)
-    expect(result).toBe(single)
+  test("an oversized advisory stays non-blocking", () => {
+    const response = { systemMessage: "This is a long message. ".repeat(100) }
+    normalizeStopDispatchResponseInPlace(response, "Stop")
+    expect(response.systemMessage.length).toBeLessThanOrEqual(300)
+    expect(response).not.toHaveProperty("decision")
   })
 
-  test("returns raw reason unchanged when parts <= 1", async () => {
-    const raw = "One blocker only"
-    expect(await compileStopReasons(raw)).toBe(raw)
+  test("preserves the only reported cause before removing nested Stop context", () => {
+    const response: Record<string, any> = {
+      decision: "block",
+      hookSpecificOutput: { hookEventName: "Stop", additionalContext: "Fix the missing export." },
+    }
+    normalizeStopDispatchResponseInPlace(response, "Stop")
+    expect(response.reason).toBe("Fix the missing export.")
+    expect(response.hookSpecificOutput).toBeUndefined()
+    const missing: Record<string, any> = { decision: "block" }
+    normalizeStopDispatchResponseInPlace(missing, "Stop")
+    expect(missing.reason).not.toBe(DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT)
+    expect(missing.decision).toBe("block")
   })
 
-  test("falls back to raw reason when OPENROUTER_API_KEY is unset", async () => {
-    savedEnv.OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY
-    delete process.env.OPENROUTER_API_KEY
-
-    const raw = "Reason A\n\n\n\nReason B"
-    const result = await compileStopReasons(raw)
-    expect(result).toBe(raw)
+  test("a short checklist still presents one action across all visible fields", () => {
+    const response = {
+      reason: "1. Resolve conflicts.\n2. Push changes.",
+      additionalContext: "Stale detail. ".repeat(100),
+    }
+    normalizeStopDispatchResponseInPlace(response, "Stop")
+    expect(response.reason).toBe("Resolve conflicts.")
+    expect(response.additionalContext).toBe(response.reason)
   })
 })

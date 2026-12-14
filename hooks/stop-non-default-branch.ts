@@ -106,14 +106,16 @@ export function buildMergedPrReason(
   pr: MergedBranchPr,
   unmergedCommits: number
 ): string {
-  let reason = `PR #${pr.number} for branch '${branch}' has already been merged upstream — this branch is finished.\n\n`
-  reason += `Switch back to '${defaultBranch}' and pull the merged changes:\n`
-  reason += `  \`git checkout ${defaultBranch} && git pull\`\n`
   if (unmergedCommits > 0) {
-    reason += `\n'${branch}' has ${unmergedCommits} commit(s) made after the merged PR head. Carry them onto '${defaultBranch}' (or a fresh branch) before switching so they are not stranded.\n`
+    return (
+      `'${branch}' has ${unmergedCommits} commit(s) made after the merged PR head (#${pr.number}).\n` +
+      `Preserve these commits on '${defaultBranch}' or a fresh branch before switching.`
+    )
   }
-  reason += `\nDo not keep working on a merged PR branch.`
-  return reason
+  return (
+    `PR #${pr.number} for '${branch}' has already been merged.\n` +
+    `Return to '${defaultBranch}' with \`git checkout ${defaultBranch} && git pull\` once the checkout is clean.`
+  )
 }
 
 async function countCommitsAfter(headRefOid: string, cwd: string): Promise<number> {

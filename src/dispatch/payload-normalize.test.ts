@@ -84,6 +84,25 @@ describe("normalizeAgentHookPayload", () => {
     expect(payload.session_id).toBe("4ed177ce-8642-4533-a539-2746a66351bd")
     expect(payload.cwd).toBe("/Users/matthewherod/Development/swiz")
     expect(payload.conversation_id).toBe("4ed177ce-8642-4533-a539-2746a66351bd")
+    expect(assertNormalizedDispatchPayload("stop", payload).hook_event_name).toBe("Stop")
+  })
+
+  it.each([
+    ["stop", "Stop"],
+    ["subagentStop", "SubagentStop"],
+  ])("carries Cursor %s through input validation and native follow-up output", (event, name) => {
+    const payload = { _agent: "cursor", hook_event_name: event, cwd: "/repo" }
+    normalizeAgentHookPayload(payload)
+    expect(assertNormalizedDispatchPayload(event, payload).hook_event_name).toBe(name)
+    const reason = "Uncommitted changes in export.ts.\nReview the diff."
+    expect(
+      parseValidatedAgentDispatchWireJson(
+        { continue: true, decision: "block", reason },
+        event,
+        event,
+        "cursor"
+      )
+    ).toEqual({ followup_message: reason })
   })
 
   it("does not overwrite existing session_id", () => {

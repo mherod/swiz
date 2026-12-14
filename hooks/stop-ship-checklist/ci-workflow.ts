@@ -111,7 +111,9 @@ export async function pollUntilComplete(
 ): Promise<CIRun[]> {
   const { value } = await pollUntil({
     fetch: () => deps.fetcher(branch, cwd),
-    isDone: (runs) => findActive(runs).length === 0,
+    isDone: (runs) =>
+      findActive(runs).length === 0 ||
+      findFailing(runs).some((run) => run.conclusion === "failure"),
     intervalMs: POLL_INTERVAL_MS,
     timeoutMs: MAX_POLL_MS,
     sleep: deps.sleep,
@@ -125,6 +127,7 @@ function buildFailingResult(
   failing: CIRun[],
   payload: Record<string, unknown>
 ): WorkflowStep {
+  const first = failing.find((run) => run.conclusion === "failure") ?? failing[0]!
   const names = failing.map((r) => `${r.workflowName} (${r.conclusion})`).join(", ")
   let summary = `GitHub CI is failing on branch '${branch}'.\n\n`
   summary += `Failing checks (${failing.length}): ${names}\n\n`
@@ -159,11 +162,12 @@ function buildFailingResult(
     summary,
     action: {
       id: stopActionId(String(payload.cwd ?? ""), "ci", branch),
-      kind: "verify",
+      kind: first.conclusion === "failure" ? "repair" : "verify",
       title: `Resolve failing CI on ${branch}`,
-      reason: `Failing checks: ${names}.`,
-      instruction:
-        "Inspect failure logs with /ci-status or gh run view <run-id> --log-failed, then fix the failing checks.",
+      reason: `Failing checks: ${first.workflowName} (${first.conclusion}).`,
+      instruction: first.databaseId
+        ? `Inspect the failure on ${branch} with \`gh run view ${first.databaseId} --log-failed\`.`
+        : `Inspect the latest failed run on ${branch} with /ci-status.`,
       doneWhen: "The required checks pass, or an allowed, owned exception is evidenced.",
     },
     planSteps: [
@@ -180,6 +184,7 @@ function buildActiveResult(
   active: CIRun[],
   payload: Record<string, unknown>
 ): WorkflowStep {
+  const first = active[0]!
   const names = active.map((r) => `${r.workflowName} (${r.status})`).join(", ")
   let summary = `GitHub CI is still running on branch '${branch}' after waiting ${MAX_POLL_MS / 1000}s.\n\n`
   summary += `Active checks (${active.length}): ${names}\n\n`
@@ -201,9 +206,10 @@ function buildActiveResult(
       id: stopActionId(String(payload.cwd ?? ""), "ci", branch),
       kind: "verify",
       title: `Verify CI on ${branch}`,
-      reason: `Checks are still running: ${names}.`,
-      instruction:
-        "Check the current run with /ci-status or gh run view <run-id> --json status,conclusion,jobs; record its result when complete.",
+      reason: `${first.workflowName} on ${branch} is ${first.status === "queued" ? "queued" : "still running"}.`,
+      instruction: first.databaseId
+        ? `Verify the result with \`gh run view ${first.databaseId} --json status,conclusion,jobs\`.`
+        : "Check the current run with /ci-status.",
       doneWhen: "The required CI outcomes are verified.",
     },
     planSteps: ["Wait for CI to complete, then check results:", waitSubSteps],

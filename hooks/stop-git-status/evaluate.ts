@@ -11,7 +11,7 @@ import { formatActionPlan } from "../../src/action-plan.ts"
 import { git } from "../../src/git-helpers.ts"
 import type { SwizHookOutput } from "../../src/SwizHook.ts"
 import type { StopHookInput } from "../../src/schemas.ts"
-import { withStopAction } from "../../src/stop-actions.ts"
+import { type StopAction, stopActionId, withStopAction } from "../../src/stop-actions.ts"
 import { stopContinuationModeForHook } from "../../src/stop-continuation.ts"
 import { blockStopObj } from "../../src/utils/hook-response.ts"
 import {
@@ -23,7 +23,7 @@ import { createSessionTask } from "../../src/utils/session-task-io.ts"
 import { buildCommitSteps, buildGitWorkflowSections } from "./action-plan.ts"
 import { detectBackgroundPush } from "./background-push-detector.ts"
 import { resolveGitContext } from "./context.ts"
-import { buildGitStopAction } from "./next-action.ts"
+import { buildCommitStopAction, buildGitStopAction } from "./next-action.ts"
 import { isPushCooldownActive, markPushPrompted } from "./push-cooldown-validator.ts"
 import { buildTaskDesc, describeRemoteState, selectTaskSubject } from "./remote-state-validator.ts"
 import type { GitContext, GitWorkflowCollectResult } from "./types.ts"
@@ -156,6 +156,27 @@ function detachedSummary(state: DetachedWorktree): string {
   )
 }
 
+function detachedAction(state: DetachedWorktree, hold: string): StopAction {
+  const operation = state.operation ? ` during a ${state.operation}` : ""
+  const commit = state.commit.slice(0, 12)
+  const reason = `Detached HEAD at ${commit}${operation} in the ${state.role} worktree ${state.path}.`
+  const recovery = {
+    rebase: "Resolve the conflicts in this worktree before running git rebase --continue.",
+    bisect: "Record the bisect result before ending the search with git bisect reset.",
+    detached: "Preserve the detached commit before reattaching HEAD to the intended branch.",
+  }
+  return {
+    id: stopActionId(state.path, "detached", commit),
+    kind: "recovery",
+    title: "Inspect the detached worktree",
+    reason,
+    instruction: hold
+      ? "Leave the checkout untouched until file ownership is confirmed and peer edits are safe."
+      : recovery[state.operation ?? "detached"],
+    doneWhen: "The worktree is attached to a branch.",
+  }
+}
+
 async function collectDetachedWorktreeStop(
   input: StopHookInput
 ): Promise<GitWorkflowCollectResult | null> {
@@ -177,6 +198,7 @@ async function collectDetachedWorktreeStop(
     kind: "block",
     summary: detachedSummary(state),
     steps: hold ? [hold] : detachedRecoverySteps(state),
+    action: detachedAction(state, hold),
     willNeedPush: false,
     sessionId: input.session_id,
     cwd: state.path,
@@ -238,10 +260,12 @@ function hasOutstandingGitWork(ctx: GitContext, deliveryOnly: boolean): boolean 
 
 function satisfiedGitResult(ctx: GitContext): GitWorkflowCollectResult {
   if (!ctx.ownership.known || ctx.gitStatus.total === 0) return { kind: "ok" }
+  const peer = ctx.ownership.ownership.editedByOthers[0]
+  const example = peer ? ` in ${JSON.stringify(peer)}` : ""
   return {
     kind: "ok",
     context: appendSessionFileOwnershipContext(
-      "Another active session owns uncommitted changes. A commit is not required to stop. Leave peer files untouched.",
+      `Another active session owns uncommitted changes${example}.\nA commit is not required to stop. Leave peer files untouched.`,
       ctx.ownership.ownership
     ),
   }
@@ -364,7 +388,10 @@ async function evaluateUncommittedChanges(input: StopHookInput): Promise<SwizHoo
     `Commit this session's uncommitted changes in ${ctx.cwd}.`,
     ctx.cwd
   )
-  return blockStopObj(`${reason}\n\n${formatActionPlan(steps)}`)
+  return withStopAction(
+    blockStopObj(`${reason}\n\n${formatActionPlan(steps)}`),
+    buildCommitStopAction(ctx)
+  )
 }
 
 async function evaluateDetachedWorktree(input: StopHookInput): Promise<SwizHookOutput | null> {
@@ -378,8 +405,9 @@ async function evaluateDetachedWorktree(input: StopHookInput): Promise<SwizHookO
       detachedWorktree.taskDesc,
       detachedWorktree.cwd
     )
-    return blockStopObj(
-      `${detachedWorktree.summary}\n\n${formatActionPlan(detachedWorktree.steps)}`
+    return withStopAction(
+      blockStopObj(`${detachedWorktree.summary}\n\n${formatActionPlan(detachedWorktree.steps)}`),
+      detachedWorktree.action
     )
   }
   return null

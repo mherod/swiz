@@ -7,12 +7,7 @@
  */
 
 import { appendFile } from "node:fs/promises"
-import {
-  agentHasTaskListToolForHookPayload,
-  detectCurrentAgentFromHookPayload,
-  shouldEnforceIncompleteTasksForHookPayload,
-  taskToolNameForHookPayload,
-} from "../agent-paths.ts"
+import { detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
 import { stderrLog } from "../debug.ts"
 import {
   applyHookSettingFilters,
@@ -55,17 +50,15 @@ import {
 } from "../dispatch/incoming-capture.ts"
 import { tryInstallRegistryFastPath } from "../dispatch/install-registry-fast-path.ts"
 import { formatRecoveryOutput } from "../dispatch/recovery-output.ts"
-import { getHomeDirOrNull } from "../home.ts"
 import { appendHookLog, type HookLogEntry } from "../hook-log.ts"
 import { manifest } from "../manifest.ts"
+import { compactStopMessage } from "../stop-feedback.ts"
 import { swizDispatchLogPath } from "../temp-paths.ts"
 import { isSkillMdOnlyFileEditPayload } from "../tool-matchers.ts"
 import type { Command } from "../types.ts"
-import { getEffectiveSwizSettingsForToolHook } from "../utils/hook-effective-settings.ts"
 import { messageFromUnknownError } from "../utils/hook-json-helpers.ts"
 import { sanitizeHookOutputForAgent } from "../utils/hook-output-agent-compat.ts"
 import { supportsHookSpecificOutput } from "../utils/hook-specific-output.ts"
-import { checkIncompleteTasks } from "../utils/stop-incomplete-tasks-core.ts"
 
 export { resetDaemonBackoff } from "../dispatch/daemon-client.ts"
 
@@ -237,11 +230,12 @@ function buildDispatchFailureFallback(
     `Dispatch runtime failure in ${canonicalEvent}. ` +
     `${outcome}; details captured in ${logPath}.`
   if (isStopLikeEvent(canonicalEvent)) {
+    const reason = compactStopMessage(message, systemMessage)
     return {
       continue: true,
-      reason: message,
-      stopReason: message,
-      systemMessage,
+      reason,
+      stopReason: reason,
+      systemMessage: reason,
     }
   }
   const detail = `Dispatch failed: ${message}. See ${logPath}.`
@@ -265,58 +259,6 @@ function maybeForceDispatchFailureForTesting(): void {
   if (process.env.SWIZ_TEST_FORCE_DISPATCH_FAILURE === "1") {
     throw new Error("forced dispatch failure")
   }
-}
-
-/** In-process incomplete-tasks check — skips daemon round-trip when tasks block. */
-async function tryStopFastPath(
-  timing: DispatchTiming,
-  payload: Record<string, unknown>
-): Promise<boolean> {
-  const { canonicalEvent, sessionId } = timing
-  if (!isStopLikeEvent(canonicalEvent) || !sessionId) return false
-  if (!shouldEnforceIncompleteTasksForHookPayload(payload)) return false
-
-  // Disabled auto-continue skips task continuation, but must still reach the git gate.
-  try {
-    const effective = await getEffectiveSwizSettingsForToolHook({
-      cwd: timing.cwd,
-      session_id: sessionId,
-      payload,
-    })
-    if (effective.autoContinue === false) return false
-  } catch {}
-
-  const home = getHomeDirOrNull()
-  if (!home) return false
-
-  const tFast = performance.now()
-  const blockResult = await checkIncompleteTasks(sessionId, home, {
-    cwd: timing.cwd,
-    taskListAvailable: agentHasTaskListToolForHookPayload(payload),
-    taskListToolName: taskToolNameForHookPayload(payload, "TaskList"),
-    taskUpdateToolName: taskToolNameForHookPayload(payload, "TaskUpdate"),
-  })
-  log(`   ⏱ cli:fast-incomplete-tasks: ${Math.round(performance.now() - tFast)}ms`)
-
-  if (!blockResult) return false
-
-  const native = parseValidatedAgentDispatchWireJson(
-    blockResult,
-    timing.canonicalEvent,
-    timing.hookEventName,
-    detectCurrentAgentFromHookPayload(payload)?.id
-  )
-  process.stdout.write(`${JSON.stringify(native)}\n`)
-  markDispatchResponseWritten()
-  const totalMs = Math.round(performance.now() - timing.t0)
-  log(`   ⏱ cli:total: ${totalMs}ms (fast-path)`)
-  void appendCliTimingLog({
-    ...timing,
-    totalMs,
-    daemonMs: 0,
-    route: "local",
-  })
-  return true
 }
 
 // ─── Dispatch callback ─────────────────────────────────────────────────────
@@ -407,10 +349,6 @@ async function handleFastDispatchPaths(
   if (registryBlock) {
     writeResponse(registryBlock)
     return true
-  }
-  if (await tryStopFastPath(timing, payload)) return true
-  if (isStopLikeEvent(timing.canonicalEvent) && timing.sessionId) {
-    payload._fastPathTaskScanComplete = true
   }
   return false
 }

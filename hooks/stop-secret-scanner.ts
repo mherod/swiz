@@ -9,6 +9,7 @@ import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import type { SwizHookOutput, SwizStopHook } from "../src/SwizHook.ts"
 import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import { type StopHookInput, stopHookInputSchema } from "../src/schemas.ts"
+import { stopActionId, withStopAction } from "../src/stop-actions.ts"
 import { TEST_FILE_RE } from "../src/utils/git-utils.ts"
 import { blockStopObj } from "../src/utils/hook-response.ts"
 
@@ -26,17 +27,28 @@ function isSecretLine(line: string): boolean {
   return GENERIC_SECRET_RE.test(line) && !GENERIC_EXCLUDE_RE.test(line)
 }
 
+function nextDiffLine(previous: number, line: string): number {
+  const hunk = line.match(/^@@ -[\d,]+ \+(\d+)/)
+  if (hunk) return Number(hunk[1]) - 1
+  return /^[ +]/.test(line) ? previous + 1 : previous
+}
+
+/** Only return locations. Neither the agent nor diagnostic logs need the matched value. */
 export function scanDiffForSecrets(diff: string, limit = 10): string[] {
   const findings: string[] = []
-  let currentFile = ""
+  let currentFile = "diff"
+  let newLine = 0
   for (const line of diff.split("\n")) {
-    if (line.startsWith("+++ b/")) {
-      currentFile = line.slice(6)
+    const file = line.match(/^\+\+\+ "?b\/(.+?)"?\s*$/)?.[1]
+    if (file) {
+      currentFile = file
+      newLine = 0
       continue
     }
     if (TEST_FILE_RE.test(currentFile)) continue
+    newLine = nextDiffLine(newLine, line)
     if (!line.startsWith("+") || line.startsWith("+++")) continue
-    if (isSecretLine(line)) findings.push(line.slice(0, 120))
+    if (isSecretLine(line)) findings.push(`${currentFile}:${newLine}`)
     if (findings.length >= limit) break
   }
   return findings
@@ -50,21 +62,6 @@ async function findSecretFindings(cwd: string): Promise<string[]> {
   return scanDiffForSecrets(diff)
 }
 
-function formatSecretReason(findings: string[]): string {
-  let reason =
-    'Potential secrets detected in recent commits. Use process.env.MY_SECRET or exact demo placeholders like "mock-password" / "demo-password".\n\n'
-  reason += "Suspicious lines:\n"
-  for (const f of findings) reason += `  ${f}\n`
-  reason +=
-    "\nReview and remove secrets before stopping. If these are false positives, use a recognised placeholder value instead of a hardcoded string:\n"
-  reason += '  • Demo password:   password = "mock-password" or password = "demo-password"\n'
-  reason += '  • Not applicable:  api_key = "not-needed"\n'
-  reason += '  • Placeholder:     api_key = "your_api_key_here"\n'
-  reason += '  • Template token:  api_key = "<YOUR_API_KEY>"\n'
-  reason += "  • Env variable:    api_key = process.env.API_KEY"
-  return reason
-}
-
 export async function evaluateStopSecretScanner(input: StopHookInput): Promise<SwizHookOutput> {
   const parsed = stopHookInputSchema.parse(input)
   const cwd = parsed.cwd ?? process.cwd()
@@ -72,9 +69,23 @@ export async function evaluateStopSecretScanner(input: StopHookInput): Promise<S
   if (!(await isGitRepoForHookPayload(parsed, cwd))) return {}
 
   const findings = await findSecretFindings(cwd)
-  if (findings.length === 0) return {}
-
-  return blockStopObj(formatSecretReason(findings))
+  const first = findings[0]
+  if (!first) return {}
+  const instruction = "Inspect the match and remove any exposed secret before publishing."
+  const examples = 'For fixtures use password = "mock-password" or password = "demo-password".'
+  return withStopAction(
+    blockStopObj(
+      `Potential secrets detected in recent commits. ${examples}\n${findings.join("\n")}\n${instruction}`
+    ),
+    {
+      id: stopActionId(cwd, "secret", first),
+      kind: "security",
+      title: "Review the potential secret",
+      reason: `Recent commits contain a potential secret at ${first}.`,
+      instruction,
+      doneWhen: "The secret scan passes.",
+    }
+  )
 }
 
 const stopSecretScanner: SwizStopHook = {

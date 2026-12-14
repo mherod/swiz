@@ -19,11 +19,13 @@ import { recordGhIncident } from "../../src/gh-call-window.ts"
 import * as gitHelpers from "../../src/git-helpers.ts"
 import { deferredGithubCheck, optionalGithubCheck } from "../../src/github-advisories.ts"
 import * as issueStore from "../../src/issue-store.ts"
+import { readStopFinding, selectStopAction } from "../../src/stop-actions.ts"
 import {
   resolveCurrentFeatureBranch,
   resolveCurrentGitHubBranch,
 } from "../../src/utils/git-utils.ts"
 import { useTempDir } from "../../src/utils/test-utils.ts"
+import { qualityResultsResponse } from "../stop-quality-checks.ts"
 import {
   type CIRun,
   collectCiWorkflow,
@@ -116,7 +118,11 @@ test.each([
   const hasGh = spyOn(gitHelpers, "hasGhCli").mockReturnValue(true)
   const reader = spyOn(issueStore, "getIssueStoreReader").mockReturnValue({
     getCiBranchRuns: () =>
-      Promise.resolve([makeRun({ status: "completed", conclusion: "failure" })]),
+      Promise.resolve([
+        makeRun({ status: "completed", conclusion: "timed_out", workflowName: "Docs" }),
+        makeRun({ status: "completed", conclusion: "failure", databaseId: 42 }),
+        makeRun({ status: "in_progress", workflowName: "Preview", databaseId: 43 }),
+      ]),
   } as unknown as ReturnType<typeof issueStore.getIssueStoreReader>)
   try {
     if (paused) recordGhIncident("HTTP 429", true)
@@ -127,6 +133,20 @@ test.each([
     expect(result?.kind).toBe("ci")
     expect(result?.summary).toContain("GitHub CI is failing on branch 'main'")
     expect(result?.action?.title).toBe("Resolve failing CI on main")
+    const timeout = await qualityResultsResponse(
+      [{ status: "timeout", command: "bun run lint", output: "Time limit reached." }],
+      { cwd, settings: {} }
+    )
+    const findings = [
+      readStopFinding("stop-quality-checks", timeout),
+      { file: "stop-ship-checklist", reason: result!.summary, actions: [result!.action!] },
+    ]
+    for (const order of [findings, findings.toReversed()]) {
+      expect(selectStopAction(order)?.reason).toBe(
+        "Failing checks: CI (failure).\nInspect the failure on main with `gh run view 42 --log-failed`."
+      )
+    }
+    expect(selectStopAction([findings[0]!])?.reason).toContain("unverified (timeout)")
   } finally {
     reader.mockRestore()
     hasGh.mockRestore()
@@ -252,6 +272,18 @@ describe("CI poll budget (issue #509)", () => {
     expect(result[0]!.conclusion).toBe("failure")
     expect(fake.sleepCount).toBe(0)
     expect(fake.fetchCount).toBe(1)
+  })
+
+  test("an older failure cannot preempt a newer run of the same workflow", async () => {
+    const old = makeRun({ status: "completed", conclusion: "failure" })
+    const latest = makeRun({ databaseId: 2, createdAt: "2026-04-11T11:00:00Z" })
+    const passed = { ...latest, status: "completed", conclusion: "success" }
+    const fake = makeFakeDeps([
+      [old, latest],
+      [old, passed],
+    ])
+    expect(await pollUntilComplete("main", "/repo", fake.deps)).toEqual([old, passed])
+    expect(fake.sleepCount).toBe(1)
   })
 
   test("AC4: no-CI-runs fast path makes exactly 1 fetch and 0 sleeps", async () => {

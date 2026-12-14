@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { mkdir, realpath, symlink } from "node:fs/promises"
 import { delimiter, dirname, join, resolve } from "node:path"
+import { readStopFinding, selectStopAction } from "../src/stop-actions.ts"
 import { spawnWithTimeout } from "../src/utils/process-utils.ts"
 import { neutralAgentEnv, useTempDir } from "../src/utils/test-utils.ts"
 import {
@@ -70,6 +71,21 @@ async function expectRecordedDuration(
 }
 
 describe("stop-quality-checks: subprocess outcomes", () => {
+  test("the five-second dispatch cap leaves time to surface a real error", async () => {
+    const cwd = await qualityFixture(
+      'console.error("banner\\n".repeat(80) + "src/router.ts(42,7): error TS2339: Unknown route"); process.exitCode = 1'
+    )
+    const response = await evaluateStopQualityChecks(
+      { cwd, _effectiveSettings: { qualityChecksGate: true, trunkMode: true } },
+      { timeoutMs: 5_000 }
+    )
+    const finding = readStopFinding("stop-quality-checks", response)
+    expect(selectStopAction([finding])?.reason).toBe(
+      "bun run lint failed — src/router.ts(42,7): error TS2339: Unknown route\nFix the error and rerun `bun run lint`."
+    )
+    await expectRecordedDuration(cwd, "lint", "failed")
+  })
+
   test("accepts delayed success without treating output text as the exit status", async () => {
     const cwd = await qualityFixture('await Bun.sleep(100); process.stdout.write("0 errors\\n")')
     const result = await runQualityScript(process.execPath, "lint", cwd, {
@@ -178,6 +194,10 @@ describe("stop-quality-checks: subprocess outcomes", () => {
 
   test("reserves cleanup time and honours a smaller outer budget", () => {
     expect(qualityCheckBudget().timeoutMs).toBe(115_000)
+    expect(qualityCheckBudget({ timeoutMs: 5_000 }, 100)).toMatchObject({
+      timeoutMs: 2_400,
+      sigkillGraceMs: 500,
+    })
     expect(qualityCheckBudget({ timeoutMs: 10_000 }, 500)).toMatchObject({
       timeoutMs: 4_500,
       hookTimeoutMs: 10_000,

@@ -65,7 +65,8 @@ describe("stop-secret-scanner: GENERIC_SECRET_RE \\s*[:=]\\s* spacing variants",
     commitFile(dir, "config.ts", `const ${K}="${V}";\n`)
     const findings = scanDiffForSecrets(mockDiffs.get(dir)!)
     expect(findings.length).toBeGreaterThan(0)
-    expect(findings.some((f) => f.includes(K))).toBe(true)
+    expect(findings).toEqual(["config.ts:1"])
+    expect(findings.join(" ")).not.toContain(V)
   })
 
   test("blocks API_KEY = value (spaces around =)", () => {
@@ -184,7 +185,8 @@ describe("stop-secret-scanner: TOKEN_RE patterns", () => {
     commitFile(dir, "config.ts", `const TOKEN = "${fakeToken}";\n`)
     const findings = scanDiffForSecrets(mockDiffs.get(dir)!)
     expect(findings.length).toBeGreaterThan(0)
-    expect(findings.some((f) => f.includes("ghp_"))).toBe(true)
+    expect(findings).toEqual(["config.ts:1"])
+    expect(findings.join(" ")).not.toContain(fakeToken)
   })
 
   test("blocks Stripe live secret key (sk_live_ prefix)", () => {
@@ -207,7 +209,7 @@ describe("stop-secret-scanner: PRIVATE_KEY_RE patterns", () => {
     commitFile(dir, "key.pem", `${PEM_RSA}\nMIIEowIBAAKCAQEA...\n`)
     const findings = scanDiffForSecrets(mockDiffs.get(dir)!)
     expect(findings.length).toBeGreaterThan(0)
-    expect(findings.some((f) => f.includes("PRIVATE KEY"))).toBe(true)
+    expect(findings).toEqual(["key.pem:1"])
   })
 
   test("blocks OPENSSH private key header", () => {
@@ -258,6 +260,22 @@ describe("stop-secret-scanner: findings collection limit", () => {
 // ─── Robustness: edge cases and malformed input ────────────────────────────────
 
 describe("stop-secret-scanner: robustness against edge cases", () => {
+  test("reports only new-side locations across files, hunks, context and deletions", () => {
+    const diff = [
+      "+++ b/src/login.ts",
+      "@@ -3,2 +20,2 @@",
+      " unchanged",
+      "-removed",
+      `+const ${K} = "${V}"`,
+      "@@ -15 +90 @@",
+      `+const ${Kpw} = "${Vpw}"`,
+      "+++ b/config.yml",
+      "@@ -0,0 +1 @@",
+      `+${Klc}: "${V}"`,
+    ].join("\n")
+    expect(scanDiffForSecrets(diff)).toEqual(["src/login.ts:21", "src/login.ts:90", "config.yml:1"])
+  })
+
   test("handles diff with missing +++ header at start", () => {
     const dir = makeRepo()
     commitFile(dir, "config.ts", `const API_KEY = "supersecret1234";\n`)

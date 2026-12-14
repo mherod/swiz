@@ -10,6 +10,7 @@ import { getOpenPrForBranch, git } from "../src/git-helpers.ts"
 import type { SwizHookOutput, SwizHookRunContext, SwizStopHook } from "../src/SwizHook.ts"
 import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import { type StopHookInput, stopHookInputSchema } from "../src/schemas.ts"
+import { type StopAction, stopActionId, withStopAction } from "../src/stop-actions.ts"
 import { recordExecutionDuration } from "../src/utils/execution-timing.ts"
 import { getDefaultBranch, isDefaultBranch } from "../src/utils/git-utils.ts"
 import { blockStopObj } from "../src/utils/hook-response.ts"
@@ -32,6 +33,9 @@ export function findScript(
 
 export const QUALITY_HOOK_TIMEOUT_MS = 120_000
 const QUALITY_CLEANUP_MS = 5_000
+// spawnWithTimeout drains pipes for up to one second after SIGKILL. Keep
+// another second for timing records and assembling the Stop response.
+const DRAIN_AND_REPORT_MS = 2_000
 const MAX_FAILURE_SUMMARY_LINES = 40
 const DIAGNOSTIC_LINE_RE =
   /^(?:[\w./-]+:\d+:\d+\s|Found \d+|Checked \d+|[×!] |\S*ELIFECYCLE|Command failed|TIMEOUT:)/
@@ -67,6 +71,7 @@ function isFailFastAbort(signal?: AbortSignal): boolean {
 export interface QualityCheckBudget {
   timeoutMs: number
   hookTimeoutMs: number
+  sigkillGraceMs?: number
   signal?: AbortSignal
 }
 
@@ -78,8 +83,15 @@ export function qualityCheckBudget(
   const hookTimeoutMs = Number.isFinite(requestedMs)
     ? Math.max(0, Math.min(requestedMs, QUALITY_HOOK_TIMEOUT_MS))
     : QUALITY_HOOK_TIMEOUT_MS
+  // Inline dispatch caps hooks at five seconds. Reserving the standalone
+  // cleanup window there would report a timeout without starting the check.
+  const cleanupMs = Math.min(
+    QUALITY_CLEANUP_MS,
+    Math.max(DRAIN_AND_REPORT_MS, Math.ceil(hookTimeoutMs / 2))
+  )
   return {
-    timeoutMs: Math.max(0, hookTimeoutMs - QUALITY_CLEANUP_MS - elapsedMs),
+    timeoutMs: Math.max(0, hookTimeoutMs - cleanupMs - elapsedMs),
+    sigkillGraceMs: cleanupMs - DRAIN_AND_REPORT_MS,
     hookTimeoutMs,
     signal: context?.signal,
   }
@@ -106,6 +118,7 @@ export async function runQualityScript(
     const execution = await spawnWithTimeout([pm, "run", scriptName], {
       cwd,
       timeoutMs: budget.timeoutMs,
+      sigkillGraceMs: budget.sigkillGraceMs,
       signal: budget.signal,
       killProcessGroup: true,
     })
@@ -362,6 +375,31 @@ async function collectQualityResults(
   }))
 }
 
+/** Prefer a concrete source diagnostic over command banners and the exit code. */
+function qualityAction(result: QualityCheckResult, cwd: string): StopAction {
+  const lines = Bun.stripANSI(result.output)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+  const failed = result.status === "failed"
+  const detail =
+    (failed && lines.find((line) => /:\d+:\d+\b|\(\d+,\d+\):|error TS\d+/.test(line))) ||
+    lines.find((line) => line && !/^(?:Exit \d+\.|Selection:|\$ )/.test(line))
+  const command = result.command || "Quality checks"
+  const status = failed ? "failed" : `unverified (${result.status})`
+  return {
+    id: stopActionId(cwd, "quality", command),
+    kind: failed ? "repair" : "verify",
+    title: failed ? "Fix the failing quality check" : "Complete quality verification",
+    reason: `${command} ${status}${detail ? ` — ${detail}` : "."}`,
+    instruction: !result.command
+      ? "Declare the project's package manager or supply its lockfile before retrying verification."
+      : failed
+        ? `Fix the error and rerun \`${command}\`.`
+        : `Resolve the execution problem and rerun \`${command}\`.`,
+    doneWhen: "The check exits successfully.",
+  }
+}
+
 export async function qualityResultsResponse(
   results: QualityCheckResult[],
   ctx: QualityBlockContext
@@ -372,14 +410,13 @@ export async function qualityResultsResponse(
     const status = result.status === "failed" ? "failed" : `${result.status} (unverified)`
     return `${result.command ? `\`${result.command}\` ${status}:\n` : ""}${summarizeCheckOutput(result.output)}`
   })
-  if (incomplete.some((result) => result.status === "failed")) {
-    return blockStopObj(await buildQualityBlockReason(details, ctx))
-  }
-  return blockStopObj(
-    `Quality checks remain unverified.\n\n${details.join("\n\n")}\n\n` +
+  const failure = incomplete.find((result) => result.status === "failed")
+  const reason = failure
+    ? await buildQualityBlockReason(details, ctx)
+    : `Quality checks remain unverified.\n\n${details.join("\n\n")}\n\n` +
       "Complete verification before stopping. Re-run the listed commands in the reported command cwd and investigate execution or timing problems. " +
       "An incomplete run does not establish lint or type errors."
-  )
+  return withStopAction(blockStopObj(reason), qualityAction(failure ?? incomplete[0]!, ctx.cwd))
 }
 
 export async function evaluateStopQualityChecks(

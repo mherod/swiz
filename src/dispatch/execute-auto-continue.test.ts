@@ -3,6 +3,7 @@ import { join } from "node:path"
 import stopGitStatus from "../../hooks/stop-git-status.ts"
 import { resolveShipChecklistContext } from "../../hooks/stop-ship-checklist/context.ts"
 import stopShipChecklist from "../../hooks/stop-ship-checklist.ts"
+import { bundledHookManifest, hookIdentifier } from "../manifest.ts"
 import type { SwizHook } from "../SwizHook.ts"
 import {
   getSwizSettingsPath,
@@ -11,7 +12,12 @@ import {
   writeSwizSettings,
 } from "../settings.ts"
 import * as taskIo from "../utils/session-task-io.ts"
-import { acquireEnvLock, releaseEnvLockFn, useTempDir } from "../utils/test-utils.ts"
+import {
+  acquireEnvLock,
+  neutralAgentEnv,
+  releaseEnvLockFn,
+  useTempDir,
+} from "../utils/test-utils.ts"
 import { executeDispatch } from "./execute.ts"
 
 const tempDirs = useTempDir("swiz-stop-auto-continue-")
@@ -29,19 +35,24 @@ async function fixtureGit(...args: string[]): Promise<void> {
   if (await proc.exited) throw new Error(`Fixture git ${args.join(" ")}: ${stderr || stdout}`)
 }
 
-async function runStopCli(): Promise<Record<string, any>> {
+async function runStopCli(
+  sessionId = crypto.randomUUID(),
+  standalone = false
+): Promise<Record<string, any>> {
   const proc = Bun.spawn(
-    [process.execPath, join(import.meta.dir, "../../index.ts"), "dispatch", "stop", "Stop"],
+    standalone
+      ? [process.execPath, join(import.meta.dir, "../../hooks/stop-git-status.ts")]
+      : [process.execPath, join(import.meta.dir, "../../index.ts"), "dispatch", "stop", "Stop"],
     {
       cwd: project,
-      env: {
-        ...process.env,
+      env: neutralAgentEnv({
+        CLAUDECODE: "1",
         HOME: home,
         SWIZ_DIRECT: "1",
         SWIZ_NO_DAEMON: "1",
         AI_TEST_NO_BACKEND: "1",
-      },
-      stdin: new Response(JSON.stringify({ cwd: project, session_id: crypto.randomUUID() })),
+      }),
+      stdin: new Response(JSON.stringify({ cwd: project, session_id: sessionId })),
       stdout: "pipe",
       stderr: "pipe",
     }
@@ -74,6 +85,59 @@ afterEach(() => {
   else process.env.SWIZ_CAPTURE_INCOMING = originalCapture
   releaseEnvLockFn()
 })
+
+test("CLI prioritizes dirty work over the task queue and reassesses once clean", async () => {
+  const session = crypto.randomUUID()
+  const defaults = await readSwizSettings({ home })
+  const disabledHooks = bundledHookManifest
+    .filter((group) => group.event === "stop")
+    .flatMap((group) => group.hooks.map(hookIdentifier))
+    .filter((name) => !["stop-incomplete-tasks.ts", "stop-git-status.ts"].includes(name))
+  await writeSwizSettings(
+    {
+      ...defaults,
+      autoContinue: true,
+      gitStatusGate: true,
+      autoSteer: false,
+      humaniseHookContext: false,
+      disabledHooks,
+    },
+    { home }
+  )
+  for (const [id, subject, status] of [
+    ["1", "Verify offline export", "in_progress"],
+    ["2", "Check the backlog", "pending"],
+  ] as const) {
+    await Bun.write(
+      join(home, ".claude", "tasks", session, `${id}.json`),
+      JSON.stringify({ id, subject, description: "", status, blocks: [], blockedBy: [] })
+    )
+  }
+  const tasks = await runStopCli(session)
+  expect(tasks.decision).toBe("block")
+  expect(tasks.reason).toContain("Task #1 is incomplete — Verify offline export")
+  expect(tasks.reason).not.toContain("backlog")
+
+  await fixtureGit("init", "-b", "main")
+  await fixtureGit("config", "user.name", "Test User")
+  await fixtureGit("config", "user.email", "test@example.com")
+  await fixtureGit("commit", "--allow-empty", "-m", "initial")
+  await Bun.write(join(project, "export.ts"), "export const pending = true\n")
+  const dirty = await runStopCli(session)
+  expect(dirty.decision).toBe("block")
+  expect(dirty.reason).toContain("export.ts")
+  expect(dirty.reason).not.toContain("Task #")
+  expect(dirty.systemMessage).toBe(dirty.reason)
+  const direct = await runStopCli(session, true)
+  expect(direct.reason).toBe(dirty.reason)
+  expect(direct._stopActions).toBeUndefined()
+
+  await fixtureGit("add", "export.ts")
+  await fixtureGit("commit", "-m", "export")
+  const clean = await runStopCli(session)
+  expect(clean.decision).toBe("block")
+  expect(clean.reason).toBe(tasks.reason)
+}, 15000)
 
 describe("git stop gate without auto-continue", () => {
   test("CLI blocks dirty work but allows stopping after committing without pushing", async () => {
@@ -145,6 +209,7 @@ describe("git stop gate without auto-continue", () => {
       projectAutoContinue: false,
     },
     { name: "allows clean work", autoContinue: false, clean: true },
+    { name: "continues other work once Git is clean", autoContinue: true, clean: true },
     { name: "respects a disabled git status gate", autoContinue: false, gitStatusGate: false },
     { name: "respects a disabled git status hook", autoContinue: false, disabled: true },
     { name: "retains all stop hooks when auto-continue is enabled", autoContinue: true },
@@ -216,13 +281,15 @@ describe("git stop gate without auto-continue", () => {
       expect(ran.includes("git")).toBe(gitEnabled)
       expect(ran.includes("other")).toBe(autoContinue)
       expect(result.timing.hookCount).toBe(Number(gitEnabled) + Number(autoContinue))
-      if (autoContinue) {
-        expect(result.response.decision).toBe("block")
-        expect(result.response.reason).toContain("Continue with another issue")
-      } else if (gitEnabled && !scenario.clean) {
+      if (gitEnabled && !scenario.clean) {
         expect(result.response.decision).toBe("block")
         expect(result.response.reason).toContain("Uncommitted changes detected")
         expect(result.response.reason).toContain("/commit")
+        expect(result.response.reason).not.toContain("another issue")
+        expect(result.response.systemMessage).toBe(result.response.reason)
+      } else if (autoContinue) {
+        expect(result.response.decision).toBe("block")
+        expect(result.response.reason).toContain("Continue with another issue")
       } else {
         expect(result.response.decision).toBeUndefined()
         expect(result.response.continue).toBe(true)

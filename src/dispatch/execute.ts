@@ -8,9 +8,15 @@
 
 import { randomUUID } from "node:crypto"
 import { merge, orderBy, unset } from "lodash-es"
-import { detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
+import {
+  agentHasTaskListToolForHookPayload,
+  detectCurrentAgentFromHookPayload,
+  shouldEnforceIncompleteTasksForHookPayload,
+  taskToolNameForHookPayload,
+} from "../agent-paths.ts"
 import type { GuardianReviewContext } from "../guardian-review.ts"
 import { enrichPayloadWithGuardianHistory } from "../guardian-review-history.ts"
+import { getHomeDirOrNull } from "../home.ts"
 import type { HookLogEntry } from "../hook-log.ts"
 import { appendHookLogs } from "../hook-log.ts"
 import { tryReplayPendingMutations } from "../issue-store-replay.ts"
@@ -29,6 +35,7 @@ import {
   type StateHistoryEntry,
 } from "../settings.ts"
 import { type IdleSecondsProvider, resolveStopContinuationMode } from "../stop-continuation.ts"
+import { renderStopFinding } from "../stop-feedback.ts"
 import { syncCodexUpdatePlanFromTranscriptSummary } from "../tasks/codex-update-plan.ts"
 import {
   isBannedBrowserTool,
@@ -42,6 +49,8 @@ import {
   releaseDispatchSessionLines,
   type TranscriptSummary,
 } from "../transcript-summary.ts"
+import { getEffectiveSwizSettingsForToolHook } from "../utils/hook-effective-settings.ts"
+import { checkIncompleteTasks } from "../utils/stop-incomplete-tasks-core.ts"
 import { type HookContextRewriter, humaniseHookContext } from "./context-humanise.ts"
 import { injectDeadlineContext } from "./deadline-context.ts"
 import { dispatchToolUseId, ensureDispatchId } from "./dispatch-id.ts"
@@ -513,6 +522,8 @@ async function buildDispatchContext(
   const validated = assertNormalizedDispatchPayload(canonicalEvent, payload)
   for (const k of Object.keys(payload)) unset(payload, k)
   merge(payload, validated)
+  // An inbound flag must never suppress the registered task check.
+  unset(payload, "_fastPathTaskScanComplete")
   const { toolName, trigger } = getHookContext(canonicalEvent, payload)
   const agentId = detectCurrentAgentFromHookPayload(payload)?.id ?? null
 
@@ -820,10 +831,6 @@ function assertDispatchResponseMatchesWire(
 }
 
 /**
- * Build the minimal response for dispatch paths that run no hooks (non-git dir,
- * no matching groups). Stop-like events still need a normalized allow envelope.
- */
-/**
  * MCP tool names follow the convention `mcp__<server>__<tool>`. When the
  * `ignoreMcpTools` setting is enabled (default), dispatch returns an allow
  * envelope without loading the manifest or running any hooks for these calls.
@@ -864,12 +871,35 @@ function preToolUseBlockerSkipLabel(ctx: DispatchContext): string | null {
   return null
 }
 
-function buildSkipResponse(ctx: DispatchContext): Record<string, any> {
-  const response: Record<string, any> = {}
-  if (isStopLikeDispatchEvent(ctx.canonicalEvent)) {
-    normalizeStopDispatchResponseInPlace(response, ctx.hookEventName)
-    coerceDispatchAgentEnvelopeInPlace(response, ctx.canonicalEvent, ctx.hookEventName, ctx.agentId)
-  }
+/** Where no repository hooks run, preserve the task-only Stop check. Otherwise
+ * stop-incomplete-tasks runs alongside the other findings and competes on priority. */
+async function skippedStopTasks(ctx: DispatchContext) {
+  const { payload, cwd } = ctx
+  if (ctx.repositoryCapability.isRepo && ctx.canonicalEvent === "stop") return {}
+  const sessionId = payload.session_id
+  const home = ctx.settingsHomeOverride ?? getHomeDirOrNull()
+  if (!home || !sessionId || !shouldEnforceIncompleteTasksForHookPayload(payload)) return {}
+  const settings = await getEffectiveSwizSettingsForToolHook({
+    cwd,
+    session_id: sessionId,
+    payload: {},
+  })
+  if (settings.autoContinue === false) return {}
+  const block = await checkIncompleteTasks(sessionId, home, {
+    cwd,
+    taskListAvailable: agentHasTaskListToolForHookPayload(payload),
+    taskListToolName: taskToolNameForHookPayload(payload, "TaskList"),
+    taskUpdateToolName: taskToolNameForHookPayload(payload, "TaskUpdate"),
+  })
+  if (!block) return {}
+  return { ...block, reason: renderStopFinding("stop-incomplete-tasks", block.reason ?? "") }
+}
+
+async function buildSkipResponse(ctx: DispatchContext): Promise<Record<string, any>> {
+  if (!isStopLikeDispatchEvent(ctx.canonicalEvent)) return {}
+  const response = await skippedStopTasks(ctx)
+  normalizeStopDispatchResponseInPlace(response, ctx.hookEventName)
+  coerceDispatchAgentEnvelopeInPlace(response, ctx.canonicalEvent, ctx.hookEventName, ctx.agentId)
   return response
 }
 
@@ -976,8 +1006,8 @@ async function prepareAndFilterDispatchGroups(
   return retained.length > 0 ? retained : null
 }
 
-function buildFilteredSkipResponse(ctx: DispatchContext): Record<string, any> {
-  const response = buildSkipResponse(ctx)
+async function buildFilteredSkipResponse(ctx: DispatchContext): Promise<Record<string, any>> {
+  const response = await buildSkipResponse(ctx)
   injectProjectStateProvenance(response, ctx.canonicalEvent, JSON.stringify(ctx.payload))
   return response
 }
@@ -1061,7 +1091,7 @@ async function performDispatch(req: DispatchRequest): Promise<DispatchResult> {
   )
   signal.throwIfAborted()
   if (!filteredGroups) {
-    const response = buildFilteredSkipResponse(ctx)
+    const response = await buildFilteredSkipResponse(ctx)
     await decorateSkippedDeadline(response, ctx)
     return result(response)
   }

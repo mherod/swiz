@@ -986,7 +986,7 @@ describe("preparePreToolHints", () => {
 })
 
 describe("BlockingStrategy stop aggregation", () => {
-  it("selects one legacy finding and retains every full diagnostic", () => {
+  it("prioritizes a failed check over a legacy shipping plan and retains every diagnostic", () => {
     const footer =
       "You must act on this now. Do not try to stop again without completing the required action."
     const results = [
@@ -1019,7 +1019,9 @@ describe("BlockingStrategy stop aggregation", () => {
 
     const reason = finalResponse.reason as string
     expect(finalResponse.decision).toBe("block")
-    expect(reason).toBe("### Repository\nCommit and push work.")
+    expect(reason).toBe("Quality checks failed.")
+    expect(finalResponse.systemMessage).toBe(reason)
+    expect(executions[0]?.stdoutSnippet).toContain("Commit and push work.")
     expect(executions).toHaveLength(2)
     expect(executions.every((execution) => execution.status === "block")).toBe(true)
     expect(executions[1]?.stdoutSnippet).toContain("Quality checks failed.")

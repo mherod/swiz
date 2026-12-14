@@ -4,7 +4,8 @@
  * **Cursor** (`hooks.json`) sends `conversation_id` instead of `session_id`, and
  * `workspace_roots: string[]` instead of a single `cwd`. Other fields (`generation_id`,
  * `model`, `status`, `loop_count`, `cursor_version`, `user_email`, `transcript_path`,
- * `hook_event_name`) are left on the payload for hooks that read them.
+ * `hook_event_name`) are left on the payload for hooks that read them. Stop event names
+ * use canonical casing internally. The original route still selects Cursor's output format.
  *
  * **Cursor shell hooks** (`beforeShellExecution` / `afterShellExecution`, mapped to
  * `preToolUse` / `postToolUse`) send a top-level **`command`** string without **`tool_name`**
@@ -56,6 +57,10 @@ function normalizeCwd(payload: Record<string, any>): void {
 
 export function normalizeAgentHookPayload(payload: Record<string, any>): void {
   normalizeAntigravityPayload(payload)
+  if (payload._agent === "cursor" || payload.conversation_id) {
+    if (payload.hook_event_name === "stop") payload.hook_event_name = "Stop"
+    if (payload.hook_event_name === "subagentStop") payload.hook_event_name = "SubagentStop"
+  }
   normalizeSessionId(payload)
   normalizeCwd(payload)
   normalizeCursorShellCommandShape(payload)

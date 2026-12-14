@@ -70,14 +70,11 @@ export interface RunSwizHookAsMainOptions {
 
 async function handleSwizHookStdinParseError(
   err: unknown,
+  hook: Pick<SwizHookMeta, "event" | "name">,
   options?: RunSwizHookAsMainOptions
 ): Promise<never> {
   if (options?.onStdinJsonError) {
-    const fallback = options.onStdinJsonError(err)
-    if (hasNonEmptyHookOutput(fallback)) {
-      const { exitWithHookObject } = await import("./utils/hook-response.ts")
-      exitWithHookObject(fallback)
-    }
+    await emitHookOutputIfNonEmpty(hook, options.onStdinJsonError(err))
     process.exit(0)
   }
   process.stderr.write(`Hook error: ${messageFromUnknownError(err)}\n`)
@@ -102,7 +99,7 @@ async function parseSwizHookStdin(
     return parsed
   } catch (err) {
     await captureStandaloneParseError(raw, hook)
-    return handleSwizHookStdinParseError(err, options)
+    return handleSwizHookStdinParseError(err, hook, options)
   }
 }
 
@@ -151,11 +148,26 @@ async function injectEffectiveSettingsIfMissing(input: Record<string, any>): Pro
   }
 }
 
-async function emitHookOutputIfNonEmpty(output: SwizHookOutput): Promise<void> {
+async function emitHookOutputIfNonEmpty(
+  hook: Pick<SwizHookMeta, "event" | "name">,
+  output: SwizHookOutput
+): Promise<void> {
   if (!hasNonEmptyHookOutput(output)) return
   const { exitWithHookObject } = await import("./utils/hook-response.ts")
-  // Action metadata belongs to inline dispatch; standalone agents receive the legacy reason.
-  exitWithHookObject(stripInternalDispatchFields(output))
+  const response = stripInternalDispatchFields(output)
+  if (hook.event === "stop" || hook.event === "subagentStop") {
+    const { readStopFinding, selectStopAction } = await import("./stop-actions.ts")
+    const finding = readStopFinding(hook.name, output)
+    if (finding.reason || finding.actions.length) {
+      const { reason } = selectStopAction([finding])!
+      if ("reason" in response) response.reason = reason
+      if ("stopReason" in response) response.stopReason = reason
+      response.systemMessage = reason
+      // Stop agents reject hookSpecificOutput. Its advice is now in systemMessage.
+      delete response.hookSpecificOutput
+    }
+  }
+  exitWithHookObject(response)
 }
 
 /** Fail open when a hook hits a GitHub API incident (timeout, outage, or shared cooldown). */
@@ -237,7 +249,7 @@ export async function runSwizHookAsMain(
   const output = await runSwizHook(hook, input, {
     timeoutMs: hook.timeout === undefined ? undefined : hook.timeout * 1000,
   })
-  await emitHookOutputIfNonEmpty(output)
+  await emitHookOutputIfNonEmpty(hook, output)
   // The hook decision is already emitted above. Keep the old flush point for
   // compatibility with any external hook path that still tracks async rewrites.
   await flushPendingAutoSteerHumanisation()

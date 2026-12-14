@@ -1,4 +1,5 @@
 import { resolveSignal } from "../ai-signal.ts"
+import { validateStopRewrite } from "../stop-feedback.ts"
 import { HOOK_CONTEXT_HUMANISE_TIMEOUT_MS } from "./timeouts.ts"
 
 export type HookContextRewriter = (message: string, signal: AbortSignal) => Promise<string>
@@ -105,7 +106,14 @@ export async function humaniseHookContext(
       if (signal.aborted) return
       try {
         const candidate = await rewrite(original, signal)
-        if (!signal.aborted) rewrites.set(original, validatedRewrite(original, candidate))
+        if (signal.aborted) return
+        const rewritten = validatedRewrite(original, candidate)
+        // Stop dispatch mirrors a single conclusion into both reason fields.
+        const isStop =
+          response.continue === true &&
+          response.reason === original &&
+          response.stopReason === original
+        rewrites.set(original, isStop ? validateStopRewrite(original, rewritten) : rewritten)
       } catch {
         // Humanising is optional; retain the complete original message on any failure.
       }

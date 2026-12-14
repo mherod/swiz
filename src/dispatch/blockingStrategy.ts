@@ -1,25 +1,20 @@
 import { merge } from "lodash-es"
 import { type HookDef, type HookGroup, hookIdentifier, isInlineHookDef } from "../hook-types.ts"
 import type { HookOutput } from "../schemas.ts"
-import { readStopActions, type StopFinding, selectStopAction } from "../stop-actions.ts"
+import { readStopFinding, type StopFinding, selectStopAction } from "../stop-actions.ts"
+import { validateStopRewrite } from "../stop-feedback.ts"
 import { mergeHookSpecificOutputClone } from "../utils/hook-specific-output.ts"
 import { orderHookContexts } from "./context-order.ts"
 import { injectDeadlinePayloadContext } from "./deadline-context.ts"
 import { coerceDispatchAgentEnvelopeInPlace } from "./dispatch-zod-surfaces.ts"
 import { extractContext, type HookExecution, isBlock, log } from "./engine.ts"
 import type { EnrichedDispatchPayload } from "./execute.ts"
-import { normalizeStopDispatchResponseInPlace } from "./stop-response.ts"
+import { isStopLikeDispatchEvent, normalizeStopDispatchResponseInPlace } from "./stop-response.ts"
 import {
   type HookExecutionStrategy,
   type HookStrategyContext,
   runStrategyPipeline,
 } from "./strategy-base.ts"
-
-const ACTION_REQUIRED_FOOTER =
-  "You must act on this now. Do not try to stop again without completing the required action."
-
-const STOP_SHIP_CHECKLIST_PREAMBLE =
-  "You cannot stop until everything below is resolved. Follow the single action plan in order."
 
 /** Resolved auto-steer context from an enriched payload. */
 interface StopAutoSteerContext {
@@ -49,20 +44,6 @@ function appendContext(existing: unknown, mergedContext: string): string {
   if (existingKey === mergedKey || existingKey.includes(mergedKey)) return existingText
   if (mergedKey.includes(existingKey)) return mergedContext
   return `${existingText}\n\n${mergedContext}`
-}
-
-function stripRepeatedStopFooter(reason: string): string {
-  let text = reason.trim()
-  while (text.endsWith(ACTION_REQUIRED_FOOTER)) {
-    text = text.slice(0, -ACTION_REQUIRED_FOOTER.length).trim()
-  }
-  return text
-}
-
-function trimRepeatedStopPreamble(reason: string): string {
-  const text = reason.trim()
-  if (!text.startsWith(STOP_SHIP_CHECKLIST_PREAMBLE)) return text
-  return text.slice(STOP_SHIP_CHECKLIST_PREAMBLE.length).trimStart()
 }
 
 async function resolveAutoSteerEnabled(
@@ -141,7 +122,7 @@ async function tryAutoSteerStopBlock(
 
   const { renderAutoSteerMessage, sendAutoSteer } = await import("../utils/auto-steer-helpers.ts")
   const message = await renderAutoSteerMessage(ctx.sessionId, blockReason, ctx.graceInput)
-  const sent = await sendAutoSteer(message, ctx.terminalApp)
+  const sent = await sendAutoSteer(validateStopRewrite(blockReason, message), ctx.terminalApp)
   if (!sent) return
   log(
     `   auto-steer: sent stop block reason to terminal (${ctx.terminalApp}) — converting to allow`
@@ -219,9 +200,8 @@ function applyMergedContextToResponse(
   }
 }
 
-/** Process blocking hook results, collecting contexts from all hooks.
- *  For stop events: runs all hooks, forwards first block, merges all contexts.
- *  For other events: may have been aborted early, but still collects contexts
+/** Process non-stop blocking hook results, collecting contexts from all hooks.
+ *  May have been aborted early, but still collects contexts
  *  from any hooks that completed before abort.
  *
  *  Exported for unit tests (see `strategies.test.ts`). */
@@ -261,48 +241,30 @@ export function processBlockingResults(
   applyMergedContextToResponse(finalResponse, contexts, hookEventName)
 }
 
-function stopResultReason(resp: Record<string, any>): string {
-  const reason = [resp.reason, resp.stopReason, extractContext(resp)].find(
-    (value) => typeof value === "string" && value.trim()
-  )
-  return trimRepeatedStopPreamble(
-    stripRepeatedStopFooter(reason || "Resolve the blocking finding before stopping.")
-  )
-}
-
 function processSingleStopResult(
   execution: HookExecution,
   resp: Record<string, any> | null,
   blockReasons: StopFinding[],
-  contexts: string[]
+  advisories: StopFinding[]
 ): void {
   if (execution.status === "skipped" || execution.status === "aborted") return
 
   if (resp && isBlock(resp)) {
     log(`   ✗ BLOCK from ${execution.file}`)
     execution.status = "block"
-    blockReasons.push({
-      file: execution.file,
-      reason: stopResultReason(resp),
-      actions: readStopActions(resp._stopActions),
-      humanRequired: resp.resolution === "human-required",
-    })
+    blockReasons.push(readStopFinding(execution.file, resp))
     // Preserve complete diagnostics in the existing hook execution log, not in the prompt.
     execution.stdoutSnippet = JSON.stringify(resp)
-  } else {
-    log(`   ✓ ${execution.file} (${resp ? "ok" : "no output"})`)
+    return
   }
 
-  if (resp && !isBlock(resp)) {
-    // Stop hooks may omit hookSpecificOutput for agent compatibility. Preserve
-    // their advisory when systemMessage is the only context-bearing field.
-    const ctx = extractContext(resp) ?? nonEmptySystemMessage(resp)
-    if (ctx) contexts.push(ctx)
+  log(`   ✓ ${execution.file} (${resp ? "ok" : "no output"})`)
+  if (!resp) return
+  const advisory = readStopFinding(execution.file, resp)
+  if (advisory.reason) {
+    advisories.push(advisory)
+    execution.stdoutSnippet = JSON.stringify(resp)
   }
-}
-
-function nonEmptySystemMessage(resp: Record<string, any>): string | null {
-  return typeof resp.systemMessage === "string" ? resp.systemMessage.trim() || null : null
 }
 
 function applyAggregatedBlockReasons(finalResponse: HookOutput, blockReasons: StopFinding[]): void {
@@ -326,18 +288,22 @@ export function processAggregatedStopResults(
   results: Array<{ execution: HookExecution; parsed: Record<string, any> | null }>,
   executions: HookExecution[],
   finalResponse: HookOutput,
-  hookEventName: string
+  _hookEventName: string
 ): void {
   const blockReasons: StopFinding[] = []
-  const contexts: string[] = []
+  const advisories: StopFinding[] = []
 
   for (const { execution, parsed: resp } of results) {
     executions.push(execution)
-    processSingleStopResult(execution, resp, blockReasons, contexts)
+    processSingleStopResult(execution, resp, blockReasons, advisories)
   }
 
-  applyAggregatedBlockReasons(finalResponse, blockReasons)
-  applyMergedContextToResponse(finalResponse, contexts, hookEventName)
+  if (blockReasons.length) {
+    applyAggregatedBlockReasons(finalResponse, blockReasons)
+  } else {
+    const advisory = selectStopAction(advisories)
+    if (advisory) finalResponse.systemMessage = advisory.reason
+  }
 }
 
 /**
@@ -413,7 +379,7 @@ async function finalizeStopBlock(
 
 export class BlockingStrategy implements HookExecutionStrategy {
   async execute(ctx: HookStrategyContext): Promise<Record<string, any>> {
-    const isStop = ctx.canonicalEvent === "stop"
+    const isStop = isStopLikeDispatchEvent(ctx.canonicalEvent)
 
     const postTool = await checkPostToolUseSkillSkip(ctx)
     if (postTool.shortCircuit) return postTool.shortCircuit
@@ -447,7 +413,7 @@ export class BlockingStrategy implements HookExecutionStrategy {
       },
     })
 
-    if (isStop && isBlock(response)) {
+    if (ctx.canonicalEvent === "stop" && isBlock(response)) {
       await finalizeStopBlock(response, ctx.enrichedPayloadStr)
     }
 
