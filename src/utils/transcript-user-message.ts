@@ -27,7 +27,7 @@ function userContent(entry: Record<string, any>): unknown {
   return null
 }
 
-function extractUserMessage(line: string): TranscriptUserMessage | null {
+export function extractUserMessage(line: string): TranscriptUserMessage | null {
   if (!line.includes('"user"') && !line.includes('"human"') && !line.includes('"user_message"'))
     return null
   const parsed = tryParseJsonLine(line)

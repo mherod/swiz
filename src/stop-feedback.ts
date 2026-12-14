@@ -1,3 +1,5 @@
+import { bestStopDiagnostic } from "./stop-urgency.ts"
+
 /** Agent-facing Stop output. Keep the complete finding in execution diagnostics. */
 export const STOP_MESSAGE_LIMIT = 300
 const NEXT_LIMIT = 170
@@ -160,8 +162,7 @@ function branchMessage({ cause, detail }: FindingLines): string | null {
 function lintMessage({ lines }: FindingLines): string {
   const timeout = lines.find((line) => line.startsWith("TIMEOUT: lint-staged"))
   if (timeout) return compactStopMessage(timeout, "Investigate the timeout and rerun lint-staged.")
-  const diagnostic =
-    lines.find((line) => /:\d+:\d+\b/.test(line)) ?? lines.find((line) => /\berror\b/i.test(line))
+  const diagnostic = bestStopDiagnostic(lines) ?? lines.find((line) => /\berror\b/i.test(line))
   return compactStopMessage(
     diagnostic ? `Lint-staged failed — ${diagnostic}` : "Lint-staged failed.",
     "Fix the lint error and rerun lint-staged."

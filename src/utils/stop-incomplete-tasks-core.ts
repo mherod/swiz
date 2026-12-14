@@ -9,10 +9,10 @@
  * is needed, so each consumer can emit it in its own way.
  */
 
-import { orderBy } from "lodash-es"
 import { formatActionPlan } from "../action-plan.ts"
 import { isCurrentAgent } from "../agent-paths.ts"
 import type { HookOutput } from "../schemas.ts"
+import { stopRelevance } from "../stop-urgency.ts"
 import {
   buildTaskReviewInstruction,
   getTaskToolName,
@@ -25,22 +25,57 @@ import {
   readSessionTasksUnioned,
   type SessionTask,
 } from "../tasks/task-recovery.ts"
+import { compareTaskIds } from "../tasks/task-repository.ts"
 import { isTaskSubjectCarryoverDeferral } from "../tasks/task-subject-deferral.ts"
+import { indexTasksById, openBlockersOf } from "../tasks/task-topology.ts"
 import { stopIncompleteTasksLogPath } from "../temp-paths.ts"
 import { blockStopObj } from "./hook-response.ts"
 
 // ─── Incomplete detail formatting ───────────────────────────────────────────
 
+/** Pass the current goal's relevance to the prerequisites that can advance it.
+ * Only propagate improvements so even a cyclic queue terminates. */
+function rankOpenTasks(open: SessionTask[]) {
+  const tasks = open.map((task) => ({ ...task, blockedBy: task.blockedBy ?? [] }))
+  const byId = indexTasksById(tasks)
+  const rows = tasks.map((task) => ({
+    task,
+    blockers: openBlockersOf(task, byId),
+    relevance: stopRelevance(`Task #${task.id} ${task.subject}`),
+    active: Number(task.status === "in_progress"),
+    frees: 0,
+  }))
+  const ranks = new Map(rows.map((row) => [row.task.id, row]))
+  for (const { blockers } of rows) {
+    if (blockers.length === 1) ranks.get(blockers[0]!)!.frees++
+  }
+  const queue = [...rows]
+  for (const row of queue) {
+    for (const id of row.blockers) {
+      const parent = ranks.get(id)!
+      if (row.relevance <= parent.relevance && row.active <= parent.active) continue
+      parent.relevance = Math.max(row.relevance, parent.relevance)
+      parent.active = Math.max(row.active, parent.active)
+      queue.push(parent)
+    }
+  }
+  return rows.sort(
+    (a, b) =>
+      Number(!!a.blockers.length) - Number(!!b.blockers.length) ||
+      b.relevance - a.relevance ||
+      b.active - a.active ||
+      b.frees - a.frees ||
+      compareTaskIds(a.task.id, b.task.id) ||
+      a.task.id.localeCompare(b.task.id)
+  )
+}
+
 export function getIncompleteDetails(allTasks: SessionTask[]): string[] {
-  const incompleteTaskRows = allTasks
+  const open = allTasks
     .filter((t) => t.id && t.id !== "null")
     .filter((t): t is SessionTask => isIncompleteTaskStatus(t.status))
     .filter((t) => !isTaskSubjectCarryoverDeferral(t.subject))
-  return orderBy(
-    incompleteTaskRows,
-    [(task) => (task.status === "in_progress" ? 1 : 0), (task) => Number.parseInt(task.id, 10)],
-    ["desc", "asc"]
-  ).map((t) => `${t.subject} (task #${t.id})`)
+  return rankOpenTasks(open).map(({ task }) => `${task.subject} (task #${task.id})`)
 }
 
 // ─── Public entry point ─────────────────────────────────────────────────────

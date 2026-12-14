@@ -12,6 +12,7 @@ import { getIssueStore, getIssueStoreReader } from "../../src/issue-store.ts"
 import type { StopHookInput } from "../../src/schemas.ts"
 import { skillExistsForHookPayload } from "../../src/skill-utils.ts"
 import { stopActionId } from "../../src/stop-actions.ts"
+import { stopRelevance } from "../../src/stop-urgency.ts"
 import {
   resolveCurrentFeatureBranch,
   resolveCurrentGitHubBranch,
@@ -122,12 +123,30 @@ export async function pollUntilComplete(
   return value
 }
 
+/** Keep failures ahead of verification. Among peers prefer the requested run,
+ * then a concrete log to inspect and the most recent evidence. */
+export function nextCiRun(runs: CIRun[]): CIRun {
+  const relevance = (run: CIRun) =>
+    run.databaseId ? stopRelevance(`CI run #${run.databaseId}`) : 0
+  return runs.toSorted(
+    (a, b) =>
+      Number(b.conclusion === "failure") - Number(a.conclusion === "failure") ||
+      relevance(b) - relevance(a) ||
+      Number(b.conclusion === "action_required") - Number(a.conclusion === "action_required") ||
+      Number(b.status === "in_progress") - Number(a.status === "in_progress") ||
+      Number(!!b.databaseId) - Number(!!a.databaseId) ||
+      b.createdAt.localeCompare(a.createdAt) ||
+      (b.databaseId ?? 0) - (a.databaseId ?? 0) ||
+      a.workflowName.localeCompare(b.workflowName)
+  )[0]!
+}
+
 function buildFailingResult(
   branch: string,
   failing: CIRun[],
   payload: Record<string, unknown>
 ): WorkflowStep {
-  const first = failing.find((run) => run.conclusion === "failure") ?? failing[0]!
+  const first = nextCiRun(failing)
   const names = failing.map((r) => `${r.workflowName} (${r.conclusion})`).join(", ")
   let summary = `GitHub CI is failing on branch '${branch}'.\n\n`
   summary += `Failing checks (${failing.length}): ${names}\n\n`
@@ -163,6 +182,7 @@ function buildFailingResult(
     action: {
       id: stopActionId(String(payload.cwd ?? ""), "ci", branch),
       kind: first.conclusion === "failure" ? "repair" : "verify",
+      state: first.conclusion === "failure" ? "failed" : "unverified",
       title: `Resolve failing CI on ${branch}`,
       reason: `Failing checks: ${first.workflowName} (${first.conclusion}).`,
       instruction: first.databaseId
@@ -184,7 +204,7 @@ function buildActiveResult(
   active: CIRun[],
   payload: Record<string, unknown>
 ): WorkflowStep {
-  const first = active[0]!
+  const first = nextCiRun(active)
   const names = active.map((r) => `${r.workflowName} (${r.status})`).join(", ")
   let summary = `GitHub CI is still running on branch '${branch}' after waiting ${MAX_POLL_MS / 1000}s.\n\n`
   summary += `Active checks (${active.length}): ${names}\n\n`
@@ -205,6 +225,7 @@ function buildActiveResult(
     action: {
       id: stopActionId(String(payload.cwd ?? ""), "ci", branch),
       kind: "verify",
+      state: "waiting",
       title: `Verify CI on ${branch}`,
       reason: `${first.workflowName} on ${branch} is ${first.status === "queued" ? "queued" : "still running"}.`,
       instruction: first.databaseId

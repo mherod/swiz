@@ -257,10 +257,18 @@ export async function runSwizHookAsMain(
       normalizedPayload: structuredClone(input),
     })
   }
-  const output = await runSwizHook(hook, input, {
-    timeoutMs: hook.timeout === undefined ? undefined : hook.timeout * 1000,
-  })
-  await emitHookOutputIfNonEmpty(hook, output)
+  const run = async () => {
+    const output = await runSwizHook(hook, input, {
+      timeoutMs: hook.timeout === undefined ? undefined : hook.timeout * 1000,
+    })
+    await emitHookOutputIfNonEmpty(hook, output)
+  }
+  if (hook.event === "stop" || hook.event === "subagentStop") {
+    const { withStopFocus } = await import("./stop-focus.ts")
+    await withStopFocus(input, run)
+  } else {
+    await run()
+  }
   // The hook decision is already emitted above. Keep the old flush point for
   // compatibility with any external hook path that still tracks async rewrites.
   await flushPendingAutoSteerHumanisation()

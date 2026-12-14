@@ -2,10 +2,16 @@ import { type StopAction, stopActionId } from "../../src/stop-actions.ts"
 import { branchRecoveryAdvice, CHECK_UPSTREAM } from "../../src/utils/git-context-messages.ts"
 import type { GitContext } from "./types.ts"
 
-function recovery(ctx: GitContext, reason: string, instruction: string): StopAction {
+function recovery(
+  ctx: GitContext,
+  reason: string,
+  instruction: string,
+  state?: StopAction["state"]
+): StopAction {
   return {
     id: stopActionId(ctx.cwd, "recovery", ctx.gitStatus.branch),
     kind: "recovery",
+    state,
     title: "Check repository state",
     reason,
     instruction,
@@ -19,7 +25,8 @@ function ownershipHold(ctx: GitContext): StopAction | undefined {
     return recovery(
       ctx,
       `Ownership discovery is unavailable (${ctx.ownership.reason}).`,
-      "Confirm the checkout and session, then retry ownership discovery before staging or changing branches."
+      "Confirm the checkout and session, then retry ownership discovery before staging or changing branches.",
+      "hold"
     )
   }
   const peer = ctx.ownership.ownership.editedByOthers[0]
@@ -27,7 +34,8 @@ function ownershipHold(ctx: GitContext): StopAction | undefined {
     return recovery(
       ctx,
       `A peer session has uncommitted changes in ${JSON.stringify(peer)}.`,
-      "Leave peer files untouched. Recheck ownership after the peer commits before continuing Git operations."
+      "Leave peer files untouched. Recheck ownership after the peer commits before continuing Git operations.",
+      "hold"
     )
   }
   return undefined

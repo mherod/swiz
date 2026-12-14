@@ -10,7 +10,8 @@ import { getOpenPrForBranch, git } from "../src/git-helpers.ts"
 import type { SwizHookOutput, SwizHookRunContext, SwizStopHook } from "../src/SwizHook.ts"
 import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import { type StopHookInput, stopHookInputSchema } from "../src/schemas.ts"
-import { type StopAction, stopActionId, withStopAction } from "../src/stop-actions.ts"
+import { type StopAction, stopActionId } from "../src/stop-actions.ts"
+import { bestStopDiagnostic } from "../src/stop-urgency.ts"
 import { recordExecutionDuration } from "../src/utils/execution-timing.ts"
 import { branchRecoveryAdvice } from "../src/utils/git-context-messages.ts"
 import { getDefaultBranch, isDefaultBranch } from "../src/utils/git-utils.ts"
@@ -380,19 +381,26 @@ async function collectQualityResults(
 }
 
 /** Prefer a concrete source diagnostic over command banners and the exit code. */
-function qualityAction(result: QualityCheckResult, cwd: string): StopAction {
+function qualityDetail(result: QualityCheckResult): string | undefined {
   const lines = Bun.stripANSI(result.output)
     .split(/\r?\n/)
     .map((line) => line.trim())
+  if (result.status === "failed") {
+    const diagnostic = bestStopDiagnostic(lines) ?? lines.find((line) => /error TS\d+/.test(line))
+    if (diagnostic) return diagnostic
+  }
+  return lines.find((line) => line && !/^(?:Exit \d+\.|Selection:|\$ )/.test(line))
+}
+
+function qualityAction(result: QualityCheckResult, cwd: string): StopAction {
   const failed = result.status === "failed"
-  const detail =
-    (failed && lines.find((line) => /:\d+:\d+\b|\(\d+,\d+\):|error TS\d+/.test(line))) ||
-    lines.find((line) => line && !/^(?:Exit \d+\.|Selection:|\$ )/.test(line))
+  const detail = qualityDetail(result)
   const command = result.command || "Quality checks"
   const status = failed ? "failed" : `unverified (${result.status})`
   return {
     id: stopActionId(cwd, "quality", command),
     kind: failed ? "repair" : "verify",
+    state: failed ? "failed" : "unverified",
     title: failed ? "Fix the failing quality check" : "Complete quality verification",
     reason: `${command} ${status}${detail ? ` — ${detail}` : "."}`,
     instruction: !result.command
@@ -414,13 +422,15 @@ export async function qualityResultsResponse(
     const status = result.status === "failed" ? "failed" : `${result.status} (unverified)`
     return `${result.command ? `\`${result.command}\` ${status}:\n` : ""}${summarizeCheckOutput(result.output)}`
   })
-  const failure = incomplete.find((result) => result.status === "failed")
-  const reason = failure
+  const reason = incomplete.some((result) => result.status === "failed")
     ? await buildQualityBlockReason(details, ctx)
     : `Quality checks remain unverified.\n\n${details.join("\n\n")}\n\n` +
       "Complete verification before stopping. Re-run the listed commands in the reported command cwd and investigate execution or timing problems. " +
       "An incomplete run does not establish lint or type errors."
-  return withStopAction(blockStopObj(reason), qualityAction(failure ?? incomplete[0]!, ctx.cwd))
+  return {
+    ...blockStopObj(reason),
+    _stopActions: incomplete.map((result) => qualityAction(result, ctx.cwd)),
+  }
 }
 
 export async function evaluateStopQualityChecks(

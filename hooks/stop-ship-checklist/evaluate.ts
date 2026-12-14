@@ -14,7 +14,7 @@ import {
 } from "../../src/github-advisories.ts"
 import type { SwizHookOutput } from "../../src/SwizHook.ts"
 import type { StopHookInput } from "../../src/schemas.ts"
-import { stopActionPriority } from "../../src/stop-actions.ts"
+import { compareStopActions } from "../../src/stop-actions.ts"
 import { blockStopObj } from "../../src/utils/hook-response.ts"
 import { completeSessionTask, createSessionTask } from "../../src/utils/session-task-io.ts"
 import type { GitWorkflowCollectResult } from "../stop-git-status/types.ts"
@@ -34,11 +34,7 @@ const SHIP_CHECKLIST_TASK_SUBJECT = "Complete ship checklist before stopping"
 const SHIP_CHECKLIST_COMPLETION_EVIDENCE = "note:ship checklist passed"
 
 function nextChecklistStep(steps: WorkflowStep[]): WorkflowStep | undefined {
-  return steps.toSorted(
-    (a, b) =>
-      stopActionPriority(a.action) - stopActionPriority(b.action) ||
-      (a.action?.id ?? "").localeCompare(b.action?.id ?? "")
-  )[0]
+  return steps.toSorted((a, b) => compareStopActions(a.action, b.action))[0]
 }
 
 function collectGitStep(result: GitWorkflowCollectResult | null): WorkflowStep | null {
@@ -60,19 +56,15 @@ async function isProjectAffiliated(sessionId: string, cwd: string): Promise<bool
 }
 
 async function mergeChecklistStepsIntoTasks(
-  steps: WorkflowStep[],
+  next: WorkflowStep,
   sessionId: string,
   cwd: string
 ): Promise<void> {
-  const mergeIssueSteps = await isProjectAffiliated(sessionId, cwd)
-  const next = nextChecklistStep(steps)
-  for (const step of next ? [next] : []) {
-    if (step.kind === "issues" && !mergeIssueSteps) continue
-    const plan = step.action
-      ? [step.action.title, [step.action.instruction, step.action.doneWhen]]
-      : step.planSteps
-    await mergeActionPlanIntoTasks(plan, sessionId, cwd)
-  }
+  if (next.kind === "issues" && !(await isProjectAffiliated(sessionId, cwd))) return
+  const plan = next.action
+    ? [next.action.title, [next.action.instruction, next.action.doneWhen]]
+    : next.planSteps
+  await mergeActionPlanIntoTasks(plan, sessionId, cwd)
 }
 
 export async function prepareBlockingChecklistTasks(
@@ -87,12 +79,13 @@ export async function prepareBlockingChecklistTasks(
     "Complete the selected action, then reassess the remaining checklist findings.",
     cwd
   )
-  await mergeChecklistStepsIntoTasks(result.steps, sessionId, cwd)
-
-  if (nextChecklistStep(result.steps)?.kind === "issues") {
+  const next = nextChecklistStep(result.steps)
+  if (!next) return
+  await mergeChecklistStepsIntoTasks(next, sessionId, cwd)
+  if (next.kind === "issues") {
     await updateCooldown(sessionId, cwd)
   }
-  if (nextChecklistStep(result.steps)?.kind === "git") {
+  if (next.kind === "git") {
     await markPushPrompted(sessionId)
   }
 }

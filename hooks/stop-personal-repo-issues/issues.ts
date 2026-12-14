@@ -8,6 +8,7 @@ import {
   getIssueStoreReader,
   replayPendingMutations,
 } from "../../src/issue-store.ts"
+import { stopRelevance } from "../../src/stop-urgency.ts"
 import { messageFromUnknownError } from "../../src/utils/hook-json-helpers.ts"
 import {
   REFINEMENT_SKIP_NORM,
@@ -153,7 +154,16 @@ function scoreIssue(issue: Issue): number {
 }
 
 export function sortIssuesByScoreAndNumber(issues: Issue[]): Issue[] {
-  return orderBy(issues, [(issue) => scoreIssue(issue), (issue) => issue.number], ["desc", "desc"])
+  // Only compare eligible peers within the caller's existing readiness group.
+  return orderBy(
+    issues,
+    [
+      (issue) => stopRelevance(`#${issue.number}`),
+      (issue) => scoreIssue(issue),
+      (issue) => issue.number,
+    ],
+    ["desc", "desc", "desc"]
+  )
 }
 
 export async function getAllOpenIssues(

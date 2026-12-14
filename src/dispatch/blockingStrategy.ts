@@ -3,6 +3,7 @@ import { type HookDef, type HookGroup, hookIdentifier, isInlineHookDef } from ".
 import type { HookOutput } from "../schemas.ts"
 import { readStopFinding, type StopFinding, selectStopAction } from "../stop-actions.ts"
 import { validateStopRewrite } from "../stop-feedback.ts"
+import { withStopFocus } from "../stop-focus.ts"
 import { mergeHookSpecificOutputClone } from "../utils/hook-specific-output.ts"
 import { orderHookContexts } from "./context-order.ts"
 import { injectDeadlinePayloadContext } from "./deadline-context.ts"
@@ -390,29 +391,33 @@ export class BlockingStrategy implements HookExecutionStrategy {
 
     const finalResponse: Record<string, any> = {}
 
-    const response = await runStrategyPipeline(ctx, {
-      // Stop events: don't abort on first block — let all hooks race fairly
-      // within the collection window so slower hooks get a chance to respond.
-      onResult: isStop
-        ? undefined
-        : (result, abort) => {
-            if (result.parsed && isBlock(result.parsed)) abort()
-          },
-      collectionTimeoutMs: isStop ? STOP_COLLECTION_TIMEOUT_MS : undefined,
-      processResults: async (results, executions) => {
-        if (isStop) {
-          processAggregatedStopResults(results, executions, finalResponse, ctx.hookEventName)
-        } else {
-          processBlockingResults(results, executions, finalResponse, ctx.hookEventName)
-        }
+    const run = () =>
+      runStrategyPipeline(ctx, {
+        // Stop events: don't abort on first block — let all hooks race fairly
+        // within the collection window so slower hooks get a chance to respond.
+        onResult: isStop
+          ? undefined
+          : (result, abort) => {
+              if (result.parsed && isBlock(result.parsed)) abort()
+            },
+        collectionTimeoutMs: isStop ? STOP_COLLECTION_TIMEOUT_MS : undefined,
+        processResults: async (results, executions) => {
+          if (isStop) {
+            processAggregatedStopResults(results, executions, finalResponse, ctx.hookEventName)
+          } else {
+            processBlockingResults(results, executions, finalResponse, ctx.hookEventName)
+          }
 
-        if (!isBlock(finalResponse)) {
-          log(`   result: all passed`)
-        }
-        return finalResponse
-      },
-    })
+          if (!isBlock(finalResponse)) {
+            log(`   result: all passed`)
+          }
+          return finalResponse
+        },
+      })
 
+    const response = isStop
+      ? await withStopFocus(JSON.parse(ctx.enrichedPayloadStr), run)
+      : await run()
     if (ctx.canonicalEvent === "stop" && isBlock(response)) {
       await finalizeStopBlock(response, ctx.enrichedPayloadStr)
     }
