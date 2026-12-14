@@ -20,6 +20,7 @@ import {
   withApiCache,
   withApiInclude,
 } from "./git-helpers.ts"
+import { configuredGithubHost } from "./github-identity.ts"
 import { useTempDir } from "./utils/test-utils.ts"
 
 const checkouts = useTempDir("swiz-remote-host-")
@@ -48,9 +49,26 @@ describe("GitHub repository discovery", () => {
     expect(slugFromRemoteUrl(url)).toBe("owner/repo")
   })
 
+  test("Enterprise discovery uses only the selected gh configuration", async () => {
+    const home = await checkouts.create()
+    const xdg = join(home, "xdg")
+    const config = join(home, "selected")
+    await Bun.write(join(home, ".config", "gh", "hosts.yml"), "home.example.test: {}\n")
+    await Bun.write(join(xdg, "gh", "hosts.yml"), "xdg.example.test: {}\n")
+    await Bun.write(join(config, "hosts.yml"), "selected.example.test: {}\n")
+    const env = { HOME: home, XDG_CONFIG_HOME: xdg, GH_CONFIG_DIR: config }
+    expect(await configuredGithubHost("selected.example.test", env)).toBe(true)
+    expect(await configuredGithubHost("xdg.example.test", env)).toBe(false)
+    expect(await configuredGithubHost("home.example.test", env)).toBe(false)
+    expect(
+      await configuredGithubHost("xdg.example.test", { HOME: home, XDG_CONFIG_HOME: xdg })
+    ).toBe(true)
+    expect(await configuredGithubHost("home.example.test", { HOME: home })).toBe(true)
+  })
+
   test("re-reads the origin and keeps fork discovery within one configured host", async () => {
     const cwd = await checkouts.create()
-    const previous = process.env.GH_CONFIG_DIR
+    const previous = { GH_CONFIG_DIR: process.env.GH_CONFIG_DIR, GH_REPO: process.env.GH_REPO }
     await Bun.write(join(cwd, "hosts.yml"), "enterprise.example.test:\n  user: fixture\n")
     let origin = "https://github.com/first/repo.git"
     let upstream = "https://enterprise.example.test/team/repo.git"
@@ -61,6 +79,7 @@ describe("GitHub repository discovery", () => {
     })
     try {
       process.env.GH_CONFIG_DIR = cwd
+      delete process.env.GH_REPO
       await withGitClient({ run: async (args) => run(args), runSync: run }, async () => {
         expect(await getRepoSlug(cwd)).toBe("first/repo")
         expect(await detectForkTopology(cwd)).toBeNull()
@@ -81,8 +100,10 @@ describe("GitHub repository discovery", () => {
         expect(await currentGithubRepo(cwd, "explicit/repo")).toBe("explicit/repo")
       })
     } finally {
-      if (previous === undefined) delete process.env.GH_CONFIG_DIR
-      else process.env.GH_CONFIG_DIR = previous
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
     }
   })
 })

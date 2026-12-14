@@ -107,7 +107,13 @@ async function runHook(
   await mkdir(fakeTmpDir, { recursive: true })
 
   return await runHookInProcess(HOOK, payload, {
-    env: neutralAgentEnv({ HOME: fakeHome, TMPDIR: fakeTmpDir }),
+    // gh gives both of these precedence over HOME. Keep the fixture's
+    // hosts.yml authoritative even on runners with their own configuration.
+    env: {
+      ...neutralAgentEnv({ HOME: fakeHome, TMPDIR: fakeTmpDir }),
+      GH_CONFIG_DIR: undefined,
+      XDG_CONFIG_HOME: undefined,
+    },
   })
 }
 
@@ -339,6 +345,7 @@ describe("pretooluse-sandboxed-edits", () => {
     })
     const reason = result.json?.hookSpecificOutput as Record<string, any>
     const msg = String(reason?.permissionDecisionReason)
+    expect(reason?.permissionDecision).toBe("deny")
     expect(msg).toContain("acme/widget")
     expect(msg).toContain("--hostname github.example.com")
   })
@@ -360,6 +367,7 @@ describe("pretooluse-sandboxed-edits", () => {
     })
     const reason = result.json?.hookSpecificOutput as Record<string, any>
     const msg = String(reason?.permissionDecisionReason)
+    expect(reason?.permissionDecision).toBe("deny")
     expect(msg).toContain("acme/widget")
     expect(msg).toContain("--hostname github.example.com")
   })
