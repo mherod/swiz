@@ -7,6 +7,7 @@ import { getIssueStore, resetIssueStore } from "../src/issue-store.ts"
 import { bundledHookManifest } from "../src/manifest.ts"
 import { resolveProjectRoot } from "../src/project-identity.ts"
 import { projectKeyFromCwd } from "../src/project-key.ts"
+import type { PostToolHookInput } from "../src/schemas.ts"
 import { BRANCH_LEASE_MS } from "../src/session-branch-claims.ts"
 import { gitAt } from "../src/utils/git-worktree-state.ts"
 import { cleanPeerBranch } from "../src/utils/session-branch-ownership.ts"
@@ -286,6 +287,99 @@ test("a Codex workdir requires the original session's live metadata", () =>
     expect((await dispatch("stop", observer)).decision).toBe("block")
   }))
 
+test("active work keeps a clean branch with its owner past the original 30 minutes", () =>
+  withBranchHome(async () => {
+    const { checkout, peer, observer, commit, dispatch } = await fixture()
+    const claims = getIssueStore().branchClaims
+    const now = Date.now()
+    using clock = spyOn(Date, "now").mockReturnValue(now - 45 * 60_000)
+    await commit(peer)
+    const original = claims.active(checkout)!
+    expect(original.expiresAt).toBeLessThan(now)
+    clock.mockReturnValue(now - 25 * 60_000)
+    await dispatch("postToolUse", peer, {
+      tool_name: "Read",
+      tool_input: { file_path: "work.txt" },
+      tool_response: { content: "work" },
+    })
+    clock.mockReturnValue(now - 5 * 60_000)
+    await dispatch("postToolUse", peer, {
+      tool_name: "exec_command",
+      tool_input: { cmd: "bun test" },
+      tool_response: { exit_code: 0 },
+    })
+    clock.mockRestore()
+    const renewed = claims.active(checkout)
+    expect(renewed).toEqual({ ...original, expiresAt: now - 5 * 60_000 + BRANCH_LEASE_MS })
+    expectPreserved(await dispatch("stop", observer))
+    expect(claims.active(checkout)).toEqual(renewed)
+    expect((await dispatch("stop", peer)).decision).toBe("block")
+  }))
+
+test("owner activity can renew a dirty checkout without hiding changes or moving its base", () =>
+  withBranchHome(async () => {
+    const { cwd, checkout, observer, peer, commit, dispatch } = await fixture()
+    const claims = getIssueStore().branchClaims
+    await commit(peer)
+    await commit(peer)
+    const original = claims.active(checkout)!
+    await Bun.write(join(cwd, "work.txt"), "more work")
+    await dispatch("postToolUse", peer, {
+      tool_name: "Edit",
+      tool_input: { file_path: "work.txt" },
+      tool_response: { success: true },
+    })
+    const renewed = claims.active(checkout)!
+    expect(renewed.expiresAt).toBeGreaterThan(original.expiresAt)
+    expect(renewed).toEqual({ ...original, expiresAt: renewed.expiresAt })
+    expect(await cleanPeerBranch({ cwd, session_id: observer })).toBeNull()
+  }))
+
+test("only completed owner activity targeting this checkout can extend its lease", () =>
+  withBranchHome(async () => {
+    const { cwd, checkout, observer, peer, commit } = await fixture()
+    const other = join(cwd, "..", "other")
+    await commit(peer)
+    await gitAt(cwd, "clone", "--branch", "feature/live", cwd, other)
+    const claims = getIssueStore().branchClaims
+    const original = claims.active(checkout)!
+    const tool = {
+      cwd,
+      session_id: peer,
+      tool_name: "exec_command",
+      tool_input: { cmd: "git status" },
+      tool_response: { exit_code: 0 },
+    }
+    const ignored: Partial<PostToolHookInput>[] = [
+      { session_id: observer },
+      { session_id: undefined },
+      { _inferredFields: ["session_id"] },
+      { hook_event_name: "PostToolUseFailure" },
+      { tool_response: { exit_code: 1 } },
+      { tool_response: { session_id: 20 } },
+      { tool_response: "Process exited with code 1" },
+      { tool_response: undefined },
+      { tool_input: { cmd: "git commit --dry-run" } },
+      { tool_input: { cmd: "bun test", workdir: other } },
+      { tool_input: { cmd: `git -C "${other}" status` } },
+      { tool_name: "Read", tool_input: { file_path: join(other, "work.txt") } },
+      {
+        tool_name: "functions.exec",
+        tool_input: { code: 'tools.exec_command({cmd:"cat work.txt",workdir:target})' },
+      },
+      { tool_name: "TaskList", tool_input: {} },
+    ]
+    for (const fields of ignored) {
+      await postEdits.run({ ...tool, ...fields })
+      expect(claims.active(checkout), JSON.stringify(fields)).toEqual(original)
+    }
+    await postEdits.run({ ...tool, cwd: other, tool_input: { cmd: `git -C "${cwd}" status` } })
+    expect(claims.active(checkout)!.expiresAt).toBeGreaterThan(original.expiresAt)
+    claims.release(peer)
+    await postEdits.run(tool)
+    expect(claims.active(checkout)).toBeNull()
+  }))
+
 test("transcript inactivity and expiry independently restore the normal gate", () =>
   withBranchHome(async () => {
     const { checkout, observer, peer, commit, dispatch, transcript } = await fixture()
@@ -298,6 +392,11 @@ test("transcript inactivity and expiry independently restore the normal gate", (
     const claim = leases.active(checkout)!
     leases.release(peer)
     leases.recordCommit({ ...claim, parent: claim.base }, Date.now() - BRANCH_LEASE_MS)
+    await dispatch("postToolUse", peer, {
+      tool_name: "Bash",
+      tool_input: { command: "bun test" },
+      tool_response: { exit_code: 0 },
+    })
     expect(leases.active(checkout)).toBeNull()
     expect((await dispatch("stop", observer)).decision).toBe("block")
   }))
@@ -346,13 +445,28 @@ test("session end releases the owner's leases, including an untracked topic bran
 
 test("switching away and back or a new unobserved tip invalidates ownership", () =>
   withBranchHome(async () => {
-    const { cwd, git, observer, peer, commit, dispatch } = await fixture()
+    const { cwd, checkout, git, observer, peer, commit, dispatch } = await fixture()
     await commit(peer)
+    const claims = getIssueStore().branchClaims
+    const original = claims.active(checkout)
+    async function checkNoRenewal() {
+      await postEdits.run({
+        cwd,
+        session_id: peer,
+        tool_name: "Bash",
+        tool_input: { command: "bun test" },
+        tool_response: { exit_code: 0 },
+      })
+      expect(claims.active(checkout)).toEqual(original)
+    }
     await git("switch", "-c", "feature/other")
+    await checkNoRenewal()
     expect((await dispatch("stop", observer)).decision).toBe("block")
     await git("switch", "feature/live")
+    await checkNoRenewal()
     expect(await cleanPeerBranch({ cwd, session_id: observer })).toBeNull()
     await commitFile(cwd, "unobserved", "other work")
+    await checkNoRenewal()
     expect((await dispatch("stop", observer)).decision).toBe("block")
   }))
 

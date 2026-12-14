@@ -1,13 +1,21 @@
 import { AsyncLocalStorage } from "node:async_hooks"
-import { isAbsolute, resolve } from "node:path"
+import { dirname, isAbsolute, resolve } from "node:path"
 import { resolveShellCwd } from "../cwd.ts"
 import { commitDidNotComplete, createdCommitSha } from "../github-hook-identity.ts"
 import { resolveProjectRoot } from "../project-identity.ts"
 import type { HookBase, JsonLike, PostToolHookInput } from "../schemas.ts"
-import type { SessionBranchClaim } from "../session-branch-claims.ts"
+import type { SessionBranchClaim, SessionBranchClaimStore } from "../session-branch-claims.ts"
 import { editContinuationOutput, failedEditResponse } from "../session-edit-snapshot.ts"
+import { canonicalClaimPathAsync } from "../session-file-claims.ts"
 import { resolveSafeSessionId } from "../session-id.ts"
-import { isShellTool } from "../tool-matchers.ts"
+import {
+  extractFileEditTargetPaths,
+  getFileReadTargets,
+  isCodeChangeTool,
+  isShellTool,
+  READ_TOOLS,
+  SEARCH_TOOLS,
+} from "../tool-matchers.ts"
 import { resolveGitRepository } from "./git-checkout.ts"
 import { checkCheckout, gitAt } from "./git-worktree-state.ts"
 import { isJsonLikeRecord } from "./hook-json-helpers.ts"
@@ -15,6 +23,7 @@ import { LIVE_SESSION_WINDOW_MS, listLiveSessionIds } from "./session-file-owner
 import {
   type CodexExecCommand,
   extractCodexExecInvocations,
+  type ParsedGitInvocationTokens,
   parseGitInvocationTokens,
   splitShellSegments,
 } from "./shell-patterns.ts"
@@ -41,7 +50,7 @@ async function branchClaims() {
 }
 
 /** Associate a receipt only with a single unambiguous shell command. */
-function commitCall(input: PostToolHookInput): CodexExecCommand | undefined {
+function shellCall(input: PostToolHookInput): CodexExecCommand | undefined {
   const name = input.tool_name ?? ""
   const tool = input.tool_input ?? {}
   const command = tool.command ?? tool.cmd
@@ -52,19 +61,52 @@ function commitCall(input: PostToolHookInput): CodexExecCommand | undefined {
   return calls.length === 1 ? calls[0] : undefined
 }
 
-async function commitCheckout(
-  input: PostToolHookInput,
-  call: CodexExecCommand
-): Promise<string | null> {
-  if (call.workdir === null) return null
+interface BranchWork {
+  cwd: string
+  git: ParsedGitInvocationTokens | null
+  files: string[]
+}
+
+function fileWork(input: PostToolHookInput, cwd: string): BranchWork | null {
+  const name = input.tool_name ?? ""
+  const tool = input.tool_input ?? {}
+  if (SEARCH_TOOLS.has(name)) {
+    return {
+      cwd: typeof tool.path === "string" ? resolve(cwd, tool.path) : cwd,
+      git: null,
+      files: [],
+    }
+  }
+  if (!READ_TOOLS.has(name) && !isCodeChangeTool(name)) return null
+  const files = isCodeChangeTool(name)
+    ? extractFileEditTargetPaths(tool)
+    : getFileReadTargets(name, tool)
+  return files.length ? { cwd, git: null, files } : null
+}
+
+function branchWork(input: PostToolHookInput): BranchWork | null {
+  const call = shellCall(input)
+  const { cwd } = resolveShellCwd(input)
+  if (!call) return fileWork(input, cwd)
   const segments = splitShellSegments(call.command)
-  if (segments.length !== 1) return null
-  const invocation = parseGitInvocationTokens(segments[0]!)
-  if (invocation?.subcommand !== "commit") return null
-  if (invocation.args.some((arg) => ["--dry-run", "--help", "-h"].includes(arg))) return null
-  const cwd = resolve(resolveShellCwd(input).cwd, call.workdir ?? ".")
-  const target = await resolveGitRepository(invocation, cwd)
-  return target && resolveProjectRoot(target)
+  if (call.workdir === null || segments.length !== 1) return null
+  return {
+    cwd: resolve(cwd, call.workdir ?? "."),
+    git: parseGitInvocationTokens(segments[0]!),
+    files: getFileReadTargets(input.tool_name, input.tool_input),
+  }
+}
+
+async function workCheckout({ cwd, git, files }: BranchWork): Promise<string | null> {
+  if (git) {
+    const target = await resolveGitRepository(git, cwd)
+    return target && resolveProjectRoot(target)
+  }
+  if (!files.length) return resolveProjectRoot(cwd)
+  const paths = await Promise.all(files.map((path) => canonicalClaimPathAsync(resolve(cwd, path))))
+  const dirs = new Set(paths.map(dirname))
+  const checkouts = new Set(await Promise.all([...dirs].map(resolveProjectRoot)))
+  return checkouts.size === 1 ? [...checkouts][0]! : null
 }
 
 /** An intervening checkout (even away and back to the same SHA) changes the reflog action. */
@@ -99,29 +141,65 @@ function unsuccessfulResult(response: Record<string, JsonLike>): boolean {
   )
 }
 
-function commitReceipt(input: PostToolHookInput): string | undefined {
+function completedWork(input: PostToolHookInput): boolean {
   const response = input.tool_response
-  if (input.error || failedEditResponse(input) || editContinuationOutput(response)) return
-  if (commitDidNotComplete(response)) return
-  if (isJsonLikeRecord(response) && !Array.isArray(response) && unsuccessfulResult(response)) return
-  return createdCommitSha(response)
+  if (
+    response == null ||
+    response === false ||
+    input.error ||
+    failedEditResponse(input) ||
+    editContinuationOutput(response)
+  )
+    return false
+  if (typeof response === "string")
+    return !/^(?:Process exited with code|Exit code:?) [1-9]\d*\b/im.test(response)
+  return !(isJsonLikeRecord(response) && !Array.isArray(response) && unsuccessfulResult(response))
 }
 
-/** Never infer a new commit from an edit, a clean status or a session timestamp. */
-export async function recordBranchCommit(input: PostToolHookInput): Promise<void> {
+async function renewBranch(
+  claims: SessionBranchClaimStore,
+  sessionId: string,
+  work: BranchWork
+): Promise<void> {
+  if (!claims.hasActiveLease(sessionId)) return
+  const checkout = await workCheckout(work)
+  if (!checkout) return
+  const claim = claims.active(checkout)
+  if (claim?.sessionId !== sessionId) return
+  // Editing can make the tree dirty. Only Stop requires a clean checkout.
+  const tip = await readTip(checkout)
+  if (tip?.branch === claim.branch && tip.head === claim.head) claims.renew(claim)
+}
+
+async function recordBranchCommit(
+  claims: SessionBranchClaimStore,
+  owner: NonNullable<ReturnType<typeof checkoutIdentity>>,
+  work: BranchWork,
+  response: PostToolHookInput["tool_response"]
+): Promise<void> {
+  if (work.git?.args.some((arg) => ["--dry-run", "--help", "-h"].includes(arg))) return
+  const sha = createdCommitSha(response)
+  if (!sha || commitDidNotComplete(response)) return
+  const checkout = await workCheckout(work)
+  if (!checkout) return
+  const tip = await readTip(checkout)
+  if (tip?.head.startsWith(sha)) claims.recordCommit({ checkout, ...owner, ...tip })
+}
+
+/** Only a verified commit can acquire a lease. Other owner work can extend it in place. */
+export async function recordBranchActivity(input: PostToolHookInput): Promise<void> {
   try {
-    const call = commitCall(input)
-    if (!call?.command.includes("commit")) return
     const owner = checkoutIdentity(input)
-    if (!owner) return
-    const sha = commitReceipt(input)
-    if (!sha) return
-    const checkout = await commitCheckout(input, call)
-    if (!checkout) return
-    const tip = await readTip(checkout)
-    if (!tip || !tip.head.startsWith(sha)) return
+    if (!owner || !completedWork(input)) return
+    const work = branchWork(input)
+    if (!work) return
     const claims = await branchClaims()
-    if (claims) claims.recordCommit({ checkout, ...owner, ...tip })
+    if (!claims) return
+    if (work.git?.subcommand === "commit") {
+      await recordBranchCommit(claims, owner, work, input.tool_response)
+    } else {
+      await renewBranch(claims, owner.sessionId, work)
+    }
   } catch {
     // Missing Git or storage evidence leaves the ordinary Stop gates in force.
   }

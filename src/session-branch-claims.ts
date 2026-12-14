@@ -45,6 +45,32 @@ export class SessionBranchClaimStore {
       .get(checkout, now, now + BRANCH_LEASE_MS)
   }
 
+  /** Skip checkout and Git probes for sessions that have no live branch lease. */
+  hasActiveLease(sessionId: string, now = Date.now()): boolean {
+    return !!this.db
+      .query(
+        `SELECT 1 FROM session_branch_claims WHERE session_id = ? AND expires_at > ?
+         AND expires_at <= ? AND session_cwd IS NOT NULL LIMIT 1`
+      )
+      .get(sessionId, now, now + BRANCH_LEASE_MS)
+  }
+
+  /** Only extend the precise lease verified before the Git probes. A concurrent
+   * release, expiry or replacement must win, without changing the commit chain. */
+  renew(claim: SessionBranchClaim, now = Date.now()): boolean {
+    const { checkout, sessionId, branch, head, expiresAt } = claim
+    const next = now + BRANCH_LEASE_MS
+    if (expiresAt <= now || expiresAt >= next) return false
+    return (
+      this.db
+        .query(
+          `UPDATE session_branch_claims SET expires_at = ?
+         WHERE checkout = ? AND session_id = ? AND branch = ? AND head = ? AND expires_at = ?`
+        )
+        .run(next, checkout, sessionId, branch, head, expiresAt).changes === 1
+    )
+  }
+
   recordCommit(
     commit: Omit<SessionBranchClaim, "base" | "expiresAt"> & { parent: string },
     now = Date.now()

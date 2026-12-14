@@ -37,6 +37,60 @@ test("only contiguous verified commits by one owner renew the original chain", (
   }
 })
 
+test("activity only extends the exact active lease and keeps the whole commit chain", () => {
+  const store = new IssueStore(":memory:")
+  try {
+    const claims = store.branchClaims
+    const now = Date.now()
+    claims.recordCommit(commit, now)
+    claims.recordCommit({ ...commit, parent: "first", head: "second" }, now + 1)
+    const current = claims.active(commit.checkout, now + 1)!
+    expect(claims.hasActiveLease("owner", now + 1)).toBe(true)
+    expect(claims.hasActiveLease("peer", now + 1)).toBe(false)
+    for (const mismatch of [
+      { sessionId: "peer" },
+      { checkout: "/linked" },
+      { branch: "other" },
+      { head: "other" },
+    ]) {
+      expect(claims.renew({ ...current, ...mismatch }, now + 2)).toBe(false)
+    }
+    expect(claims.renew(current, now)).toBe(false)
+    expect(claims.renew(current, current.expiresAt - 1)).toBe(true)
+    const renewed = claims.active(commit.checkout, current.expiresAt)!
+    expect(renewed).toEqual({
+      ...current,
+      base: "base",
+      expiresAt: current.expiresAt - 1 + BRANCH_LEASE_MS,
+    })
+    expect(claims.renew(renewed, renewed.expiresAt)).toBe(false)
+    expect(claims.hasActiveLease("owner", renewed.expiresAt)).toBe(false)
+  } finally {
+    store.close()
+  }
+})
+
+test("a delayed heartbeat cannot overwrite a release, another renewal or a newer commit", () => {
+  const store = new IssueStore(":memory:")
+  try {
+    const claims = store.branchClaims
+    const now = Date.now()
+    claims.recordCommit(commit, now)
+    const original = claims.active(commit.checkout, now)!
+    expect(claims.renew(original, now + 1)).toBe(true)
+    expect(claims.renew(original, now + 2)).toBe(false)
+    const updated = claims.active(commit.checkout, now + 2)!
+    claims.release(commit.sessionId)
+    expect(claims.renew(updated, now + 3)).toBe(false)
+    expect(claims.active(commit.checkout, now + 3)).toBeNull()
+    claims.recordCommit({ ...commit, sessionId: "peer", head: "other" }, now + 4)
+    expect(claims.renew(updated, now + 5)).toBe(false)
+    expect(claims.active(commit.checkout, now + 5)?.sessionId).toBe("peer")
+  } finally {
+    store.close()
+  }
+})
+
 test("handoff and maintenance remove only the matching leases", () => {
   const store = new IssueStore(":memory:")
   try {

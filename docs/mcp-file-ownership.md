@@ -111,8 +111,15 @@ filesystem-locked by this tool.
 After a successful `git commit`, PostToolUse can verify the reported commit
 against the current branch tip and its local HEAD reflog. This gives the
 committing session a 30-minute lease on that exact checkout, branch and tip.
-Another verified commit renews the lease. A file reservation, a branch read,
-an empty status or another session's activity never acquires or renews it.
+Another verified commit renews the lease. Between commits, successful file
+reads, searches, edits and shell commands by the owner extend it for 30 minutes
+from that activity. Swiz resolves the tool's target checkout and verifies the
+same branch and commit before extending the lease, even during uncommitted edits.
+
+Only a verified commit can start a lease. Other sessions, Stop checks, file
+reservations and transcript activity alone cannot keep one alive. A failed
+or unfinished tool call does not renew it. Once a lease expires or is released,
+the next verified commit can establish ownership again.
 
 Stop also requires activity in the owner's transcript within the last
 15 minutes. If a Codex command's working directory differs from the original

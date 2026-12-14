@@ -21,7 +21,7 @@ import {
   isObservedEditCall,
 } from "../src/session-edit-snapshot.ts"
 import { extractFileEditTargetPaths, isFileEditTool } from "../src/tool-matchers.ts"
-import { recordBranchCommit } from "../src/utils/session-branch-ownership.ts"
+import { recordBranchActivity } from "../src/utils/session-branch-ownership.ts"
 
 export function resolveEditTargets(input: ReturnType<typeof toolHookInputSchema.parse>): string[] {
   if (!isFileEditTool(input.tool_name ?? "")) return []
@@ -146,9 +146,9 @@ export async function evaluatePosttooluseSessionEdits(
   input: PostToolHookInput,
   context?: SwizHookRunContext
 ): Promise<SwizHookOutput> {
-  if (!isObservedEditCall(input)) return {}
-  const observed = await recordObservedEdits(input, context)
-  await recordBranchCommit(input)
+  // Read-only work can keep an existing branch lease live without recording a file edit.
+  const observed = isObservedEditCall(input) ? await recordObservedEdits(input, context) : {}
+  await recordBranchActivity(input)
   if (observed) return observed
   if (isFileEditTool(input.tool_name ?? "")) {
     try {
