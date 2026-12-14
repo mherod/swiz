@@ -52,7 +52,7 @@ async function configuredUpstreamHead(cwd: string): Promise<string> {
 /**
  * Resolve the effective default branch for a repository.
  * Caches result per-cwd via {@link _defaultBranchCache} for the process lifetime
- * (default branch is immutable within a session).
+ * unless a long-lived caller needs a fresh decision before a destructive operation.
  * Precedence:
  *   1. Project setting `.swiz/config.json` → `defaultBranch`
  *   2. Fork workflow: `upstream/HEAD` (the canonical repo's default branch)
@@ -61,45 +61,30 @@ async function configuredUpstreamHead(cwd: string): Promise<string> {
  *   5. Local `master` branch
  *   6. Fallback `main`
  */
-export async function getDefaultBranch(cwd: string): Promise<string> {
+export async function getDefaultBranch(cwd: string, { fresh = false } = {}): Promise<string> {
   const cached = _defaultBranchCache.get(cwd)
-  if (cached) return cached
+  if (!fresh && cached) return cached
+  const branch = await lookupDefaultBranch(cwd, fresh)
+  _defaultBranchCache.set(cwd, branch)
+  return branch
+}
 
-  const projectSettings = await readProjectSettings(cwd)
+async function lookupDefaultBranch(cwd: string, fresh: boolean): Promise<string> {
+  const projectSettings = await readProjectSettings(cwd, { strict: fresh })
   const configured = projectSettings?.defaultBranch?.trim()
-  if (configured) {
-    _defaultBranchCache.set(cwd, configured)
-    return configured
-  }
+  if (configured) return configured
 
   const upstreamHead = await configuredUpstreamHead(cwd)
-  if (upstreamHead) {
-    _defaultBranchCache.set(cwd, upstreamHead)
-    return upstreamHead
-  }
+  if (upstreamHead) return upstreamHead
 
   const remoteHeadRef = await git(["symbolic-ref", "refs/remotes/origin/HEAD"], cwd)
   const remoteHead = remoteHeadRef.replace(/^refs\/remotes\/origin\//, "").trim()
-  if (remoteHead) {
-    _defaultBranchCache.set(cwd, remoteHead)
-    return remoteHead
-  }
+  if (remoteHead) return remoteHead
 
-  const localMain = await git(["rev-parse", "--verify", "refs/heads/main"], cwd)
-  if (localMain) {
-    _defaultBranchCache.set(cwd, "main")
-    return "main"
+  for (const branch of ["main", "master"]) {
+    if (await git(["rev-parse", "--verify", `refs/heads/${branch}`], cwd)) return branch
   }
-
-  const localMaster = await git(["rev-parse", "--verify", "refs/heads/master"], cwd)
-  if (localMaster) {
-    _defaultBranchCache.set(cwd, "master")
-    return "master"
-  }
-
-  const result = "main"
-  _defaultBranchCache.set(cwd, result)
-  return result
+  return "main"
 }
 
 /**

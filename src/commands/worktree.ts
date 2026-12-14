@@ -1,18 +1,13 @@
-import { realpath } from "node:fs/promises"
-import { resolve } from "node:path"
 import { getCollaborationModePolicy } from "../collaboration-policy.ts"
 import { getGitClient } from "../git/client.ts"
-import { isPathInsideRoot } from "../session-edit-identity.ts"
 import { settingsStore } from "../settings.ts"
 import type { Command } from "../types.ts"
-import { getDefaultBranch } from "../utils/git-utils.ts"
+import { checkCheckout, gitAt, listWorktrees, type Worktree } from "../utils/git-worktree-state.ts"
 import {
-  checkCheckout,
-  gitAt,
-  listWorktrees,
-  removalProblem,
-  type Worktree,
-} from "../utils/git-worktree-state.ts"
+  destinationBranch,
+  inspectWorktreeRemoval,
+  selectCheckouts,
+} from "../utils/git-worktree-target.ts"
 import { quotePosixShellArg } from "../utils/shell-patterns.ts"
 
 const usage =
@@ -30,20 +25,6 @@ function describeWorktree(tree: Worktree, index: number): string {
   ]
     .filter(Boolean)
     .join("  ")
-}
-
-async function destinationBranch(primary: Worktree, source: Worktree): Promise<string> {
-  if (primary.bare || !primary.branch)
-    throw new Error("The primary checkout needs an attached default branch.")
-  const branch = await getDefaultBranch(primary.path)
-  if (primary.branch !== branch) {
-    throw new Error(
-      `The primary checkout at ${primary.path} must be on ${branch}. It is on ${primary.branch}.`
-    )
-  }
-  if (source.prunable || !source.head || !primary.head)
-    throw new Error("Both checkouts need an available commit.")
-  return branch
 }
 
 async function integrationPolicy(primary: Worktree): Promise<string | null> {
@@ -231,50 +212,10 @@ async function mainline(primary: Worktree, source: Worktree, apply: boolean): Pr
   return [...summary, `${result} The linked worktree is intact.`, removalHint(source)].join("\n")
 }
 
-async function selectCheckouts(cwd: string, target: string, removing: boolean) {
-  const trees = await listWorktrees(cwd)
-  const [primary, ...linked] = trees
-  const source = linked.find((tree) => tree.path === target)
-  if (!primary || !source) throw new Error("Choose a linked checkout from swiz worktree list.")
-  if (removing) {
-    const nested = trees.find((tree) => isPathInsideRoot(source.path, tree.path))
-    if (nested)
-      throw new Error(`Cannot remove a checkout containing another worktree at ${nested.path}.`)
-  }
-  return { primary, source }
-}
-
-async function assertRemovalTarget(primary: Worktree, source: Worktree): Promise<void> {
-  // Re-read Git's registry after the history and filesystem checks. A new commit
-  // on a detached HEAD could otherwise be lost even if the checkout is clean.
-  const { primary: current, source: target } = await selectCheckouts(
-    primary.path,
-    source.path,
-    true
-  )
-  if (
-    current.path !== primary.path ||
-    current.branch !== primary.branch ||
-    current.head !== primary.head
-  )
-    throw new Error("The primary checkout changed. Preview removal again.")
-  if (
-    target.head !== source.head ||
-    target.branch !== source.branch ||
-    target.locked ||
-    target.prunable
-  )
-    throw new Error("The linked checkout changed. Preview removal again.")
-}
-
-async function removeLinked(
-  primary: Worktree,
-  source: Worktree,
-  cwd: string,
-  apply: boolean
-): Promise<string> {
-  const branch = await destinationBranch(primary, source)
-  const issue = await removalProblem(primary, source)
+async function removeLinked(cwd: string, target: string, apply: boolean): Promise<string> {
+  const { primary, source, branch, issue } = await inspectWorktreeRemoval(cwd, target, {
+    preview: !apply,
+  })
   const path = quotePosixShellArg(source.path)
   if (!apply) {
     return [
@@ -285,13 +226,6 @@ async function removeLinked(
           `From the primary checkout, run swiz worktree remove ${path} --apply`,
     ].join("\n")
   }
-  if (issue) throw new Error(issue)
-  const here = await realpath(cwd)
-  if (here === source.path || isPathInsideRoot(source.path, here))
-    throw new Error(
-      `Run removal from outside the linked checkout, for example from ${primary.path}.`
-    )
-  await assertRemovalTarget(primary, source)
   await gitAt(primary.path, "worktree", "remove", "--", source.path)
   if ((await listWorktrees(primary.path)).some((tree) => tree.path === source.path))
     throw new Error(`Git still lists ${path}. Inspect the checkout before retrying.`)
@@ -318,9 +252,8 @@ export async function runWorktree(args: string[], cwd: string): Promise<string> 
     return (await listWorktrees(cwd)).map(describeWorktree).join("\n")
   }
   const { action, path, apply } = parseWorktreeArgs(args)
-  const target = await realpath(resolve(cwd, path))
-  const { primary, source } = await selectCheckouts(cwd, target, action === "remove")
-  if (action === "remove") return removeLinked(primary, source, cwd, apply)
+  if (action === "remove") return removeLinked(cwd, path, apply)
+  const { primary, source } = await selectCheckouts(cwd, path, "mainline")
   return mainline(primary, source, apply)
 }
 

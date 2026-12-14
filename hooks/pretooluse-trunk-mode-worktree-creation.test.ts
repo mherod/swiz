@@ -325,6 +325,8 @@ describe("pretooluse-trunk-mode-worktree-creation", () => {
 
   for (const command of [
     "git worktree list",
+    "env LC_ALL=C git worktree list",
+    "env git log -- worktree remove",
     "git -C ../other worktree list --porcelain -z",
     "git -C ../other status && git log --oneline main..HEAD",
     "git -C ../primary merge --ff-only topic",
@@ -333,7 +335,12 @@ describe("pretooluse-trunk-mode-worktree-creation", () => {
     "git worktree repair",
     "echo 'git worktree add ../example'",
     "cat <<'EXAMPLE'\ngit worktree add ../example\nEXAMPLE",
-    "git worktree remove ../old-feature",
+    "git worktree remove --help",
+    "git worktree remove -h",
+    "echo 'git worktree remove ../old-feature'",
+    "echo '/usr/bin/git worktree remove -f ../old-feature'",
+    "cat <<'EXAMPLE'\ngit worktree remove -f ../old-feature\nEXAMPLE",
+    'swiz worktree remove "../linked checkout" --apply',
     "git worktree prune",
     "git worktree lock ../review",
     "git worktree unlock ../review",
@@ -349,6 +356,88 @@ describe("pretooluse-trunk-mode-worktree-creation", () => {
   test("allows opted-in worktree creation when trunk mode is disabled", async () => {
     expect(await runHook("git worktree add ../feature", { trunkMode: false })).toEqual({})
   })
+
+  test.each([
+    "git worktree remove -f ../old",
+    "git worktree remove --force -- ../old",
+    "command git worktree remove ../old -ff",
+    "git worktree list && git -C ../other worktree remove --for ../old",
+    "git worktree remove ../one ../two",
+    'git worktree remove "$checkout"',
+    "git worktree remove ../*",
+    "git worktree remove",
+  ])("denies unverifiable or forced removal without executing Git: %s", async (command) => {
+    const client = mockGit()
+    const result = await runHook(command, { client, trunkMode: false })
+    expect(result.hookSpecificOutput?.permissionDecision).toBe("deny")
+    expect(result.hookSpecificOutput?.permissionDecisionReason).toContain("swiz worktree remove")
+    expect(client.calls).toHaveLength(0)
+  })
+
+  test.each([
+    '/usr/bin/git -C "../repo" worktree remove ../old',
+    "GIT_DIR=other/.git git worktree remove -f ../old",
+    "env LC_ALL=C git worktree remove ../old",
+    'sh -c "git worktree remove ../old"',
+    "env git worktree add ../new",
+  ])("rejects wrapped worktree changes inside Codex commands: %s", async (cmd) => {
+    const client = mockGit()
+    const result = await withGitClient(client, () =>
+      evaluatePretooluseTrunkModeWorktreeCreation({
+        cwd: CWD,
+        tool_name: "functions.exec",
+        tool_input: { code: `tools.exec_command(${JSON.stringify({ cmd })})` },
+      })
+    )
+    expect(result).toMatchObject({
+      hookSpecificOutput: {
+        permissionDecision: "deny",
+        permissionDecisionReason: expect.stringContaining("Invoke git directly"),
+      },
+    })
+    expect(client.calls).toHaveLength(0)
+  })
+
+  test("fails closed on unknown directories or a failed Git probe", async () => {
+    const client = new MockGitClient(() => ({ exitCode: 128 }))
+    const result = await withGitClient(client, () =>
+      evaluatePretooluseTrunkModeWorktreeCreation({
+        cwd: process.cwd(),
+        tool_name: "Shell",
+        tool_input: { command: "git worktree remove ../unknown" },
+      })
+    )
+    expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
+    expect(client.calls.map(({ args }) => args.slice(2))).toEqual([
+      ["worktree", "list", "--porcelain", "-z"],
+    ])
+    const dynamic = await evaluatePretooluseTrunkModeWorktreeCreation({
+      cwd: CWD,
+      tool_name: "functions.exec",
+      tool_input: {
+        code: 'tools.exec_command({cmd:"git worktree remove ../other",workdir:where})',
+      },
+    })
+    expect(dynamic).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
+  })
+
+  test("denies a stalled inspection before dispatch can drop the result", async () => {
+    const client = new MockGitClient()
+    client.run = () => new Promise(() => {})
+    const result = await withGitClient(client, () =>
+      evaluatePretooluseTrunkModeWorktreeCreation({
+        cwd: process.cwd(),
+        tool_name: "Bash",
+        tool_input: { command: "git worktree remove ../other" },
+      })
+    )
+    expect(result).toMatchObject({
+      hookSpecificOutput: {
+        permissionDecision: "deny",
+        permissionDecisionReason: expect.stringContaining("timed out"),
+      },
+    })
+  }, 10_000)
 
   test("ignores non-shell tools", async () => {
     expect(await runHook("git worktree add ../feature", { toolName: "Read" })).toEqual({})

@@ -284,6 +284,121 @@ describe("swiz worktree", () => {
     expect(await git(primary, "worktree", "list", "--porcelain")).toBe(before)
   })
 
+  describe("direct git worktree remove", () => {
+    function inspect(cwd: string, command: string) {
+      return evaluatePretooluseTrunkModeWorktreeCreation({
+        cwd,
+        tool_name: "Bash",
+        tool_input: { command },
+      })
+    }
+
+    function denied(reason: RegExp) {
+      return {
+        hookSpecificOutput: {
+          permissionDecision: "deny",
+          permissionDecisionReason: expect.stringMatching(reason),
+        },
+      }
+    }
+
+    test.each([
+      true,
+      false,
+    ])("checks history and ignored files without removing anything (detached %p)", async (detached) => {
+      const { primary, source, config, head } = await fixture("trunk", detached)
+      const command = 'git worktree remove -- "../linked checkout"'
+      expect(await inspect(primary, command)).toMatchObject(denied(/unmerged/))
+      await runWorktree(["mainline", source, "--apply"], primary)
+      await commitFile(primary, "later.txt", "later", "advance primary")
+      await Bun.write(join(primary, ".git/info/exclude"), ".env\nnode_modules/\ndist/\n")
+      await Bun.write(join(source, "node_modules/pkg/index.js"), "generated")
+      await Bun.write(join(source, "dist/app.js"), "generated")
+      expect(await inspect(primary, command)).toEqual({})
+      await Bun.write(join(source, ".env"), "MODE=linked")
+      expect(await inspect(primary, command)).toMatchObject(denied(/\.env.*missing/))
+      await Bun.write(join(primary, ".env"), "MODE=shared")
+      expect(await inspect(primary, command)).toMatchObject(denied(/\.env.*differ/))
+      await Bun.write(join(primary, ".env"), "MODE=linked")
+      expect(await inspect(primary, command)).toEqual({})
+      await Bun.write(config, JSON.stringify({ defaultBranch: "other", allowWorktrees: true }))
+      expect(await inspect(primary, command)).toMatchObject(denied(/must be on other/))
+      expect(await git(source, "rev-parse", "HEAD")).toBe(head)
+      expect(await Bun.file(join(source, ".env")).text()).toBe("MODE=linked")
+      expect(await runWorktree(["list"], primary)).toContain(source)
+    })
+
+    test("uses each Git and Codex working directory and checks every removal", async () => {
+      const { primary, source, root } = await fixture()
+      const other = await fixture()
+      await runWorktree(["mainline", source, "--apply"], primary)
+      await mkdir(join(primary, "subdir"))
+      await mkdir(join(other.primary, "subdir"))
+      await symlink(other.primary, join(root, "jump"), "dir")
+      const throughLink = "jump/../primary checkout"
+      expect(await git(root, "-C", throughLink, "rev-parse", "--show-toplevel")).toBe(other.primary)
+      expect(
+        await inspect(root, `git -C "${throughLink}" worktree remove "../linked checkout"`)
+      ).toMatchObject(denied(/unmerged/))
+      expect(
+        await evaluatePretooluseTrunkModeWorktreeCreation({
+          cwd: root,
+          tool_name: "exec_command",
+          tool_input: { workdir: throughLink, cmd: 'git worktree remove "../linked checkout"' },
+        })
+      ).toMatchObject(denied(/unmerged/))
+      const safe =
+        'git -C "primary checkout" -C subdir worktree remove "../../linked checkout" 2>&1'
+      expect(await inspect(root, safe)).toEqual({})
+      expect(
+        await inspect(
+          primary,
+          'git worktree list && git --no-pager worktree remove "linked checkout"'
+        )
+      ).toEqual({})
+      expect(
+        await inspect(
+          primary,
+          'git -c color.ui=false worktree remove --no-force "../linked checkout"'
+        )
+      ).toEqual({})
+      expect(
+        await inspect(root, `git -C "${source}" commit --allow-empty -m work && ${safe}`)
+      ).toMatchObject(denied(/separately/))
+      expect(
+        await inspect(source, `git -C "${primary}" worktree remove "${source}"`)
+      ).toMatchObject(denied(/outside/))
+      const unsafe = `git -C "${other.primary}" worktree remove "../linked checkout"`
+      expect(await inspect(root, `${safe} && ${unsafe}`)).toMatchObject(denied(/unmerged/))
+      const nested = (workdir: string) =>
+        evaluatePretooluseTrunkModeWorktreeCreation({
+          cwd: root,
+          tool_name: "functions.exec",
+          tool_input: { code: `tools.exec_command(${JSON.stringify({ cmd: safe, workdir })})` },
+        })
+      expect(await nested(root)).toEqual({})
+      expect(await nested(other.root)).toMatchObject(denied(/unmerged/))
+      expect(await inspect(primary, 'git worktree remove -f "../linked checkout"')).toMatchObject(
+        denied(/force/i)
+      )
+      expect(await inspect(source, "git worktree remove .")).toMatchObject(denied(/outside/))
+      expect(await inspect(primary, "git worktree remove .")).toMatchObject(
+        denied(/linked checkout/)
+      )
+      await git(primary, "worktree", "lock", source)
+      expect(await inspect(root, safe)).toMatchObject(denied(/locked/))
+    })
+
+    test("protects unreferenced detached history even when the current commit was integrated", async () => {
+      const { primary, source, head, base } = await fixture("main", true)
+      await git(source, "switch", "--detach", base)
+      const command = `git worktree remove "${source}"`
+      expect(await inspect(primary, command)).toMatchObject(denied(/reflog/))
+      await git(primary, "branch", "keep-earlier-tip", head)
+      expect(await inspect(primary, command)).toEqual({})
+    })
+  })
+
   describe("remove", () => {
     test.each([
       false,
@@ -457,6 +572,12 @@ describe("swiz worktree", () => {
       if (kind === "staged") await git(source, "add", path)
       const preview = await runWorktree(["remove", source], primary)
       expect(preview).not.toContain("--apply")
+      const direct = await evaluatePretooluseTrunkModeWorktreeCreation({
+        cwd: primary,
+        tool_name: "exec_command",
+        tool_input: { cmd: `git worktree remove "${source}"` },
+      })
+      expect(direct).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
       await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(
         /uncommitted|assume-unchanged/i
       )
