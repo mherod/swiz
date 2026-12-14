@@ -281,7 +281,7 @@ async function removeLinked(
       `Source  ${describeWorktree(source, 1)}`,
       `Target  ${describeWorktree(primary, 0)}`,
       issue ??
-        `This checkout is clean and ${branch} contains its commits. Removal also deletes any Git-ignored files.\n` +
+        `This checkout is clean and ${branch} contains its commits. Removal deletes Git-ignored files, including generated outputs and verified local copies.\n` +
           `From the primary checkout, run swiz worktree remove ${path} --apply`,
     ].join("\n")
   }
@@ -337,7 +337,7 @@ export const worktreeCommand: Command = {
     {
       flags: "remove <path>",
       description:
-        "Preview removal of a clean, merged checkout including ignored files. Its branch is kept.",
+        "Preview removal of a clean, merged checkout. Checks ignored local files against the primary checkout and keeps the branch.",
     },
     {
       flags: "--apply",

@@ -1,5 +1,8 @@
-import { readdir } from "node:fs/promises"
+import { readdir, realpath } from "node:fs/promises"
+import { basename, join } from "node:path"
 import { getGitClient } from "../git/client.ts"
+import { isNodeModulesPath } from "../node-modules-path.ts"
+import { isPathInsideRoot } from "../session-edit-identity.ts"
 import { quotePosixShellArg } from "./shell-patterns.ts"
 
 export interface Worktree {
@@ -147,8 +150,86 @@ export async function linkedCommitProblem(
   return null
 }
 
+// An ignore rule alone says nothing about whether a file can be regenerated.
+const outputDirectory =
+  /(?:^|\/)(?:dist|build|out|target|coverage|\.next|\.nuxt|\.turbo|\.cache|\.parcel-cache|__pycache__)\//
+
+function disposableOutput(path: string): boolean {
+  const name = basename(path)
+  if (/^\.env(?:\.|$)/i.test(name)) return false
+  return (
+    isNodeModulesPath(path) ||
+    outputDirectory.test(path) ||
+    /\.(?:generated|tsbuildinfo|pyc|class|lcov)$/.test(name) ||
+    name === ".eslintcache" ||
+    name === ".DS_Store"
+  )
+}
+
+async function identicalFiles(left: string, right: string): Promise<boolean> {
+  const a = Bun.file(left)
+  const b = Bun.file(right)
+  const [aStat, bStat] = await Promise.all([a.stat(), b.stat()])
+  if (!aStat.isFile() || !bStat.isFile() || aStat.size !== bStat.size) return false
+  // Compare raw bytes in bounded chunks, without Git filters or text decoding.
+  const chunk = 64 * 1024
+  for (let start = 0; start < aStat.size; start += chunk) {
+    const end = Math.min(start + chunk, aStat.size)
+    const [x, y] = await Promise.all([a.slice(start, end).bytes(), b.slice(start, end).bytes()])
+    if (x.length !== end - start || !Bun.deepEquals(x, y)) return false
+  }
+  return true
+}
+
+async function ignoredCopyProblem(primary: Worktree, source: Worktree, path: string) {
+  const local = join(source.path, path)
+  const copy = join(primary.path, path)
+  const label = `Preserve ignored file ${JSON.stringify(path)} before removal.`
+  try {
+    // A symlink or a path inside a nested checkout could lose its target on removal.
+    if (
+      isPathInsideRoot(source.path, copy) ||
+      (await realpath(local)) !== local ||
+      (await realpath(copy)) !== copy
+    )
+      return `${label} Cannot verify an independent copy in the primary checkout.`
+    if (!(await identicalFiles(local, copy)))
+      return `${label} Its contents differ from the primary checkout.`
+    return null
+  } catch (error) {
+    const failure = error as { code?: string; path?: string }
+    if (failure.code === "ENOENT" && failure.path === copy)
+      return `${label} The matching file is missing from the primary checkout.`
+    return `${label} Cannot verify a matching file in the primary checkout.`
+  }
+}
+
+async function ignoredFileProblem(primary: Worktree, source: Worktree): Promise<string | null> {
+  // Enumerate files individually, including inside ignored directories.
+  const result = await getGitClient().run([
+    "-C",
+    source.path,
+    "-c",
+    "core.fsmonitor=false",
+    "ls-files",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "-z",
+  ])
+  // Git can warn about an unreadable directory and still exit successfully.
+  if (result.exitCode !== 0 || result.stderr.trim())
+    return "Could not check all ignored files. Inspect the linked checkout before removal."
+  for (const path of result.stdout.split("\0")) {
+    if (!path || disposableOutput(path)) continue
+    const problem = await ignoredCopyProblem(primary, source, path)
+    if (problem) return problem
+  }
+  return null
+}
+
 export async function removalProblem(primary: Worktree, source: Worktree): Promise<string | null> {
   if (source.locked) return `The linked checkout at ${source.path} is locked.`
   const issue = await linkedCommitProblem(primary, source)
-  return issue?.reason ?? checkCheckout(source, true)
+  return issue?.reason ?? (await checkCheckout(source, true)) ?? ignoredFileProblem(primary, source)
 }

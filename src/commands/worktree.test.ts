@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { mkdir, readdir, realpath } from "node:fs/promises"
-import { join } from "node:path"
+import { mkdir, readdir, realpath, symlink } from "node:fs/promises"
+import { basename, join } from "node:path"
 import { evaluatePretooluseTrunkModeWorktreeCreation } from "../../hooks/pretooluse-trunk-mode-worktree-creation.ts"
 import { getGitClient, withGitClient } from "../git/client.ts"
 import { useTempDir } from "../utils/test-utils.ts"
@@ -346,6 +346,100 @@ describe("swiz worktree", () => {
       await runWorktree(["remove", source, "--apply"], primary)
       expect(await readdir(root)).not.toContain("linked checkout")
       expect(await git(primary, "rev-parse", "refs/heads/topic")).toBe(head)
+    })
+
+    test("protects an ignored .env until the primary copy matches byte for byte", async () => {
+      const { primary, source, root } = await fixture()
+      await Bun.write(join(primary, ".git/info/exclude"), ".env\nnode_modules/\n")
+      await Bun.write(join(source, "node_modules/pkg/index.js"), "generated")
+      const local = join(source, ".env")
+      const counterpart = join(primary, ".env")
+      await Bun.write(local, "MODE=linked\n")
+      await runWorktree(["mainline", source, "--apply"], primary)
+
+      const preview = () => runWorktree(["remove", "."], source)
+      const apply = () => runWorktree(["remove", source, "--apply"], primary)
+      const missing = await preview()
+      expect(missing).toContain(".env")
+      expect(missing).toMatch(/missing.*primary/i)
+      expect(missing).not.toContain("--apply")
+      expect(missing).not.toContain("MODE=")
+      await expect(apply()).rejects.toThrow(/\.env.*missing/i)
+      expect(await Bun.file(counterpart).exists()).toBe(false)
+
+      await Bun.write(counterpart, "MODE=linked\n")
+      expect(await preview()).toContain("--apply")
+      // A same-size edit after a successful preview must invalidate removal.
+      await Bun.write(counterpart, "MODE=shared\n")
+      await expect(apply()).rejects.toThrow(/\.env.*differ/i)
+      const changed = await preview()
+      expect(changed).not.toContain("--apply")
+      expect(changed).not.toContain("MODE=")
+      expect(await Bun.file(local).text()).toBe("MODE=linked\n")
+      expect(await Bun.file(counterpart).text()).toBe("MODE=shared\n")
+
+      await Bun.write(counterpart, "MODE=linked\n")
+      await apply()
+      expect(await readdir(root)).not.toContain("linked checkout")
+      expect(await Bun.file(counterpart).text()).toBe("MODE=linked\n")
+    })
+
+    test.each([
+      "packages/web/.env.local",
+      "local settings/credentials.bin",
+      "dist/.env.production",
+    ])("checks ignored %s at the same relative path, including inside ignored directories", async (file) => {
+      const { primary, source } = await fixture()
+      await commitFile(
+        source,
+        ".gitignore",
+        ".swiz/\n.env.*\nlocal settings/\ndist/\n",
+        "ignore local files"
+      )
+      await runWorktree(["mainline", source, "--apply"], primary)
+      const bytes = new Uint8Array(65_537)
+      bytes[bytes.length - 1] = 255
+      await Bun.write(join(source, file), bytes)
+      await Bun.write(join(primary, basename(file)), bytes)
+      expect(await runWorktree(["remove", source], primary)).toContain(file)
+      await Bun.write(join(primary, file), bytes.with(-1, 254))
+      await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(/differ/i)
+      expect(await Bun.file(join(source, file)).bytes()).toEqual(bytes)
+      await Bun.write(join(primary, file), bytes)
+      await runWorktree(["remove", source, "--apply"], primary)
+      expect(await Bun.file(join(primary, file)).bytes()).toEqual(bytes)
+    })
+
+    test("a symlink back into the worktree is not a preserved copy", async () => {
+      const { primary, source } = await fixture()
+      await runWorktree(["mainline", source, "--apply"], primary)
+      await Bun.write(join(primary, ".git/info/exclude"), ".env\n")
+      const local = join(source, ".env")
+      await Bun.write(local, "keep this file")
+      await symlink(local, join(primary, ".env"))
+      await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(".env")
+      expect(await Bun.file(local).text()).toBe("keep this file")
+    })
+
+    test("keeps the checkout when Git cannot enumerate every ignored file", async () => {
+      const { primary, source } = await fixture()
+      await runWorktree(["mainline", source, "--apply"], primary)
+      const client = getGitClient()
+      await expect(
+        withGitClient(
+          {
+            runSync: client.runSync.bind(client),
+            async run(args, options) {
+              const result = await client.run(args, options)
+              if (args.includes("ls-files") && args.includes("--ignored"))
+                return { ...result, stderr: "warning: could not open directory" }
+              return result
+            },
+          },
+          () => runWorktree(["remove", source, "--apply"], primary)
+        )
+      ).rejects.toThrow("Could not check all ignored files")
+      expect(await runWorktree(["list"], primary)).toContain(source)
     })
 
     test.each([

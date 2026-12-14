@@ -885,7 +885,9 @@ swiz worktree remove "../linked checkout" --apply
 
 Swiz checks that the linked commit is reachable from the primary checkout's current default branch. This works for both attached and detached checkouts, even after the primary branch has advanced. Matching file contents alone do not prove that the commits were merged. If the worktree's HEAD reflog contains an earlier commit unreachable from any ref, Swiz shows its ID so you can preserve it on a branch or tag before retrying.
 
-Git-ignored files such as `node_modules/` and build outputs do not block removal. **Removing the checkout deletes those files too.** To review ignored files before applying, run `git -C "../linked checkout" status --short --ignored=matching`. Save any local files you need, such as an ignored `.env`.
+Swiz checks ignored local files such as `.env` against the same relative path in the primary checkout. A missing file, different bytes or a symlink blocks removal. Swiz names the file without printing its contents. Preserve the file or reconcile the two copies before retrying. Swiz never copies or overwrites them.
+
+Ignored dependencies and common build outputs such as `node_modules/`, `dist/`, `build/` and `*.generated` can be removed without a matching copy. Swiz still checks `.env` and `.env.*` inside those directories. **Removing the checkout deletes its ignored files too.** To review them first, run `git -C "../linked checkout" ls-files --others --ignored --exclude-standard`.
 
 Staged changes, unstaged changes and untracked files outside Git's ignore rules still block removal. Swiz also stops for nested worktrees, locks, unfinished Git operations or index flags that can hide edits.
 
