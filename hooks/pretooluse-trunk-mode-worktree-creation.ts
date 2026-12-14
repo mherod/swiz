@@ -8,7 +8,6 @@
  * Dual-mode: SwizToolHook + runSwizHookAsMain.
  */
 
-import { realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import { findNonCanonicalGitInvocation } from "../src/command-utils.ts"
 import { resolveShellCwd } from "../src/cwd.ts"
@@ -26,7 +25,11 @@ import {
   resolveGitRepository,
   worktreeCheckoutRef,
 } from "../src/utils/git-checkout.ts"
-import { checkoutPath, inspectWorktreeRemoval } from "../src/utils/git-worktree-target.ts"
+import {
+  checkoutPath,
+  inspectWorktreeRemoval,
+  realCheckoutPath,
+} from "../src/utils/git-worktree-target.ts"
 import { splitHeredocBodies } from "../src/utils/shell-heredocs.ts"
 import {
   type CodexExecCommand,
@@ -163,13 +166,13 @@ function literalPath(value: string): boolean {
 
 /** Resolve -C relative to the previous working directory, including subdirectories. */
 async function removalDirectory(cwd: string, globals: string[]): Promise<string | null> {
-  let directory = await realpath(cwd)
+  let directory = await realCheckoutPath(cwd)
   for (let i = 0; i < globals.length; i++) {
     const arg = globals[i]!
     if (arg === "-C") {
       const dir = globals[++i]
       if (dir === undefined || !literalPath(dir)) return null
-      directory = await realpath(checkoutPath(directory, dir))
+      directory = await realCheckoutPath(checkoutPath(directory, dir))
     } else if (arg === "-c") {
       // Never forward command-supplied configuration to a pre-execution Git probe.
       if (!/^(?:advice|color|pager)\./i.test(globals[++i] ?? "")) return null

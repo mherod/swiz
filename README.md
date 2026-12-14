@@ -858,6 +858,20 @@ swiz worktree mainline "../linked checkout"           # preview only
 swiz worktree mainline "../linked checkout" --apply   # integrate into the primary checkout
 ```
 
+`swiz worktree` and `swiz worktree list` show two checks for each linked checkout. A worktree can be fully mainlined and still have local files to preserve.
+
+```text
+primary  /code/app  main  19fc5924eb42
+linked  /code/search  search  182fa20c59a1
+  mainline  ready (merge commit)  2 ahead, 1 behind main
+  remove    blocked — The linked checkout has unmerged commits.
+linked  /code/docs  detached  e278204fc24b
+  mainline  already mainlined into main
+  remove    ready from the primary checkout
+```
+
+The list distinguishes a fast-forward from a merge commit and gives the reason for each blocked action, such as a merge conflict or a missing copy of an ignored file. It leaves the checkouts untouched. Each `--apply` command checks again before making changes.
+
 Use `.` as the source from the linked checkout's root. The source can be on a branch or at a detached commit. The preview shows the source, destination, ahead and behind counts, recent commits, and a command to review the full range.
 
 Swiz fast-forwards when possible. If both checkouts have new commits, the preview checks for conflicts and `--apply` creates a merge commit that preserves both histories. If Git detects conflicts, Swiz shows how to inspect them and leaves both checkouts untouched. If the primary checkout already contains the source commit, there is nothing to apply.

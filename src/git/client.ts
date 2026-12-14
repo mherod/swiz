@@ -1,5 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks"
+import { mkdtemp, rm } from "node:fs/promises"
+import { join } from "node:path"
 import { resolveSpawnCwd } from "../cwd.ts"
+import { TMP_ROOT } from "../temp-paths.ts"
 
 export type GitOutputMode = "pipe" | "inherit" | "ignore"
 
@@ -26,6 +29,20 @@ type BunReadable = ReadableStream<Uint8Array> | null | undefined
 const spawnOriginal = Bun.spawn.bind(Bun)
 const spawnSyncOriginal = Bun.spawnSync.bind(Bun)
 const gitClientStorage = new AsyncLocalStorage<GitClient>()
+const previewObjects = new AsyncLocalStorage<{ path: string; original: string }>()
+
+/** Let a merge preview inspect its result without leaving objects in the repository. */
+export async function withTemporaryGitObjects<T>(
+  original: string,
+  inspect: () => Promise<T>
+): Promise<T> {
+  const path = await mkdtemp(join(TMP_ROOT, "swiz-merge-"))
+  try {
+    return await previewObjects.run({ path, original }, inspect)
+  } finally {
+    await rm(path, { recursive: true, force: true })
+  }
+}
 
 // Keep helper discovery and trusted CA locations. Repository, config and
 // verification overrides (including GIT_SSL_NO_VERIFY) stay isolated.
@@ -43,6 +60,12 @@ function gitEnv(overrides: Record<string, string | undefined> = {}): Record<stri
     if (value === undefined) continue
     if (key.startsWith("GIT_") && (!gitRuntimeKeys.has(key) || value === "")) continue
     cleaned[key] = value
+  }
+  const objects = previewObjects.getStore()
+  if (objects) {
+    cleaned.GIT_OBJECT_DIRECTORY = objects.path
+    // Git accepts C-quoted entries, including paths containing the list separator.
+    cleaned.GIT_ALTERNATE_OBJECT_DIRECTORIES = JSON.stringify(objects.original)
   }
   return cleaned
 }

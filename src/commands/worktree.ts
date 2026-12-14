@@ -1,9 +1,18 @@
-import { getCollaborationModePolicy } from "../collaboration-policy.ts"
-import { getGitClient } from "../git/client.ts"
-import { settingsStore } from "../settings.ts"
 import type { Command } from "../types.ts"
-import { checkCheckout, gitAt, listWorktrees, type Worktree } from "../utils/git-worktree-state.ts"
 import {
+  createMainlineInspector,
+  type MainlineInspector,
+} from "../utils/git-worktree-integration.ts"
+import {
+  checkCheckout,
+  gitAt,
+  listWorktrees,
+  removalProblem,
+  type Worktree,
+} from "../utils/git-worktree-state.ts"
+import {
+  assertLinkedCheckout,
+  assertNoNestedWorktrees,
   destinationBranch,
   inspectWorktreeRemoval,
   selectCheckouts,
@@ -27,95 +36,54 @@ function describeWorktree(tree: Worktree, index: number): string {
     .join("  ")
 }
 
-async function integrationPolicy(primary: Worktree): Promise<string | null> {
-  const settings = await settingsStore.effective(primary.path)
-  const policy = getCollaborationModePolicy(settings.collaborationMode)
-  if (settings.strictNoDirectMain || (!settings.trunkMode && policy.requirePullRequest))
-    return "This project requires a pull request. Use the project's review workflow."
-  return null
+function blocked(reason: unknown): string {
+  const message = reason instanceof Error ? reason.message : String(reason)
+  return `blocked — ${message.split("\n", 1)[0] || "Could not verify the checkout."}`
 }
 
-function parentPaths(path: string): string[] {
-  const parents: string[] = []
-  for (let end = path.indexOf("/"); end !== -1; end = path.indexOf("/", end + 1))
-    parents.push(path.slice(0, end))
-  return parents
-}
-
-// An ort merge can overwrite ignored files even with --no-overwrite-ignore.
-// Check the actual merged tree, including file/directory replacements.
-async function localCollision(primary: Worktree, tree: string): Promise<string | null> {
-  const additions = await gitAt(
-    primary.path,
-    "diff-tree",
-    "-r",
-    "--no-renames",
-    "--diff-filter=A",
-    "--name-only",
-    "-z",
-    primary.head,
-    tree
-  )
-  if (!additions) return null
-  const ignoreCase = await gitAt(
-    primary.path,
-    "config",
-    "--bool",
-    "--default=false",
-    "--get",
-    "core.ignorecase"
-  )
-  const fold = (path: string) => (ignoreCase.trim() === "true" ? path.toLowerCase() : path)
-  const paths = additions.split("\0").filter(Boolean).map(fold)
-  const incoming = new Set(paths)
-  const directories = new Set(paths.flatMap(parentPaths))
-  // Include ignored files, but avoid walking unrelated directories such as node_modules.
-  // Fall back to an unrestricted scan if a large merge might exceed the command line limit.
-  const roots = new Set(paths.map((path) => `:(literal,icase)${path.split("/", 1)[0]}`))
-  const scope = roots.size <= 100 ? [...roots] : []
-  const local = await gitAt(primary.path, "ls-files", "--others", "-z", "--", ...scope)
-  return (
-    local.split("\0").find((file) => {
-      const path = fold(file.replace(/\/$/, ""))
-      return (
-        incoming.has(path) ||
-        directories.has(path) ||
-        parentPaths(path).some((dir) => incoming.has(dir))
-      )
-    }) ?? null
-  )
-}
-
-/** Use Git's real three-way merge without touching either index, checkout or branch. */
-async function mergeProblem(
-  primary: Worktree,
+async function mainlineStatus(
+  inspect: MainlineInspector,
   source: Worktree,
-  apply: boolean
-): Promise<string | null> {
-  const result = await getGitClient().run([
-    "-C",
-    primary.path,
-    "merge-tree",
-    "--write-tree",
-    apply ? "--no-messages" : "--quiet",
-    primary.head,
-    source.head,
-  ])
-  if (result.exitCode === 1) {
-    return (
-      "Merge conflicts prevent mainlining. Inspect the conflicting paths with\n" +
-      `git -C ${quotePosixShellArg(primary.path)} merge-tree --write-tree --name-only ${primary.head} ${source.head}`
-    )
+  branch: string
+): Promise<string> {
+  const { ahead, behind, issue } = await inspect(source)
+  if (ahead === 0) return `already mainlined into ${branch}`
+  const counts = `${ahead} ahead, ${behind} behind ${branch}`
+  const status = issue ? blocked(issue) : `ready (${behind ? "merge commit" : "fast-forward"})`
+  return `${status}  ${counts}`
+}
+
+async function removalStatus(primary: Worktree, source: Worktree, trees: Worktree[]) {
+  assertNoNestedWorktrees(source, trees)
+  const issue = await removalProblem(primary, source)
+  return issue ? blocked(issue) : "ready from the primary checkout"
+}
+
+async function listWithStatus(cwd: string): Promise<string> {
+  const trees = await listWorktrees(cwd)
+  const [primary, ...linked] = trees
+  if (!primary) return ""
+  const lines = [describeWorktree(primary, 0)]
+  if (!linked.length) return lines[0]!
+  const destination = destinationBranch(primary)
+  const inspect = createMainlineInspector(primary)
+  // Keep Git's order and bound concurrent probes even for a long inventory.
+  for (const source of linked) {
+    lines.push(describeWorktree(source, 1))
+    try {
+      const branch = await destination
+      await assertLinkedCheckout(source)
+      const [integration, removal] = await Promise.all([
+        mainlineStatus(inspect, source, branch).catch(blocked),
+        removalStatus(primary, source, trees).catch(blocked),
+      ])
+      lines.push(`  mainline  ${integration}`, `  remove    ${removal}`)
+    } catch (error) {
+      const issue = blocked(error)
+      lines.push(`  mainline  ${issue}`, `  remove    ${issue}`)
+    }
   }
-  if (result.exitCode !== 0)
-    return `Git could not check the merge. ${result.stderr.trim() || "Check git merge-tree support."}`
-  if (apply) {
-    const tree = result.stdout.trim()
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(tree)) return "Git did not return a merged tree."
-    const collision = await localCollision(primary, tree)
-    if (collision) return `Preserve the local file ${collision} in ${primary.path} before merging.`
-  }
-  return null
+  return lines.join("\n")
 }
 
 async function assertUnchanged(primary: Worktree, source: Worktree, branch: string): Promise<void> {
@@ -176,15 +144,9 @@ function removalHint(source: Worktree): string {
 }
 
 async function mainline(primary: Worktree, source: Worktree, apply: boolean): Promise<string> {
-  const branch = await destinationBranch(primary, source)
+  const branch = await destinationBranch(primary)
   const range = `${primary.head}..${source.head}`
-  const [counts, primaryProblem, sourceProblem, policyProblem] = await Promise.all([
-    gitAt(primary.path, "rev-list", "--left-right", "--count", `${primary.head}...${source.head}`),
-    checkCheckout(primary),
-    checkCheckout(source),
-    integrationPolicy(primary),
-  ])
-  const [behind, ahead] = counts.trim().split(/\s+/).map(Number)
+  const { ahead, behind, issue } = await createMainlineInspector(primary)(source, apply)
   const summary = [
     `Source  ${describeWorktree(source, 1)}`,
     `Target  ${describeWorktree(primary, 0)}`,
@@ -194,14 +156,11 @@ async function mainline(primary: Worktree, source: Worktree, apply: boolean): Pr
     return [
       ...summary,
       "All committed changes are already in the primary checkout.",
-      sourceProblem ?? removalHint(source),
+      (await checkCheckout(source)) ?? removalHint(source),
     ].join("\n")
 
   const review = `git -C ${quotePosixShellArg(primary.path)} log --reverse --oneline ${range}`
   const diverged = behind !== 0
-  const issue =
-    [primaryProblem, sourceProblem, policyProblem].find(Boolean) ??
-    (diverged ? await mergeProblem(primary, source, apply) : null)
   if (issue && apply) throw new Error(`${issue}\n${review}`)
   if (!apply) {
     const commits = await gitAt(primary.path, "log", "--oneline", "--no-decorate", "-10", range)
@@ -249,7 +208,7 @@ function parseWorktreeArgs(args: string[]) {
 
 export async function runWorktree(args: string[], cwd: string): Promise<string> {
   if (!args.length || (args.length === 1 && args[0] === "list")) {
-    return (await listWorktrees(cwd)).map(describeWorktree).join("\n")
+    return listWithStatus(cwd)
   }
   const { action, path, apply } = parseWorktreeArgs(args)
   if (action === "remove") return removeLinked(cwd, path, apply)
@@ -262,7 +221,10 @@ export const worktreeCommand: Command = {
   description: "List Git worktrees, integrate their commits or remove a merged checkout",
   usage,
   options: [
-    { flags: "list", description: "Show the primary checkout and linked worktrees" },
+    {
+      flags: "list",
+      description: "Show which worktrees can be mainlined or removed and why others are blocked",
+    },
     {
       flags: "mainline <path>",
       description: "Preview a fast-forward or conflict-free merge into the primary checkout",

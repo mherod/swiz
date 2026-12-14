@@ -66,8 +66,10 @@ export async function checkCheckout(
 ): Promise<string | null> {
   const gitDir = await gitAt(tree.path, "rev-parse", "--absolute-git-dir")
   const files = await readdir(gitDir.trimEnd())
-  if (worktreeOperation(files) || (removing && files.some((file) => file.endsWith(".lock"))))
-    return `Finish the Git operation in progress in ${tree.path} first.`
+  const operation = worktreeOperation(files)
+  if (operation) return `Finish the Git operation in progress (${operation}) in ${tree.path} first.`
+  if (removing && files.some((file) => file.endsWith(".lock")))
+    return `A Git lock is present in ${tree.path}. Wait for the operation to finish.`
   const status = await gitAt(
     tree.path,
     "--no-optional-locks",
@@ -130,7 +132,7 @@ export async function linkedCommitProblem(
   ])
   if (ancestry.exitCode === 1)
     return {
-      reason: `The linked checkout has unmerged commits. Preview them with swiz worktree mainline ${quotePosixShellArg(source.path)}.`,
+      reason: `The linked checkout has unmerged commits.\nPreview them with swiz worktree mainline ${quotePosixShellArg(source.path)}.`,
       next: "From the linked worktree root, preview `swiz worktree mainline .` and review the commits before applying.",
     }
   if (ancestry.exitCode !== 0)

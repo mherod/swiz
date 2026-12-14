@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdir, readdir, realpath, symlink } from "node:fs/promises"
+import { mkdir, readdir, realpath, rename, symlink } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { evaluatePretooluseTrunkModeWorktreeCreation } from "../../hooks/pretooluse-trunk-mode-worktree-creation.ts"
 import { getGitClient, withGitClient } from "../git/client.ts"
@@ -45,6 +45,110 @@ async function fixture(branch = "main", detached = false) {
 }
 
 describe("swiz worktree", () => {
+  describe("list", () => {
+    test("reports each linked checkout independently, including unavailable paths", async () => {
+      const { primary, source, root, base, head, config } = await fixture("trunk")
+      const merged = join(root, "already merged")
+      const stale = join(root, "missing")
+      await Bun.write(config, JSON.stringify({ allowWorktrees: true }))
+      for (const path of [merged, stale])
+        await git(primary, "worktree", "add", "--detach", path, base)
+      await rename(stale, join(root, "moved"))
+      await Bun.write(config, JSON.stringify({ defaultBranch: "trunk" }))
+      const before = await git(primary, "worktree", "list", "--porcelain")
+      const list = await runWorktree([], source)
+      expect(list).toBe(await runWorktree(["list"], primary))
+      const rows = list.split("\nlinked  ")
+      expect(rows).toHaveLength(4)
+      expect(rows[0]).toBe(`primary  '${primary}'  trunk  ${base.slice(0, 12)}`)
+      const row = (path: string) => rows.find((entry) => entry.split("\n", 1)[0]?.includes(path))
+      expect(row(source)).toContain(`topic  ${head.slice(0, 12)}`)
+      expect(row(source)).toMatch(/mainline +ready.*fast-forward.*1 ahead, 0 behind trunk/)
+      expect(row(source)).toMatch(/remove +blocked.*unmerged commits/)
+      expect(row(merged)).toMatch(/mainline +already mainlined.*trunk/)
+      expect(row(merged)).toMatch(/remove +ready.*primary checkout/)
+      expect(row(stale)).toMatch(/mainline +blocked.*prunable/)
+      expect(row(stale)).toMatch(/remove +blocked.*prunable/)
+      expect(list).not.toContain("--apply")
+      expect(await git(primary, "worktree", "list", "--porcelain")).toBe(before)
+      expect(await git(primary, "rev-parse", "HEAD")).toBe(base)
+      expect(await git(source, "rev-parse", "HEAD")).toBe(head)
+    })
+
+    test("blocks an obsolete registration even when its symlink points to a clean checkout", async () => {
+      const { primary, source, root } = await fixture()
+      await runWorktree(["mainline", source, "--apply"], primary)
+      const moved = join(root, "moved")
+      await rename(source, moved)
+      await symlink(moved, source, "dir")
+      const list = await runWorktree(["list"], primary)
+      expect(list).toMatch(/mainline +blocked.*registered path/)
+      expect(list).toMatch(/remove +blocked.*registered path/)
+      await expect(runWorktree(["remove", source], primary)).rejects.toThrow("linked checkout")
+      expect(await Bun.file(join(moved, "change.txt")).text()).toBe("linked work\n")
+    })
+
+    test("keeps other results when a single inspection fails", async () => {
+      const { primary, source, root, base, config } = await fixture()
+      const other = join(root, "integrated")
+      await Bun.write(config, JSON.stringify({ allowWorktrees: true }))
+      await git(primary, "worktree", "add", "--detach", other, base)
+      await Bun.write(config, JSON.stringify({ defaultBranch: "main" }))
+      const client = getGitClient()
+      const calls: string[][] = []
+      const list = await withGitClient(
+        {
+          runSync: client.runSync.bind(client),
+          async run(args, options) {
+            calls.push(args)
+            if (args[1] === source && args.includes("status"))
+              return { stdout: "", stderr: "Cannot read linked index", exitCode: 1 }
+            return client.run(args, options)
+          },
+        },
+        () => runWorktree(["list"], primary)
+      )
+      expect(list).toMatch(/mainline +blocked.*Cannot read linked index/)
+      expect(list).toMatch(/remove +blocked.*unmerged commits/)
+      expect(list).toMatch(/mainline +already mainlined/)
+      expect(list).toMatch(/remove +ready/)
+      expect(calls.filter((args) => args.includes("worktree"))).toHaveLength(1)
+      expect(calls.some((args) => args.includes("merge") || args.includes("log"))).toBe(false)
+    })
+
+    test("does not repeat primary checks or write merge objects when histories diverge", async () => {
+      const { primary, source, root, base, config } = await fixture()
+      const conflict = join(root, "conflict")
+      await Bun.write(config, JSON.stringify({ allowWorktrees: true }))
+      await git(primary, "worktree", "add", "--detach", conflict, base)
+      await Bun.write(config, JSON.stringify({ defaultBranch: "main" }))
+      await commitFile(conflict, "primary.txt", "conflict", "conflict")
+      const before = await commitFile(primary, "primary.txt", "primary", "advance main")
+      const objects = await git(primary, "count-objects", "-v")
+      const client = getGitClient()
+      let primaryChecks = 0
+      const list = await withGitClient(
+        {
+          runSync: client.runSync.bind(client),
+          async run(args, options) {
+            if (args[1] === primary && args.includes("status")) primaryChecks++
+            return client.run(args, options)
+          },
+        },
+        () => runWorktree(["list"], primary)
+      )
+      expect(list).toMatch(/mainline +ready.*merge commit.*1 ahead, 1 behind main/)
+      expect(list).toMatch(/mainline +blocked.*merge conflicts.*primary\.txt/i)
+      expect(list.match(/remove +blocked.*unmerged commits/g)).toHaveLength(2)
+      expect(list).not.toContain("git -C")
+      expect(primaryChecks).toBe(1)
+      expect(await git(primary, "count-objects", "-v")).toBe(objects)
+      expect(await git(primary, "rev-parse", "HEAD")).toBe(before)
+      expect(await git(source, "status", "--porcelain")).toBe("")
+      expect(await Bun.file(join(primary, ".git/MERGE_HEAD")).exists()).toBe(false)
+    })
+  })
+
   test.each([
     false,
     true,
@@ -73,10 +177,12 @@ describe("swiz worktree", () => {
     const { primary, source, base } = await fixture()
     const apply = () => runWorktree(["mainline", source, "--apply"], primary)
     await Bun.write(join(source, "change.txt"), "unsaved edit")
+    expect(await runWorktree(["list"], primary)).toContain(`uncommitted changes in ${source}`)
     await expect(apply()).rejects.toThrow(`uncommitted changes in ${source}`)
     await Bun.write(join(primary, "peer.txt"), "peer work")
     await expect(apply()).rejects.toThrow(`uncommitted changes in ${primary}`)
     await git(primary, "add", "peer.txt")
+    expect(await runWorktree([], primary)).toContain(`uncommitted changes in ${primary}`)
     await expect(apply()).rejects.toThrow(`uncommitted changes in ${primary}`)
     expect(await git(primary, "diff", "--cached", "--name-only")).toBe("peer.txt")
     expect(await git(primary, "rev-parse", "HEAD")).toBe(base)
@@ -192,6 +298,8 @@ describe("swiz worktree", () => {
     const local = join(primary, "change.txt")
     await Bun.write(local, "local data")
     expect(await git(primary, "status", "--porcelain")).toBe("")
+    expect(await runWorktree(["list"], primary)).toMatch(/mainline +blocked.*change\.txt/)
+    expect(await runWorktree(["mainline", source], primary)).not.toContain("--apply")
     await expect(runWorktree(["mainline", source, "--apply"], primary)).rejects.toThrow(
       "change.txt"
     )
@@ -219,6 +327,9 @@ describe("swiz worktree", () => {
     const { primary, source, base } = await fixture()
     await git(primary, "bisect", "start")
     expect(await git(primary, "status", "--porcelain")).toBe("")
+    expect(await runWorktree(["list"], primary)).toMatch(
+      /mainline +blocked.*operation in progress.*bisect/
+    )
     await expect(runWorktree(["mainline", source, "--apply"], primary)).rejects.toThrow(
       "Git operation in progress"
     )
@@ -232,6 +343,7 @@ describe("swiz worktree", () => {
         ? await commitFile(primary, "primary.txt", "primary work", "advance primary")
         : base
       await Bun.write(config, JSON.stringify({ defaultBranch: "main", ...policy }))
+      expect(await runWorktree(["list"], source)).toMatch(/mainline +blocked.*pull request/)
       const preview = await runWorktree(["mainline", "."], source)
       expect(preview).toContain("linked change")
       expect(preview).toContain("pull request")
@@ -251,6 +363,9 @@ describe("swiz worktree", () => {
       )
     }
     await git(primary, "switch", "-c", "peer")
+    const list = await runWorktree(["list"], primary)
+    expect(list).toMatch(/mainline +blocked.*must be on main/)
+    expect(list).toMatch(/remove +blocked.*must be on main/)
     await expect(runWorktree(["mainline", source, "--apply"], primary)).rejects.toThrow(
       "must be on main"
     )
@@ -337,6 +452,11 @@ describe("swiz worktree", () => {
       await symlink(other.primary, join(root, "jump"), "dir")
       const throughLink = "jump/../primary checkout"
       expect(await git(root, "-C", throughLink, "rev-parse", "--show-toplevel")).toBe(other.primary)
+      // The symlink leads to a different repository even though lexical path folding
+      // would select this repository's clean, already-mainlined checkout.
+      const otherPath = `${root}/jump/../linked checkout`
+      await expect(runWorktree(["remove", otherPath], primary)).rejects.toThrow("linked checkout")
+      expect(await runWorktree(["remove", otherPath], other.primary)).toContain("unmerged")
       expect(
         await inspect(root, `git -C "${throughLink}" worktree remove "../linked checkout"`)
       ).toMatchObject(denied(/unmerged/))
@@ -409,6 +529,9 @@ describe("swiz worktree", () => {
       await runWorktree(["mainline", source, "--apply"], primary)
       const tip = await commitFile(primary, "later.txt", "later", "move on")
       await Bun.write(join(primary, "local.txt"), "primary edits")
+      const list = await runWorktree(["list"], source)
+      expect(list).toMatch(/mainline +already mainlined.*trunk/)
+      expect(list).toMatch(/remove +ready.*primary checkout/)
       const preview = await runWorktree(["remove", "../linked checkout"], primary)
       expect(preview).toContain(source)
       expect(preview).toContain("trunk")
@@ -457,6 +580,7 @@ describe("swiz worktree", () => {
       const preview = await runWorktree(["remove", source], primary)
       expect(preview).toContain("--apply")
       expect(preview).toContain("ignored files")
+      expect(await runWorktree([], primary)).toMatch(/remove +ready/)
       for (const file of files) expect(await Bun.file(join(source, file)).text()).toBe("generated")
       await runWorktree(["remove", source, "--apply"], primary)
       expect(await readdir(root)).not.toContain("linked checkout")
@@ -475,6 +599,10 @@ describe("swiz worktree", () => {
       const preview = () => runWorktree(["remove", "."], source)
       const apply = () => runWorktree(["remove", source, "--apply"], primary)
       const missing = await preview()
+      const list = await runWorktree(["list"], primary)
+      expect(list).toMatch(/mainline +already mainlined/)
+      expect(list).toMatch(/remove +blocked.*\.env.*missing/)
+      expect(list).not.toContain("MODE=")
       expect(missing).toContain(".env")
       expect(missing).toMatch(/missing.*primary/i)
       expect(missing).not.toContain("--apply")
@@ -488,12 +616,16 @@ describe("swiz worktree", () => {
       await Bun.write(counterpart, "MODE=shared\n")
       await expect(apply()).rejects.toThrow(/\.env.*differ/i)
       const changed = await preview()
+      const different = await runWorktree(["list"], primary)
+      expect(different).toMatch(/remove +blocked.*\.env.*differ/)
+      expect(different).not.toContain("MODE=")
       expect(changed).not.toContain("--apply")
       expect(changed).not.toContain("MODE=")
       expect(await Bun.file(local).text()).toBe("MODE=linked\n")
       expect(await Bun.file(counterpart).text()).toBe("MODE=shared\n")
 
       await Bun.write(counterpart, "MODE=linked\n")
+      expect(await runWorktree(["list"], primary)).toMatch(/remove +ready/)
       await apply()
       expect(await readdir(root)).not.toContain("linked checkout")
       expect(await Bun.file(counterpart).text()).toBe("MODE=linked\n")
@@ -570,6 +702,9 @@ describe("swiz worktree", () => {
       if (kind === "hidden") await git(source, "update-index", "--assume-unchanged", path)
       await Bun.write(join(source, path), "only here")
       if (kind === "staged") await git(source, "add", path)
+      expect(await runWorktree(["list"], primary)).toMatch(
+        /remove +blocked.*(uncommitted|assume-unchanged)/
+      )
       const preview = await runWorktree(["remove", source], primary)
       expect(preview).not.toContain("--apply")
       const direct = await evaluatePretooluseTrunkModeWorktreeCreation({
@@ -600,6 +735,7 @@ describe("swiz worktree", () => {
       await mkdir(nested)
       await expect(runWorktree(["remove", "..", "--apply"], nested)).rejects.toThrow(/outside/i)
       await git(primary, "worktree", "lock", source)
+      expect(await runWorktree([], primary)).toMatch(/remove +blocked.*locked/)
       expect(await runWorktree(["remove", source], primary)).not.toContain("--apply")
       await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(/locked/i)
       expect(await git(source, "rev-parse", "HEAD")).toBe(head)
@@ -623,6 +759,7 @@ describe("swiz worktree", () => {
       await Bun.write(config, JSON.stringify({ allowWorktrees: true }))
       await git(primary, "worktree", "add", "--detach", nested, head)
       await Bun.write(config, JSON.stringify({ defaultBranch: "main" }))
+      expect(await runWorktree(["list"], primary)).toMatch(/remove +blocked.*another worktree/)
       await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow(
         "another worktree"
       )
@@ -644,6 +781,7 @@ describe("swiz worktree", () => {
       await git(source, "switch", "--detach", base)
       const preview = await runWorktree(["remove", source], primary)
       expect(preview).toContain(head)
+      expect(await runWorktree(["list"], primary)).toMatch(/remove +blocked.*reflog/)
       expect(preview).not.toContain("--apply")
       await expect(runWorktree(["remove", source, "--apply"], primary)).rejects.toThrow("reflog")
       expect(await git(source, "rev-parse", "HEAD@{1}")).toBe(head)

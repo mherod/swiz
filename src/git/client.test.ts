@@ -1,9 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { chmodSync } from "node:fs"
+import { readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { git } from "../git-helpers.ts"
 import { useTempDir } from "../utils/test-utils.ts"
-import { BunGitClient, getGitClient, withGitClient, withGitClientSync } from "./client.ts"
+import {
+  BunGitClient,
+  getGitClient,
+  withGitClient,
+  withGitClientSync,
+  withTemporaryGitObjects,
+} from "./client.ts"
 import { MockGitClient } from "./mock-client.ts"
 
 describe("GitClient abstraction", () => {
@@ -49,6 +56,30 @@ describe("GitClient abstraction", () => {
 describe("BunGitClient environment", () => {
   const temporary = useTempDir("swiz-git-client-")
   const client = new BunGitClient()
+
+  test("isolates merge preview objects and cleans up even when inspection fails", async () => {
+    const cwd = await temporary.create()
+    expect((await client.run(["init", "--template="], { cwd })).exitCode).toBe(0)
+    const objects = async () =>
+      (
+        await client.run(["rev-parse", "--path-format=absolute", "--git-path", "objects"], { cwd })
+      ).stdout.trim()
+    const original = await objects()
+    let scratch = ""
+    const preview = withTemporaryGitObjects(original, async () => {
+      scratch = await objects()
+      expect(scratch).not.toBe(original)
+      expect(await readdir(scratch)).toEqual([])
+      throw new Error("Preview failed")
+    })
+    await Promise.all([
+      expect(preview).rejects.toThrow("Preview failed"),
+      expect(objects()).resolves.toBe(original),
+    ])
+    await expect(readdir(scratch)).rejects.toMatchObject({ code: "ENOENT" })
+    expect(await objects()).toBe(original)
+  })
+
   const savedEnvironment = Object.fromEntries(
     ["GIT_EXEC_PATH", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_SSL_CAINFO"].map((key) => [
       key,
@@ -79,7 +110,8 @@ describe("BunGitClient environment", () => {
         await Bun.write(
           path,
           `#!/bin/sh
-printf '%s\\n' "$GIT_SSL_CAINFO" "$GIT_SSL_CAPATH" "$GIT_PROXY_SSL_CAINFO" "$HTTPS_PROXY" "$NO_PROXY" "\${GIT_SSL_NO_VERIFY-unset}"
+printf '%s\\n' "$GIT_SSL_CAINFO" "$GIT_SSL_CAPATH" "$GIT_PROXY_SSL_CAINFO" \\
+  "$HTTPS_PROXY" "$NO_PROXY" "\${GIT_SSL_NO_VERIFY-unset}"
 `
         )
         process.env.GIT_SSL_CAINFO = join(directory, "managed bundle.pem")
