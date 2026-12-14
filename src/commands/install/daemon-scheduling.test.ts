@@ -3,6 +3,12 @@ import { buildDaemonLaunchAgentPlist } from "./daemon-helpers.ts"
 
 const macTest = process.platform === "darwin" ? it : it.skip
 
+it("uses system trust in launchd without persisting a caller's broker or trust overrides", () => {
+  const plist = buildDaemonLaunchAgentPlist(7943)
+  expect(plist).toContain(" --use-system-ca run ")
+  expect(plist).not.toMatch(/<key>(?:CODEX_.*|\w*PROXY|SSL_CERT_.*|NODE_.*|GIT_SSL_.*)<\/key>/i)
+})
+
 macTest("installs app-critical scheduling without changing daemon lifecycle", () => {
   const result = Bun.spawnSync(["/usr/bin/plutil", "-convert", "json", "-o", "-", "--", "-"], {
     stdin: Buffer.from(buildDaemonLaunchAgentPlist(7943)),

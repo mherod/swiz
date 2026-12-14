@@ -1,5 +1,5 @@
-import { parseArgs } from "node:util"
-import { git, parseRemoteUrl } from "./git-helpers.ts"
+import { type ApiFlags, apiMethod, parseApiFlags } from "./gh-api-flags.ts"
+import { getRepoSlug, git, isGithubRepoSlug } from "./git-helpers.ts"
 import {
   type GithubCredentials,
   type GithubReply,
@@ -9,35 +9,10 @@ import {
 } from "./github-http.ts"
 import type { JsonLike } from "./schemas.ts"
 
-const apiOptions = {
-  hostname: { type: "string" },
-  method: { type: "string", short: "X" },
-  header: { type: "string", short: "H", multiple: true },
-  field: { type: "string", short: "F", multiple: true },
-  "raw-field": { type: "string", short: "f", multiple: true },
-  input: { type: "string" },
-  include: { type: "boolean", short: "i" },
-  silent: { type: "boolean" },
-  paginate: { type: "boolean" },
-  slurp: { type: "boolean" },
-  jq: { type: "string", short: "q" },
-} as const
-
-function parseApiFlags(args: string[]) {
-  return parseArgs({ args, options: apiOptions, allowPositionals: true })
-}
-type ApiFlags = ReturnType<typeof parseApiFlags>["values"]
 type ApiPlan = { endpoint: string; flags: ApiFlags }
 
 export function supportsGithubFilter(filter?: string): boolean {
   return filter === undefined || /^\.(?:[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)?$/.test(filter)
-}
-
-function apiMethod(flags: ApiFlags): string {
-  return (
-    flags.method?.toUpperCase() ??
-    (flags.field || flags["raw-field"] || flags.input ? "POST" : "GET")
-  )
 }
 
 function supportsApiOutput(flags: ApiFlags): boolean {
@@ -90,10 +65,8 @@ export async function currentGithubRepo(
   cwd: string,
   override = process.env.GH_REPO
 ): Promise<string> {
-  const repo =
-    override?.split("/").slice(-2).join("/") ??
-    parseRemoteUrl(await git(["remote", "get-url", "origin"], cwd))?.slug
-  if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo))
+  const repo = override?.split("/").slice(-2).join("/") ?? (await getRepoSlug(cwd))
+  if (!repo || !isGithubRepoSlug(repo))
     throw new Error("Cannot determine the GitHub repository from this checkout.")
   return repo
 }

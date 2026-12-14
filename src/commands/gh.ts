@@ -1,11 +1,13 @@
 import { nativeApiPlan, runNativeApi } from "../gh-api-command.ts"
 import { assertGhCallAvailable, reserveGhCall } from "../gh-call-window.ts"
 import { nativeJsonPlan, runNativeJson } from "../gh-json-command.ts"
+import { isLocalGhCommand } from "../gh-local.ts"
 import { runGhPassthrough } from "../gh-passthrough.ts"
 import { acquireGhSlot } from "../gh-rate-limit.ts"
 import { prepareOfflineSigning } from "../git-offline-signing.ts"
 import { signingPostflight, signingPreflight } from "../git-signing.ts"
 import {
+  cleanGithubEnvironment,
   configureGithubCredentialHelper,
   type GithubAccount,
   githubIdentities,
@@ -38,6 +40,15 @@ async function runGithubOperation(
   process.exitCode = await runGhPassthrough(args, { cwd, env: account.environment() })
 }
 
+function validateArguments(args: string[]): number | undefined {
+  if (!args.length || args[0] === "auth")
+    throw new Error("Use swiz gh <command> and manage saved logins with gh auth directly.")
+  const expectedCount = signingArgumentCounts.get(args[0]!)
+  if (expectedCount !== undefined && args.length !== expectedCount)
+    throw new Error("Unexpected identity/signing arguments.")
+  return expectedCount
+}
+
 export const ghCommand: Command = {
   name: "gh",
   description: "Access GitHub over HTTPS with the account verified for this checkout's Git email",
@@ -65,11 +76,15 @@ export const ghCommand: Command = {
   ],
   async run(args) {
     const options = { cwd: process.cwd(), signal: AbortSignal.timeout(25_000) }
-    if (!args.length || args[0] === "auth")
-      throw new Error("Use swiz gh <command>; manage saved logins with gh auth directly.")
-    const expectedCount = signingArgumentCounts.get(args[0]!)
-    if (expectedCount !== undefined && args.length !== expectedCount)
-      throw new Error("Unexpected identity/signing arguments.")
+    const expectedCount = validateArguments(args)
+    if (isLocalGhCommand(args)) {
+      reserveGhCall()
+      process.exitCode = await runGhPassthrough(args, {
+        cwd: options.cwd,
+        env: { ...cleanGithubEnvironment(process.env), GH_NO_UPDATE_NOTIFIER: "1" },
+      })
+      return
+    }
     if (args[0] === "--enable-offline-signing") {
       const email = await prepareOfflineSigning(options)
       console.log(

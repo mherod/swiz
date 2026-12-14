@@ -19,7 +19,7 @@ const temp = useTempDir("swiz-ci-wait-exit-")
 const FIXTURE_SHA = "a".repeat(40)
 
 async function runCiWaitFixture(
-  conclusion: "success" | "failure",
+  conclusion: "success" | "failure" | "denied-list" | "denied-watch" | "denied-view",
   globalIgnoreCi: boolean,
   projectIgnoreCi?: boolean
 ) {
@@ -45,7 +45,10 @@ const args = process.argv.slice(2)
 const path = ${JSON.stringify(callsPath)}
 await Bun.write(path, await Bun.file(path).text() + JSON.stringify(args) + "\\n")
 const conclusion = ${JSON.stringify(conclusion)}
-if (args[0] === "api") {
+if (args[0] === "run" && conclusion === "denied-" + args[1]) {
+  console.error("gh: Proxy Authentication Required (HTTP 407)")
+  process.exitCode = 1
+} else if (args[0] === "api") {
   const endpoint = args[3]
   if (endpoint === "user") console.log(JSON.stringify({ login: "fixture", id: 1 }))
   else if (endpoint?.startsWith("user/emails"))
@@ -103,6 +106,21 @@ if (args[0] === "api") {
 }
 
 describe("ci-wait CLI verification contract", () => {
+  it.each([
+    "list",
+    "watch",
+    "view",
+  ] as const)("stops at a refused %s request without a CI verdict", async (step) => {
+    const result = await runCiWaitFixture(`denied-${step}`, false)
+    expect(result.exitCode).toBe(2)
+    expect(result.stderr).toContain("HTTP 407")
+    expect(result.stdout).not.toContain("ci_green:")
+    const commands = ["list", "watch", "view"]
+    expect(result.calls.filter(([cmd]) => cmd === "run").map((args) => args[1])).toEqual(
+      commands.slice(0, commands.indexOf(step) + 1)
+    )
+  })
+
   it.each([
     "global",
     "project",

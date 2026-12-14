@@ -13,6 +13,7 @@ import { parseGhApiIncludeOutput, parseRetryAfter, readGhResult } from "./gh-res
 export { type ParsedGhApiIncludeOutput, parseGhApiIncludeOutput } from "./gh-response.ts"
 
 import { githubEnvironment } from "./github-identity.ts"
+import { GithubNetworkError } from "./github-network.ts"
 
 const DEFAULT_LIMIT = 5000
 const DEFAULT_RESET_WINDOW_MS = 60 * 60 * 1000
@@ -59,14 +60,21 @@ function setFallbackBudget(now = Date.now()): void {
 }
 
 async function bootstrapBudget(): Promise<void> {
+  let verified = false
   try {
     assertGhCallAvailable()
+    const env = await githubEnvironment(
+      ["api", GH_RATE_LIMIT_ENDPOINT],
+      process.cwd(),
+      currentEnv()
+    )
+    verified = true
     const proc = Bun.spawn(
       ["gh", "api", "--include", GH_RATE_LIMIT_ENDPOINT, "--jq", GH_RATE_LIMIT_JQ_QUERY],
       {
         stdout: "pipe",
         stderr: "pipe",
-        env: await githubEnvironment(["api", GH_RATE_LIMIT_ENDPOINT], process.cwd(), currentEnv()),
+        env,
       }
     )
     const { stdout } = await readGhResult(proc, true)
@@ -78,7 +86,10 @@ async function bootstrapBudget(): Promise<void> {
       setFallbackBudget()
     }
   } catch (error) {
-    if (error instanceof GhCallLimitReached) throw error
+    // The quota endpoint itself is optional. Retrying a refused identity
+    // check as part of the underlying operation is not.
+    if (error instanceof GhCallLimitReached || (!verified && error instanceof GithubNetworkError))
+      throw error
     return
   }
 }

@@ -1,6 +1,7 @@
 // noinspection JSUnusedGlobalSymbols
 
 import { debugLog } from "../../debug.ts"
+import { isGithubLookupUnavailable } from "../../github-incident.ts"
 import {
   getIssueStore,
   type IssueStore,
@@ -214,7 +215,12 @@ export class UpstreamSyncRegistry {
     this.scheduleSync(canonicalRoot)
 
     // Fork workflow: also register the upstream repo for issue/label/milestone sync
-    const fork = await resolveWhileActive(this.resolveFork(canonicalRoot), signal)
+    const fork = await resolveWhileActive(this.resolveFork(canonicalRoot), signal).catch(
+      (error: unknown) => {
+        if (isGithubLookupUnavailable(error)) return null
+        throw error
+      }
+    )
     if (signal.aborted) return CANCELLED_REGISTRATION
     if (fork && fork.upstreamSlug !== repo) {
       const upstreamKey = `${canonicalRoot}::upstream`
@@ -404,8 +410,9 @@ export class UpstreamSyncRegistry {
       const result = await this.sync(entry.repo, entry.cwd, { store, signal })
       if (signal?.aborted) return fallbackResult(entry)
       if (result.rateLimited) return result
-      if (result.fetchOk) entry.lastSyncAt = Date.now()
       entry.lastResult = result
+      if (!result.fetchOk) return result
+      entry.lastSyncAt = Date.now()
       logSyncSummary(entry.repo, result)
       await replayPendingMutationsIfAny(entry.repo, entry.cwd, store ?? getIssueStore(), signal)
       return result

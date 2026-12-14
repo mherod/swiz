@@ -131,8 +131,8 @@ async function computeRepositoryCapability(
   // bare repos, worktrees, and GIT_DIR overrides is unchanged.
   const isRepo = await probes.isGitRepo(identity.canonicalRoot)
 
-  // `hasGhCli` is a PATH lookup, not a subprocess. Slug resolution is memoised
-  // per-cwd inside git-helpers, and is pointless outside a repo.
+  // The capability TTL also bounds the lifetime of the origin slug. A fresh
+  // capability must see a changed remote even in a long-running daemon.
   const ghAvailable = probes.hasGhCli()
   const repoSlug = isRepo ? await probes.getRepoSlug(identity.canonicalRoot) : null
 

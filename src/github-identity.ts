@@ -16,6 +16,7 @@ import {
   type IdentityRunner,
   runIdentityCommand,
 } from "./github-identity-probe.ts"
+import { GithubNetworkError } from "./github-network.ts"
 import { type SpawnWithTimeoutResult, spawnWithTimeout } from "./utils/process-utils.ts"
 import { quotePosixShellArg } from "./utils/shell-patterns.ts"
 
@@ -205,8 +206,15 @@ function githubConfigDirectory(env: IdentityEnvironment): string {
   return env.GH_CONFIG_DIR ?? join(env.XDG_CONFIG_HOME ?? join(env.HOME ?? "", ".config"), "gh")
 }
 
-async function configuredGithubHost(host: string, env: IdentityEnvironment): Promise<boolean> {
-  if (host === "github.com" || host.endsWith(".ghe.com")) return true
+export function isGithubCloudHost(host: string): boolean {
+  return host === "github.com" || /^(?:[a-z0-9-]+\.)+ghe\.com$/.test(host)
+}
+
+export async function configuredGithubHost(
+  host: string,
+  env: IdentityEnvironment = process.env
+): Promise<boolean> {
+  if (isGithubCloudHost(host)) return true
   try {
     const hosts = z
       .record(z.string(), z.object({}))
@@ -408,6 +416,7 @@ async function matchCandidate(
     if (
       error instanceof GhCallLimitReached ||
       error instanceof GithubIdentityTimeout ||
+      error instanceof GithubNetworkError ||
       error instanceof GithubConnectionError
     )
       throw error

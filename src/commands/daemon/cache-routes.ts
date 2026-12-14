@@ -7,8 +7,11 @@
  */
 
 import type { LRUCache } from "lru-cache"
+import { z } from "zod"
+import { isGithubReadQuery } from "../../gh-api-flags.ts"
 import { GhCallLimitReached } from "../../gh-call-window.ts"
 import { isGithubIncidentError } from "../../github-incident.ts"
+import { GithubNetworkError } from "../../github-network.ts"
 import { getIssueStoreReader } from "../../issue-store.ts"
 import type { CiWatchRegistry } from "./ci-watch-registry.ts"
 import { readProjectRequestCwd, registerProjectAndTouch } from "./route-helpers.ts"
@@ -43,26 +46,39 @@ export interface CacheRoutesContext {
   watchers: FileWatcherRegistry
 }
 
+const ghQuerySchema = z.object({
+  args: z.array(z.string().refine((value) => !value.includes("\0"))).min(1),
+  cwd: z
+    .string()
+    .min(1)
+    .refine((value) => !value.includes("\0")),
+  ttlMs: z.number().finite().optional(),
+})
+
 export async function handleGhQuery(
   req: Request,
   ctx: Pick<CacheRoutesContext, "ghCache" | "touchProject" | "registerProjectWatchers">
 ): Promise<Response> {
-  const body = (await req.json().catch(() => null)) as {
-    args?: string[]
-    cwd?: string
-    ttlMs?: number
-  } | null
-  if (!Array.isArray(body?.args) || typeof body.cwd !== "string" || !body.cwd) {
+  const parsed = ghQuerySchema.safeParse(await req.json().catch(() => null))
+  if (!parsed.success) {
     return Response.json(
       { error: "Missing required fields: args (string[]), cwd (string)" },
       { status: 400 }
     )
   }
+  const body = parsed.data
+  if (!isGithubReadQuery(body.args))
+    return Response.json(
+      { error: "The GitHub query cache only supports hook reads." },
+      { status: 403 }
+    )
   const projectCwd = (await registerProjectAndTouch(ctx, body.cwd)) ?? body.cwd
-  const ttlMs = typeof body.ttlMs === "number" ? body.ttlMs : GH_QUERY_TTL_MS
+  const ttlMs = body.ttlMs ?? GH_QUERY_TTL_MS
   try {
     return Response.json(await ctx.ghCache.get(body.args, projectCwd, ttlMs))
   } catch (error) {
+    if (error instanceof GithubNetworkError)
+      return new Response(null, { status: 403, headers: { "X-Swiz-Github-Network": error.kind } })
     if (error instanceof GhCallLimitReached) return new Response(null, { status: 429 })
     if (isGithubIncidentError(error))
       return new Response(null, { status: 503, headers: { "X-Swiz-Github-Incident": "1" } })

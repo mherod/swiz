@@ -1,5 +1,6 @@
 import { abortGhCall, recordGhIncident } from "./gh-call-window.ts"
 import { GithubIncidentError, noteGithubIncident } from "./github-incident.ts"
+import { ghNetworkError, proxyResponseError } from "./github-network.ts"
 
 export interface ParsedGhApiIncludeOutput {
   status: number | null
@@ -129,6 +130,14 @@ function transientFailure(status: number | null, detail: string) {
   return null
 }
 
+function networkFailure(response: ParsedGhApiIncludeOutput, stderr: string) {
+  const code = response.status ?? (Number(HTTP_ERROR.exec(stderr)?.[1]) || null)
+  return (
+    proxyResponseError(code, response.headers["x-proxy-error"]) ??
+    (code === null ? ghNetworkError(stderr) : undefined)
+  )
+}
+
 function failureSignal(response: ParsedGhApiIncludeOutput, stderr: string) {
   const { status, headers, body } = response
   const code = status ?? (Number(HTTP_ERROR.exec(stderr)?.[1]) || null)
@@ -145,6 +154,7 @@ function isCompletedFailure(exitCode: number | null): boolean {
 /** A completed gh request can report its own deadline before our process watchdog fires. */
 export function isGhRequestTimeout(result: GhResult): boolean {
   if (!isCompletedFailure(result.exitCode)) return false
+  if (ghNetworkError(result.stderr)) return false
   const code = HTTP_ERROR.exec(result.stderr)?.[1]
   return code ? code === "408" || code === "504" : TRANSPORT_TIMEOUT.test(result.stderr)
 }
@@ -153,6 +163,7 @@ export function isGhRequestTimeout(result: GhResult): boolean {
 export function isGithubTransientFailure(result: GhResult, includeHeaders = false): boolean {
   if (!isCompletedFailure(result.exitCode)) return false
   const response = leadingHeaders(includeHeaders ? result.stdout : "")
+  if (networkFailure(response, result.stderr)) return false
   return failureSignal(response, result.stderr) !== null
 }
 
@@ -160,6 +171,10 @@ export function isGithubTransientFailure(result: GhResult, includeHeaders = fals
 export function observeGhResult(result: GhResult, includeHeaders = false): void {
   if (result.exitCode !== 0 && !isCompletedFailure(result.exitCode)) return
   const response = leadingHeaders(includeHeaders ? result.stdout : "")
+  if (result.exitCode !== 0) {
+    const error = networkFailure(response, result.stderr)
+    if (error) throw error
+  }
   observeGithubResponse(response, result.exitCode === 0, result.stderr)
 }
 

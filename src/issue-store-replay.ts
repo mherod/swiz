@@ -3,6 +3,7 @@ import { debugLog } from "./debug.ts"
 import { GhCallLimitReached } from "./gh-call-window.ts"
 import { readGhResult } from "./gh-response.ts"
 import { githubEnvironment } from "./github-identity.ts"
+import { GithubNetworkError } from "./github-network.ts"
 import type { IssueStore, MutationPayload, PendingMutation } from "./issue-store.ts"
 import { isGraphQLRateLimited, tryMutationRestFallback } from "./issue-store-rest-fallback.ts"
 import type { RepositoryCapability } from "./repository-capability.ts"
@@ -17,6 +18,7 @@ export interface ReplayResult {
   replayed: number
   failed: number
   discarded: number
+  networkFailure?: GithubNetworkError["kind"]
 }
 
 interface ReplayBatch {
@@ -24,7 +26,8 @@ interface ReplayBatch {
   repo: string
   store: IssueStore
   signal?: AbortSignal
-  rateLimited: boolean
+  paused: boolean
+  result: ReplayResult
 }
 
 async function replayMutation(id: number, mutation: MutationPayload, batch: ReplayBatch) {
@@ -33,8 +36,11 @@ async function replayMutation(id: number, mutation: MutationPayload, batch: Repl
       batch.store.updatePendingMutation(id, { type: "close", number: mutation.number })
     )
   } catch (error) {
-    if (!(error instanceof GhCallLimitReached)) throw error
-    batch.rateLimited = true
+    if (error instanceof GithubNetworkError) batch.result.networkFailure ??= error.kind
+    else if (!(error instanceof GhCallLimitReached)) throw error
+    // Stop scheduling work for this pass while other workers finish accounting
+    // for requests already in flight. Keep the uncompleted action in order.
+    batch.paused = true
     return { ok: false, aborted: true }
   }
 }
@@ -71,10 +77,10 @@ export async function replayPendingMutations(
   }
 
   // 2. Define per-issue worker task
-  const batch: ReplayBatch = { repo, cwd, store: s, signal, rateLimited: false }
+  const batch: ReplayBatch = { repo, cwd, store: s, signal, paused: false, result }
   const issueTasks = Array.from(mutationsByIssue.values()).map((rows) => async () => {
     for (const row of rows) {
-      if (batch.rateLimited || signal?.aborted) break
+      if (batch.paused || signal?.aborted) break
 
       const mutation: MutationPayload = JSON.parse(row.mutation)
 
@@ -418,6 +424,7 @@ function logReplayResult(result: ReplayResult, originalCount: number, repo: stri
   if (result.replayed > 0) parts.push(`${result.replayed} replayed`)
   if (result.failed > 0) parts.push(`${result.failed} failed`)
   if (result.discarded > 0) parts.push(`${result.discarded} discarded`)
+  if (result.networkFailure) parts.push(`paused (${result.networkFailure})`)
   if (parts.length === 0) return
   debugLog(`[swiz] REPLAY_SUMMARY repo=${repo} pending=${originalCount} ${parts.join(", ")}`)
 }

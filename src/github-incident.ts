@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { GhCallLimitReached, withGhCallLimit } from "./gh-call-window.ts"
+import { GithubNetworkError } from "./github-network.ts"
 
 /** Base error for transient GitHub API incidents (timeouts, 5xx, connection failures). */
 export class GithubIncidentError extends Error {
@@ -36,4 +37,10 @@ export async function withGithubIncidents<T>(run: () => T | Promise<T>): Promise
 export function isGithubIncidentError<T>(error: T): boolean {
   if (error instanceof GhCallLimitReached || error instanceof GithubIncidentError) return true
   return error instanceof Error && "isGithubIncident" in error && error.isGithubIncident === true
+}
+
+/** Optional lookups can defer for either reason. Credential and signing
+ * fallbacks must remain limited to actual GitHub incidents. */
+export function isGithubLookupUnavailable<T>(error: T): boolean {
+  return error instanceof GithubNetworkError || isGithubIncidentError(error)
 }

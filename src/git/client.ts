@@ -27,13 +27,21 @@ const spawnOriginal = Bun.spawn.bind(Bun)
 const spawnSyncOriginal = Bun.spawnSync.bind(Bun)
 const gitClientStorage = new AsyncLocalStorage<GitClient>()
 
+// Keep helper discovery and trusted CA locations. Repository, config and
+// verification overrides (including GIT_SSL_NO_VERIFY) stay isolated.
+const gitRuntimeKeys = new Set([
+  "GIT_EXEC_PATH",
+  "GIT_SSL_CAINFO",
+  "GIT_SSL_CAPATH",
+  "GIT_PROXY_SSL_CAINFO",
+])
+
 function gitEnv(overrides: Record<string, string | undefined> = {}): Record<string, string> {
   const merged: Record<string, string | undefined> = { ...process.env, ...overrides }
   const cleaned: Record<string, string> = {}
   for (const [key, value] of Object.entries(merged)) {
     if (value === undefined) continue
-    /** Helper discovery belongs to the Git installation, not the caller's repository. */
-    if (key.startsWith("GIT_") && (key !== "GIT_EXEC_PATH" || value === "")) continue
+    if (key.startsWith("GIT_") && (!gitRuntimeKeys.has(key) || value === "")) continue
     cleaned[key] = value
   }
   return cleaned

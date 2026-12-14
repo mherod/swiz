@@ -1,11 +1,13 @@
 /** Narrow shell recognition and shared pre/post signing receipts. */
 import { basename } from "node:path"
 import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "./dispatch/timeouts.ts"
+import { isLocalGhCommand } from "./gh-local.ts"
 import type { SigningReceipt } from "./git-signing.ts"
 import type { GitTransport } from "./github-git-transport.ts"
 import type { IdentityOptions } from "./github-identity.ts"
 import { GithubIdentityTimeout } from "./github-identity-probe.ts"
 import { identityTimingSummary } from "./github-identity-timing.ts"
+import { GithubNetworkError } from "./github-network.ts"
 import { type HookOutput, hookSpecificOutputSchema, type JsonLike } from "./schemas.ts"
 import { isShellTool } from "./tool-matchers.ts"
 import { shellInvocations } from "./utils/dependency-commands.ts"
@@ -150,6 +152,7 @@ function helperInvocation(args: string[], options: IdentityOptions): GithubInvoc
 }
 
 function swizInvocation(args: string[], options: IdentityOptions): GithubInvocation | null {
+  if (args[0] === "gh" && isLocalGhCommand(args.slice(1))) return null
   if (
     args[0] === "gh" &&
     ["--identity", "--check-signing", "--verify-signature", "--enable-offline-signing"].includes(
@@ -172,11 +175,7 @@ function shellInvocation(
   const name = basename(executable)
   if (name === "git") return gitInvocation(invocation.args, options)
   if (name === "swiz") return swizInvocation(args, options)
-  if (
-    name === "gh" &&
-    args[0] !== "auth" &&
-    !args.some((arg) => ["--help", "--version"].includes(arg))
-  )
+  if (name === "gh" && args[0] !== "auth" && !isLocalGhCommand(args))
     return { kind: "github", args, options, directGh: true }
   return helperInvocation(invocation.args, options)
 }
@@ -188,6 +187,11 @@ function assertLiteralIdentityEnvironment(invocation: GithubInvocation): void {
   }
 }
 
+// A command supplies its Git identity, but must not reconfigure the proxy or
+// certificate verification of the hook that checks it.
+const networkSetting =
+  /^(?:(?:HTTP|HTTPS|ALL|NO)_PROXY|CODEX_NETWORK_PROXY.*|SSL_CERT_(?:FILE|DIR)|GIT_(?:PROXY_)?SSL_.*|NODE_(?:EXTRA_CA_CERTS|TLS_REJECT_UNAUTHORIZED|USE_SYSTEM_CA)|CURL_CA_BUNDLE)$/i
+
 export function githubInvocations(
   command: string,
   cwd: string,
@@ -196,7 +200,10 @@ export function githubInvocations(
   const invocations = shellInvocations(command)
   const result: GithubInvocation[] = []
   for (const invocation of invocations) {
-    const env = { ...baseEnv, ...Object.fromEntries(invocation.env) }
+    const env = { ...baseEnv }
+    for (const [name, value] of invocation.env) {
+      if (!networkSetting.test(name)) env[name] = value
+    }
     const target = shellInvocation(invocation, { cwd, env })
     if (target) result.push(target)
   }
@@ -284,6 +291,8 @@ function fetchRecovery(error: Error, transport: GitTransport): string {
 }
 
 export function identityRecovery(error: Error, transport?: GitTransport): string {
+  if (error instanceof GithubNetworkError)
+    return `${error.message} GitHub identity remains unverified.`
   const timing = identityTimingSummary()
   if (transport?.command === "fetch" && transport.offline)
     return [error.message, timing].filter(Boolean).join("\n")

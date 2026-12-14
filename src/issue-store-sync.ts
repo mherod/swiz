@@ -1,6 +1,7 @@
 import { debugLog } from "./debug.ts"
 import { GhCallLimitReached } from "./gh-call-window.ts"
 import { getRepoSlug } from "./git-helpers.ts"
+import { GithubNetworkError } from "./github-network.ts"
 import type {
   GitHubBranchProtectionRecord,
   GitHubCiRunRecord,
@@ -226,6 +227,8 @@ export interface UpstreamSyncResult {
   fetchOk: boolean
   /** A locally throttled pass must not advance freshness or trigger replay. */
   rateLimited?: true
+  /** Safe to carry across the sync worker boundary, without upstream details. */
+  networkFailure?: GithubNetworkError["kind"]
   /** A known repo/cwd mismatch refused the sync before any fetch or store mutation. */
   refused?: { cwdRepo: string; targetRepo: string }
 }
@@ -666,7 +669,7 @@ async function syncComments(
 }
 
 function reportCommentFetchError(repo: string, number: number, error: unknown): void {
-  if (error instanceof GhCallLimitReached) throw error
+  if (error instanceof GhCallLimitReached || error instanceof GithubNetworkError) throw error
   debugLog(`[issue-sync] comment refresh failed for ${repo}#${number}: ${String(error)}`)
 }
 
@@ -961,9 +964,10 @@ export async function syncUpstreamState(
   try {
     await refreshSyncEntities(ctx, signal)
   } catch (error) {
-    if (!(error instanceof GhCallLimitReached)) throw error
     controller.abort()
-    ctx.result.rateLimited = true
+    if (error instanceof GithubNetworkError) ctx.result.networkFailure = error.kind
+    else if (error instanceof GhCallLimitReached) ctx.result.rateLimited = true
+    else throw error
   }
 
   return ctx.result

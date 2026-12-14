@@ -2,6 +2,7 @@
 import { identityHookApplies, unverifiedIdentityResponse } from "../github-hook-identity.ts"
 import { swizDaemonCircuitPath } from "../temp-paths.ts"
 import { detectTerminal } from "../utils/terminal-detection.ts"
+import { callerEnv } from "./caller-env.ts"
 import { GIT_HOOK_EVENTS } from "./git-hook-events.ts"
 import { formatRecoveryOutput } from "./recovery-output.ts"
 import {
@@ -384,19 +385,6 @@ export async function tryDaemonDispatch(
   )
 }
 
-const ENV_PATTERNS = [
-  /^PATH$/,
-  /^HOME$/,
-  /^(TERM|COLORTERM)$/,
-  /^SWIZ_/,
-  /^ANTHROPIC_/,
-  /^CURSOR_/,
-  /^CODEX_/,
-  /^GEMINI_/,
-  /^CLAUDECODE$/,
-  /^CLAUDE_PROJECT_DIR$/,
-]
-
 export function enrichDispatchPayload(
   payload: Record<string, any>,
   agentId?: string,
@@ -406,13 +394,7 @@ export function enrichDispatchPayload(
     const terminal = detectTerminal()
     payload._terminal = { app: terminal.app, name: terminal.name }
   }
-  if (!payload._env) {
-    payload._env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && ENV_PATTERNS.some((pattern) => pattern.test(key))
-      )
-    )
-  }
+  payload._env = callerEnv(payload._env ?? process.env) ?? {}
   if (agentId && !payload._agent) payload._agent = agentId
   if (processStartedAt !== undefined) {
     payload._swizTiming = { cliBootstrapMs: Math.max(0, performance.now() - processStartedAt) }

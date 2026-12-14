@@ -8,6 +8,7 @@ import { resetGhRateLimitStateForTests } from "./gh-rate-limit.ts"
 import { githubApiUrl, requestGithub } from "./github-http.ts"
 import { createGithubIdentityProbe } from "./github-identity-probe.ts"
 import { identityTimingSummary, withIdentityTiming } from "./github-identity-timing.ts"
+import { GithubNetworkError } from "./github-network.ts"
 import { installGithubFetchFixture, writeGithubFetchPreload } from "./utils/github-auth-fixture.ts"
 import { useTempDir } from "./utils/test-utils.ts"
 
@@ -127,6 +128,13 @@ test.each([
       env: { GH_TOKEN: credentials.token },
     })
   for (let i = 0; i < 2; i++) {
+    if (status === 407) {
+      await expect(check()).rejects.toMatchObject({
+        name: GithubNetworkError.name,
+        kind: "authentication",
+      })
+      continue
+    }
     expect(await check()).toMatchObject({
       exitCode: 1,
       timedOut: false,
@@ -213,6 +221,9 @@ async function fixture() {
       if (query.includes("defaultBranchRef")) return Response.json({ data: { repository: { defaultBranchRef: { name: "main" } } } })
       return Response.json({ data: { repository: { result: { title: "Verified PR" } } } })
     }
+    if (url.pathname === "/guarded" && method === "POST")
+      return new Response("sensitive proxy message", { status: 403, headers: { "X-Proxy-Error": "blocked-by-method-policy" } })
+    if (url.pathname === "/guarded") return Response.json({ ok: true })
     if (url.pathname === "/unavailable") return Response.json({ message: "Unavailable" }, { status: 503 })
   }`
   )
@@ -370,6 +381,21 @@ test("native GraphQL, JSON input and named reads preserve arguments and projecti
   })
   expect(await Bun.file(join(home, "gh-log")).text()).toBe("api user --template {{.login}}\n")
 }, 25_000)
+
+test("a refused write stays private and a subsequent allowed read works", async () => {
+  const { home, run } = await fixture()
+  const refused = await run("api", "guarded", "-X", "POST")
+  expect(refused).toMatchObject({ code: 1, stdout: "" })
+  expect(refused.stderr).toContain("Network policy")
+  expect(refused.stderr).not.toContain("sensitive proxy message")
+  expect(await run("api", "guarded")).toEqual({ code: 0, stdout: '{"ok":true}', stderr: "" })
+  const calls = (await Bun.file(join(home, "requests")).text())
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+  expect(calls.filter((r) => r.path === "/guarded").map((r) => r.method)).toEqual(["POST", "GET"])
+  expect(await Bun.file(join(home, "gh-log")).exists()).toBe(false)
+}, 15_000)
 
 test("a failed native write never replays through gh and a repeated 503 skips silently", async () => {
   const { home, run } = await fixture()

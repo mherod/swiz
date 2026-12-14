@@ -31,6 +31,7 @@ import {
 import { hasNonEmptyHookOutput, messageFromUnknownError } from "../utils/hook-json-helpers.ts"
 import { getHookSpecificOutput } from "../utils/hook-specific-output.ts"
 import { spawnWithTimeout } from "../utils/process-utils.ts"
+import { callerEnv } from "./caller-env.ts"
 import { isWithinCooldown, markHookCooldown } from "./filters.ts"
 import {
   projectMonitorBashPayload,
@@ -350,24 +351,15 @@ export interface PreParsedSpawnContext {
 }
 
 /**
- * Apply the dispatch payload's `_env` to `process.env` so in-process (daemon)
- * hooks see the same environment as subprocess hooks. The caller's environment
- * is already allowlisted by `buildAllowlistedEnv` in dispatch.ts.
+ * Temporarily apply caller context for local inline hooks. Daemon dispatch
+ * never changes its shared process environment.
  * Returns a cleanup function that restores the originals.
  */
 export function applyDispatchEnv(payloadStr: string): () => void {
   const saved: Array<[string, string | undefined]> = []
-  try {
-    const parsed = JSON.parse(payloadStr) as Record<string, any>
-    const env = parsed._env
-    if (!env || typeof env !== "object" || Array.isArray(env)) return () => {}
-    for (const [key, value] of Object.entries(env as Record<string, string>)) {
-      if (typeof value !== "string") continue
-      saved.push([key, process.env[key]])
-      process.env[key] = value
-    }
-  } catch {
-    return () => {}
+  for (const [key, value] of Object.entries(extractCallerEnv(payloadStr) ?? {})) {
+    saved.push([key, process.env[key]])
+    process.env[key] = value
   }
   return () => {
     for (const [key, original] of saved) {
@@ -387,10 +379,8 @@ export function buildSpawnContext(payloadStr: string): PreParsedSpawnContext {
     if (typeof rawCwd === "string" && rawCwd.trim()) {
       spawnCwd = rawCwd.trim()
     }
-    const env = parsed._env
-    if (env && typeof env === "object" && !Array.isArray(env)) {
-      spawnEnv = merge({}, process.env, env as Record<string, string>)
-    }
+    const env = callerEnv(parsed._env)
+    if (env) spawnEnv = merge({}, process.env, env)
   } catch {
     // Malformed payload — use defaults
   }

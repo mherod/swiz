@@ -8,6 +8,7 @@ import {
   resetGhRateLimitStateForTests,
 } from "./gh-rate-limit.ts"
 import { githubIdentities } from "./github-identity.ts"
+import { GithubNetworkError } from "./github-network.ts"
 
 function includeResponse(headers: Record<string, string>, body = '{"ok":true}'): string {
   const headerLines = Object.entries(headers).map(([name, value]) => `${name}: ${value}`)
@@ -99,6 +100,29 @@ describe("gh-rate-limit", () => {
     expect(body).toBe('{"ok":true}')
     const stats = await getGhRateLimitStats()
     expect(stats).toEqual({ used: 679, limit: 5000, remaining: 4321 })
+  })
+
+  test("an identity refusal at cold start reaches the caller without a duplicate verification", async () => {
+    const failure = new GithubNetworkError("policy")
+    const verify = spyOn(githubIdentities, "resolve").mockRejectedValueOnce(failure)
+    await expect(acquireGhSlot()).rejects.toBe(failure)
+    expect(verify).toHaveBeenCalledTimes(1)
+  })
+
+  test("denying only the optional quota lookup leaves ordinary calls available", async () => {
+    let calls = 0
+    restoreSpawn = createMockSpawn(
+      "HTTP/2 403\r\nX-Proxy-Error: blocked-by-policy\r\nRetry-After: 90\r\n\r\n{}",
+      "HTTP 403",
+      1,
+      () => {
+        calls++
+      }
+    )
+    await acquireGhSlot()
+    await acquireGhSlot()
+    expect(calls).toBe(1)
+    expect((await getGhRateLimitStats()).remaining).toBe(4998)
   })
 
   test("acquireGhSlot uses an in-memory budget on cold start", async () => {

@@ -2,22 +2,122 @@ import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { currentGithubRepo } from "./gh-api-command.ts"
+import { withGitClient } from "./git/client.ts"
 import {
+  detectForkTopology,
   ensureGitExclude,
   GIT_DIR_NAME,
   type GitBranchStatus,
   getGitBranchStatus,
+  getRepoSlug,
+  getUpstreamSlug,
   isGitHubHost,
   isReadOnlyGhApiArgs,
   parseRemoteUrl,
   resolveGitPaths,
+  slugFromRemoteUrl,
   withApiCache,
   withApiInclude,
 } from "./git-helpers.ts"
+import { useTempDir } from "./utils/test-utils.ts"
+
+const checkouts = useTempDir("swiz-remote-host-")
+
+describe("GitHub repository discovery", () => {
+  test.each([
+    "git@another.invalid:owner/repo.git",
+    "https://notgithub.com/owner/repo.git",
+    "https://github.com.invalid/owner/repo.git",
+    "https://mirror.invalid/github.com/owner/repo.git",
+    "https://github.com/../repo.git",
+    "https://github.com/owner/repo?query",
+    "https://user@github.com/owner/repo",
+    "http://github.com/owner/repo",
+    "file:///tmp/github.com/owner/repo.git",
+  ])("does not infer a public repository from %s", (url) => {
+    expect(slugFromRemoteUrl(url)).toBeNull()
+  })
+
+  test.each([
+    "git@github.com:owner/repo.git",
+    "https://GitHub.com/owner/repo.git/",
+    "ssh://git@github.com/owner/repo.git",
+    "https://tenant.ghe.com/owner/repo",
+  ])("recognises %s", (url) => {
+    expect(slugFromRemoteUrl(url)).toBe("owner/repo")
+  })
+
+  test("re-reads the origin and keeps fork discovery within one configured host", async () => {
+    const cwd = await checkouts.create()
+    const previous = process.env.GH_CONFIG_DIR
+    await Bun.write(join(cwd, "hosts.yml"), "enterprise.example.test:\n  user: fixture\n")
+    let origin = "https://github.com/first/repo.git"
+    let upstream = "https://enterprise.example.test/team/repo.git"
+    const run = (args: string[]) => ({
+      stdout: args.at(-1) === "origin" ? origin : upstream,
+      stderr: "",
+      exitCode: 0,
+    })
+    try {
+      process.env.GH_CONFIG_DIR = cwd
+      await withGitClient({ run: async (args) => run(args), runSync: run }, async () => {
+        expect(await getRepoSlug(cwd)).toBe("first/repo")
+        expect(await detectForkTopology(cwd)).toBeNull()
+        origin = "https://enterprise.example.test/second/repo"
+        expect(await getRepoSlug(cwd)).toBe("second/repo")
+        expect(await getUpstreamSlug(cwd)).toBe("team/repo")
+        expect(await detectForkTopology(cwd)).toEqual({
+          originSlug: "second/repo",
+          upstreamSlug: "team/repo",
+          hasUpstreamRemote: true,
+        })
+        upstream = "https://mirror.invalid/team/repo"
+        expect(await getUpstreamSlug(cwd)).toBeNull()
+        origin = "https://mirror.invalid/third/repo"
+        expect(await getRepoSlug(cwd)).toBeNull()
+        expect(await detectForkTopology(cwd)).toBeNull()
+        await expect(currentGithubRepo(cwd)).rejects.toThrow("Cannot determine")
+        expect(await currentGithubRepo(cwd, "explicit/repo")).toBe("explicit/repo")
+      })
+    } finally {
+      if (previous === undefined) delete process.env.GH_CONFIG_DIR
+      else process.env.GH_CONFIG_DIR = previous
+    }
+  })
+})
 
 // ─── isReadOnlyGhApiArgs ─────────────────────────────────────────────────────
 
 describe("isReadOnlyGhApiArgs", () => {
+  test("field and input flags imply a write unless the method is explicitly GET", () => {
+    for (const flags of [
+      ["-f", "body=ok"],
+      ["-Fpage=1"],
+      ["--field=enabled=true"],
+      ["--raw-field", "body=--method=GET"],
+      ["--input", "payload.json"],
+      ["--input=-"],
+      ["--method=POST"],
+      ["-XPATCH"],
+      ["-X", "GET", "--method=DELETE"],
+      ["-X"],
+    ]) {
+      const args = ["api", "repos/acme/sample/issues", ...flags]
+      expect(isReadOnlyGhApiArgs(args)).toBe(false)
+      expect(withApiCache(args)).toBe(args)
+    }
+    for (const flags of [
+      ["-XGET", "-F", "page=2"],
+      ["--method=GET", "--field=page=2"],
+      ["-fquery=fixture", "--method", "get"],
+      ["--jq", ".data", "-H", "X-Example: --method=DELETE"],
+    ])
+      expect(isReadOnlyGhApiArgs(["api", "user", ...flags])).toBe(true)
+    const cached = ["api", "user", "--cache=12s"]
+    expect(withApiCache(cached)).toBe(cached)
+  })
+
   describe("read-only api commands (should inject --cache)", () => {
     test("gh api (no method = GET)", () =>
       expect(isReadOnlyGhApiArgs(["api", "repos/owner/repo"])).toBe(true))

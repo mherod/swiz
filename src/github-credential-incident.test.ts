@@ -92,6 +92,21 @@ afterEach(() => {
   }
 })
 
+test("a managed proxy denial never releases a saved credential or advances to another account", async () => {
+  await accounts({ [login]: { oauth_token: token }, second: { oauth_token: "fixture-second" } })
+  const calls: string[] = []
+  restore = installGithubFetchFixture(login, email, (url) => {
+    calls.push(url.pathname)
+    return new Response("private rejection", {
+      status: 403,
+      headers: { "x-proxy-error": "blocked-by-policy" },
+    })
+  })
+  await expect(get(login)).rejects.toThrow("Network policy")
+  expect(calls).toEqual(["/user"])
+  expect(getGhCallWindowStats().incident).toBeUndefined()
+})
+
 test("Git can use its named saved credential during a connection cooldown", async () => {
   recordGhIncident("GitHub connection failure", true)
   expect(await get(login)).toBe(`username=${login}\npassword=${token}\n\n`)

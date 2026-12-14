@@ -41,7 +41,7 @@ The CLI process is intentionally thin and short-lived:
 2. **Normalize** — `normalizeAgentHookPayload()` (`src/dispatch/payload-normalize.ts`) maps agent-specific shapes to the canonical one (Cursor `conversation_id` → `session_id`, `workspace_roots` → `cwd`, Cursor shell events → Claude-style `{tool_name: "Bash", tool_input: {command}}`).
 3. **Backfill** — `backfillPayloadDefaults()` (`src/dispatch/payload-backfill.ts`) fills missing `cwd` (payload → `$GEMINI_CWD`/`$GEMINI_PROJECT_DIR`/`$CLAUDE_PROJECT_DIR` → `process.cwd()`) and `session_id` (payload → `$GEMINI_SESSION_ID` → newest transcript `.jsonl` mtime → `"unknown-session"`). Inferred fields are recorded in `payload._inferredFields`.
 4. **Enrich** — the CLI injects context the daemon cannot see:
-   - `_env` — allowlisted caller environment (`PATH`, `HOME`, `TERM*`, `SWIZ_*`, agent vars). Hooks run by the daemon get the origin environment from here, never from launchd's.
+   - `_env` carries selected session values such as `PATH`, `HOME`, `TERM`, `SWIZ_*` and agent identifiers. The CLI, worker and inline execution paths filter these values. Proxy addresses, broker metadata, GitHub tokens and TLS trust settings stay with the process making the request.
    - `_terminal` — detected terminal app. The daemon must read this from the payload, never call `detectTerminal()` itself.
    - `_agent` — agent id baked in at install time via the `--agent` flag.
 5. **Fast paths** — before any network hop: stop/subagentStop events check the task list in-process (`tryStopFastPath`), and non-git directories skip hooks entirely (`tryNonGitFastPath`).
@@ -142,17 +142,30 @@ Created once at startup (`createDaemonState` / `createDaemonCaches` in `daemon.t
 - **Metrics** — global + per-project dispatch counts/durations, memory sampled every 30s.
 - **Session state** — activity, captured tool calls (persisted to `~/.swiz/projects/<projectKey>/sessions/<id>/.tool-calls.jsonl`), tool/skill usage (hydrated from the transcript index on startup), compliance state machine.
 - **`FileWatcherRegistry`** — watches `src/manifest.ts`, `hooks/`, global and per-project settings, `.git/`, transcript paths; invalidates the manifest cache and status-line snapshots on change.
-- **`GhQueryCache`** — `gh` CLI results, 10 min TTL.
+- **`GhQueryCache`** stores results of supported GitHub reads for 10 minutes by default. `POST /gh-query` rejects writes before execution. API fields imply a write unless the command explicitly selects GET.
 - **`GitStateCache`** — branch/staged/unstaged/untracked/upstream/ahead/behind per cwd, served from `POST /git/state`.
 - **`UpstreamSyncRegistry`** — syncs GitHub issue/PR/CI state into the **IssueStore** (`~/.swiz/issues.db`, 5 min TTL) every 2 min per active registered repo, tied to active project lifecycle. `posttooluse-upstream-sync-on-push` POSTs `/projects/sync-now` after mutating `git push`/`gh` commands so the store never serves stale state after a write.
 - **`PrReviewMonitor`** — inspects sync results and schedules auto-steer messages (e.g. "review arrived") for active sessions.
 - **`CiWatchRegistry`** — active CI watches, 30s poll, 1h timeout.
 - **Snapshot resolver** — status-line snapshots, LRU 200, invalidated by fingerprint (manifest, branch, issue/PR counts, review state); coalesces concurrent requests.
 
+### GitHub requests on managed networks
+
+When a command works in a shell but its identity check fails in a hook, check which process made each request. The macOS LaunchAgent uses Bun's [system CA support](https://bun.com/docs/runtime/environment-variables) to include certificates trusted by macOS. After upgrading an existing installation, review `swiz install --daemon --dry-run`, then run `swiz install --daemon` to update the service. A restart alone reuses the installed arguments. Keep certificate verification enabled.
+
+| Evidence | Swiz behaviour |
+|---|---|
+| A proxy reports a policy block, requests authentication (407), or TLS verification fails | Required identity verification stops. Optional lookups can defer. The query cache reports the category without forwarding the response body, repeating the request directly or returning stale data. |
+| A proxy connection drops | The request fails. A scheduled CI watch can poll again. |
+| GitHub returns a permission error or a rate limit | GitHub's permission and quota handling still applies. A plain 403 alone does not identify a proxy refusal. |
+| A managed network error interrupts issue sync or queued writes | The previous snapshot keeps its sync time. Replay stops for this batch and preserves pending work. |
+
+Network policy failures do not enable offline signing or start a shared GitHub outage cooldown. An independent permitted request can proceed immediately, subject to the usual call budget.
+
 ### Lifecycle
 
 - **Run**: `swiz daemon [--port 7943]`. **Status**: `swiz daemon status` (fetches `/metrics`). **Restart** after editing loaded `src/` modules with `swiz daemon restart`. When the LaunchAgent is installed, this uses launchd and verifies that the replacement PID owns the service and health endpoint.
-- **LaunchAgent**: `swiz daemon --install` writes `~/Library/LaunchAgents/com.swiz.daemon.plist` (`src/commands/install/daemon-helpers.ts`): `bun run index.ts daemon --port 7943`, `RunAtLoad` + `KeepAlive`, interactive process priority, and logs at `/tmp/swiz-daemon.log`. `--uninstall` removes it. Keep the installed service as the daemon owner when restarting.
+- **LaunchAgent** installation via `swiz daemon --install` backs up the previous `~/Library/LaunchAgents/com.swiz.daemon.plist` and writes the configuration from `src/commands/install/daemon-helpers.ts`. It starts `bun --use-system-ca run index.ts daemon --port 7943` with `RunAtLoad`, `KeepAlive`, interactive process priority and logs at `/tmp/swiz-daemon.log`. `--uninstall` removes it. Keep the installed service as the daemon owner when restarting.
 - **Shutdown** cleanly closes watchers, the transcript monitor, CI watches, upstream sync, the worker runtime, and the task state cache.
 - **If the daemon is down** — CLI dispatch can fall back to local checks, but GitHub-related hooks and pending GitHub mutation replay wait for daemon execution. Other consumers, such as the status line, retain their own fallback policies.
 

@@ -8,19 +8,26 @@ import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { resolveSpawnCwd } from "./cwd.ts"
+import { isGithubReadQuery, isReadOnlyGhApiArgs } from "./gh-api-flags.ts"
 import { abortGhCall, recordGhIncident } from "./gh-call-window.ts"
 import { currentEnv } from "./gh-rate-limit"
 import { acquireGhSlot, observeGhApiIncludeOutput } from "./gh-rate-limit.ts"
 import { readGhResult } from "./gh-response.ts"
 import { type GitRunOptions, getGitClient } from "./git/client.ts"
-import { githubEnvironment, githubIdentityCacheKey } from "./github-identity.ts"
+import {
+  configuredGithubHost,
+  githubEnvironment,
+  githubIdentityCacheKey,
+  githubRemoteHost,
+  isGithubCloudHost,
+} from "./github-identity.ts"
 import {
   GithubConnectionError,
   GithubTimeoutError,
-  isGithubIncidentError,
+  isGithubLookupUnavailable,
   noteGithubIncident,
 } from "./github-incident.ts"
-import { getHomeDirOrNull } from "./home.ts"
+import { daemonNetworkError, transportNetworkError } from "./github-network.ts"
 import { swizGhCacheDir } from "./temp-paths.ts"
 
 export const GIT_DIR_NAME = ".git"
@@ -196,20 +203,7 @@ export async function getUnpushedCommitCount(cwd: string): Promise<number> {
 const GH_API_CACHE_DURATION: string = process.env.GH_API_CACHE_DURATION || "20s"
 const GH_FALLBACK_CACHE_TTL_MS = Number(process.env.GH_FALLBACK_CACHE_TTL_MS) || 300_000
 
-/**
- * Returns true when the gh api arg list represents a read-only GET request.
- * Used to decide whether to inject `--cache` for `gh api` calls.
- * Mutating methods (POST, PATCH, DELETE, PUT) return false.
- */
-export function isReadOnlyGhApiArgs(args: string[]): boolean {
-  if (args[0] !== "api") return false
-  const methodIdx = args.findIndex((a) => a === "--method" || a === "-X")
-  if (methodIdx >= 0) {
-    const method = args[methodIdx + 1]?.toUpperCase()
-    return method === "GET"
-  }
-  return true
-}
+export { isReadOnlyGhApiArgs }
 
 /**
  * Inject `--cache <duration>` into a `gh api` arg list if it's a read-only GET
@@ -217,7 +211,7 @@ export function isReadOnlyGhApiArgs(args: string[]): boolean {
  */
 export function withApiCache(args: string[]): string[] {
   if (!isReadOnlyGhApiArgs(args)) return args
-  if (args.includes("--cache")) return args
+  if (args.some((arg) => arg === "--cache" || arg.startsWith("--cache="))) return args
   return ["api", "--cache", GH_API_CACHE_DURATION, ...args.slice(1)]
 }
 
@@ -260,7 +254,7 @@ export async function gh(args: string[], cwd: string): Promise<string> {
     }
     return ""
   } catch (error) {
-    if (isGithubIncidentError(error)) throw error
+    if (isGithubLookupUnavailable(error)) throw error
     return ""
   }
 }
@@ -378,6 +372,8 @@ function shouldBypassDaemon(): boolean {
 }
 
 function assertDaemonGithubAvailable(response: Response): void {
+  const networkError = daemonNetworkError(response)
+  if (networkError) throw networkError
   if (response.status === 429) abortGhCall()
   if (response.status === 503 && response.headers.get("X-Swiz-Github-Incident") === "1") {
     const error = new GithubConnectionError("GitHub verification is unavailable.")
@@ -391,6 +387,9 @@ export async function ghJsonViaDaemon<T>(
   cwd: string,
   options: GhQueryOptions = {}
 ): Promise<T | null> {
+  // Choose an uncached execution before dispatch. Never replay writes after
+  // a daemon timeout or satisfy them with the result of an earlier request.
+  if (!isGithubReadQuery(args)) return ghJson<T>(args, cwd)
   const ttlMs = options.ttlMs ?? GH_FALLBACK_CACHE_TTL_MS
   if (shouldBypassDaemon()) return await ghDirectWithFallbackCache<T>(args, cwd, ttlMs)
 
@@ -402,14 +401,17 @@ export async function ghJsonViaDaemon<T>(
       signal: AbortSignal.timeout(DAEMON_GH_TIMEOUT_MS),
     })
     assertDaemonGithubAvailable(resp)
-    if (!resp.ok) return await ghDirectWithFallbackCache<T>(args, cwd, ttlMs)
-    const data = (await resp.json()) as { hit: boolean; value: T | null }
-    if (data.value !== null) await writeGhFallbackCache(args, cwd, ttlMs, data.value)
-    return data.value
+    if (resp.ok) {
+      const data = (await resp.json()) as { hit: boolean; value: T | null }
+      if (data.value !== null) await writeGhFallbackCache(args, cwd, ttlMs, data.value)
+      return data.value
+    }
   } catch (error) {
-    if (isGithubIncidentError(error)) throw error
-    return await ghDirectWithFallbackCache<T>(args, cwd, ttlMs)
+    if (isGithubLookupUnavailable(error)) throw error
+    const networkError = transportNetworkError(error)
+    if (networkError) throw networkError
   }
+  return ghDirectWithFallbackCache<T>(args, cwd, ttlMs)
 }
 
 /** Find the first open PR for a branch and return the requested JSON fields. */
@@ -437,30 +439,39 @@ export async function getHeadCommitAgeMs(cwd: string, nowMs = Date.now()): Promi
   return Math.max(0, nowMs - timestampSeconds * 1000)
 }
 
-const _repoSlugCache = new Map<string, string>()
-
-/** Get the owner/repo slug from a git remote URL (e.g., "mherod/swiz"). */
-export function slugFromRemoteUrl(url: string): string | null {
-  if (!url) return null
-  // SSH: git@github.com:owner/repo.git
-  const sshMatch = url.match(/:([^/]+\/[^/]+?)(?:\.git)?$/)
-  if (sshMatch?.[1]) return sshMatch[1]
-  // HTTPS: https://github.com/owner/repo.git
-  const httpsMatch = url.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git)?$/)
-  if (httpsMatch?.[1]) return httpsMatch[1]
-  return null
+export function isGithubRepoSlug(slug: string): boolean {
+  return /^[\w.-]+\/[\w.-]+$/.test(slug) && !slug.split("/").some((s) => s === "." || s === "..")
 }
 
-/** Get the owner/repo slug from the origin remote URL (e.g., "mherod/swiz"). Caches per-cwd. */
-export async function getRepoSlug(cwd: string): Promise<string | null> {
-  const cached = _repoSlugCache.get(cwd)
-  if (cached !== undefined) return cached
-  const url = await git(["remote", "get-url", "origin"], cwd)
-  const slug = slugFromRemoteUrl(url)
-  if (slug !== null) {
-    _repoSlugCache.set(cwd, slug)
+function githubRemoteCandidate(url: string): RemoteInfo | null {
+  const remote = parseRemoteUrl(url)
+  if (!remote || url.startsWith("http:") || !isGithubRepoSlug(remote.slug)) return null
+  if (!/^[a-z0-9.-]+$/i.test(remote.host)) return null
+  return { host: remote.host.toLowerCase(), slug: remote.slug }
+}
+
+/** Pure parser for known cloud hosts. Checkout discovery also consults SSH and gh configuration. */
+export function slugFromRemoteUrl(url: string): string | null {
+  const remote = githubRemoteCandidate(url)
+  return remote && isGithubCloudHost(remote.host) ? remote.slug : null
+}
+
+async function githubRemote(url: string, cwd: string): Promise<RemoteInfo | null> {
+  const remote = githubRemoteCandidate(url)
+  if (!remote) return null
+  try {
+    const host = await githubRemoteHost(url, { cwd })
+    return host ? { host, slug: remote.slug } : null
+  } catch {
+    // Unsupported remote formats do not make a local checkout a GitHub repo.
+    return null
   }
-  return slug
+}
+
+/** The dispatch capability owns the short-lived cache. A fresh probe must see remote changes. */
+export async function getRepoSlug(cwd: string): Promise<string | null> {
+  const url = await git(["remote", "get-url", "origin"], cwd)
+  return (await githubRemote(url, cwd))?.slug ?? null
 }
 
 export async function isGitHubRemote(cwd: string): Promise<boolean> {
@@ -470,7 +481,7 @@ export async function isGitHubRemote(cwd: string): Promise<boolean> {
 /** Get the owner/repo slug from the "upstream" remote, if configured. */
 export async function getUpstreamSlug(cwd: string): Promise<string | null> {
   const url = await git(["remote", "get-url", "upstream"], cwd)
-  return slugFromRemoteUrl(url)
+  return (await githubRemote(url, cwd))?.slug ?? null
 }
 
 /**
@@ -494,26 +505,37 @@ export interface ForkTopology {
 
 export async function detectForkTopology(cwd: string): Promise<ForkTopology | null> {
   const originUrl = await git(["remote", "get-url", "origin"], cwd)
-  const originSlug = slugFromRemoteUrl(originUrl)
-  if (!originSlug) return null
+  const origin = await githubRemote(originUrl, cwd)
+  if (!origin) return null
+  const originSlug = origin.slug
 
   // Strategy 1: check for an "upstream" git remote
   const upstreamUrl = await git(["remote", "get-url", "upstream"], cwd)
-  const upstreamSlugFromRemote = slugFromRemoteUrl(upstreamUrl)
-  if (upstreamSlugFromRemote) {
-    return { originSlug, upstreamSlug: upstreamSlugFromRemote, hasUpstreamRemote: true }
+  if (upstreamUrl) {
+    const upstream = await githubRemote(upstreamUrl, cwd)
+    if (!upstream || upstream.host !== origin.host) return null
+    return { originSlug, upstreamSlug: upstream.slug, hasUpstreamRemote: true }
   }
 
   // Strategy 2: query GitHub API to check if origin is a fork
+  return detectUpstreamFromGithub(origin, cwd)
+}
+
+async function detectUpstreamFromGithub(
+  origin: RemoteInfo,
+  cwd: string
+): Promise<ForkTopology | null> {
+  const originSlug = origin.slug
+  const args = ["api", "--hostname", origin.host, `repos/${originSlug}`]
   try {
     await acquireGhSlot()
     const proc = spawnOriginal(
-      ["gh", "api", "--include", `repos/${originSlug}`, "--jq", "{fork,parent:.parent.full_name}"],
+      ["gh", ...args, "--include", "--jq", "{fork,parent:.parent.full_name}"],
       {
         cwd,
         stdout: "pipe",
         stderr: "pipe",
-        env: await githubEnvironment(["api", `repos/${originSlug}`], cwd, currentEnv()),
+        env: await githubEnvironment(args, cwd, currentEnv()),
       }
     )
     const { stdout: output } = await readGhResult(proc, true)
@@ -525,7 +547,7 @@ export async function detectForkTopology(cwd: string): Promise<ForkTopology | nu
       }
     }
   } catch (error) {
-    if (isGithubIncidentError(error)) throw error
+    if (isGithubLookupUnavailable(error)) throw error
     // gh unavailable or API error — skip gracefully
   }
 
@@ -602,17 +624,7 @@ export function parseRemoteUrl(url: string): RemoteInfo | null {
  * registered in the gh CLI config (~/.config/gh/hosts.yml).
  */
 export async function isGitHubHost(host: string): Promise<boolean> {
-  if (host === "github.com") return true
-  const home = getHomeDirOrNull()
-  if (!home) return false
-  try {
-    const content = await Bun.file(`${home}/.config/gh/hosts.yml`).text()
-    // hosts.yml has each hostname as a top-level YAML key followed by ":"
-    const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-    return new RegExp(`^${escaped}:`, "m").test(content)
-  } catch {
-    return false
-  }
+  return configuredGithubHost(host.toLowerCase())
 }
 
 export function hasGhCli(): boolean {

@@ -5,6 +5,7 @@ import { acquireGhSlot } from "../gh-rate-limit.ts"
 import { readGhResult } from "../gh-response.ts"
 import { git } from "../git-helpers.ts"
 import { githubEnvironment } from "../github-identity.ts"
+import { GithubNetworkError } from "../github-network.ts"
 import { getEffectiveSwizSettings, readProjectSettings, readSwizSettings } from "../settings.ts"
 import type { Command } from "../types.ts"
 import { buildConcurrentWaitGuidance } from "../utils/concurrent-work-guidance.ts"
@@ -128,7 +129,11 @@ async function runGhJson(args: string[], cwd: string): Promise<unknown | null> {
     if (proc.exitCode !== 0) return null
     return JSON.parse(stdout) as unknown
   } catch (error) {
-    if (error instanceof GhCallLimitReached) throw error
+    if (
+      error instanceof GhCallLimitReached ||
+      (error instanceof GithubNetworkError && !error.retryable)
+    )
+      throw error
     return null
   }
 }
@@ -219,6 +224,9 @@ async function streamCiRun(runId: number, cwd: string, timeoutMs: number): Promi
     env: await githubEnvironment(args, cwd),
     timeoutMs: Math.max(timeoutMs, 0),
     stdin: "ignore",
+  }).catch((error: unknown) => {
+    if (error instanceof GithubNetworkError && error.retryable) return 1
+    throw error
   })
 }
 

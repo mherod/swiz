@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 import { basename } from "node:path"
 import { getGhCallWindowStats } from "./gh-call-window.ts"
-import { isGithubIncidentError, withGithubIncidents } from "./github-incident.ts"
+import { isGithubLookupUnavailable, withGithubIncidents } from "./github-incident.ts"
 import type { StopHookInput, ToolHookInput } from "./schemas.ts"
 import { getRecentBashCommandsUsedForCurrentSession } from "./transcript-summary.ts"
 import { shellInvocations } from "./utils/dependency-commands.ts"
@@ -96,7 +96,7 @@ export async function optionalGithubCheck<T>(
     const result = await advice.run(scope, () => withGithubIncidents(read))
     return scope.unavailable ? deferredGithubCheck : result
   } catch (error) {
-    if (isGithubIncidentError(error)) return deferredGithubCheck
+    if (isGithubLookupUnavailable(error)) return deferredGithubCheck
     throw error
   }
 }

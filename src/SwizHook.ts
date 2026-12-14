@@ -30,6 +30,7 @@ import {
 } from "./dispatch/incoming-capture.ts"
 import { deferGithubAdviceHook } from "./github-advisories.ts"
 import { isGithubIncidentError, withGithubIncidents } from "./github-incident.ts"
+import { GithubNetworkError } from "./github-network.ts"
 import { rephraseHookMessage } from "./hook-message-rephrasing.ts"
 import {
   type FileEditHookInput,
@@ -170,6 +171,15 @@ async function emitHookOutputIfNonEmpty(
   exitWithHookObject(response)
 }
 
+/** Report unavailable hosted context without granting permission to the command. */
+function networkAdvisory(event: SwizHookMeta["event"], error: GithubNetworkError): SwizHookOutput {
+  if (event === "preToolUse" || event === "postToolUse") {
+    const wire = event === "preToolUse" ? "PreToolUse" : "PostToolUse"
+    return buildContextHookOutput(wire, error.message, { rephrase: false })
+  }
+  return { systemMessage: error.message }
+}
+
 /** Fail open when a hook hits a GitHub API incident (timeout, outage, or shared cooldown). */
 export async function runSwizHook<T>(
   hook: SwizHook<T>,
@@ -180,6 +190,7 @@ export async function runSwizHook<T>(
   try {
     return await withGithubIncidents(() => hook.run(input, context))
   } catch (error) {
+    if (error instanceof GithubNetworkError) return networkAdvisory(hook.event, error)
     if (!isGithubIncidentError(error)) throw error
     const reason = hook.githubCooldownReason?.(input)
     if (hook.event === "preToolUse" && reason)

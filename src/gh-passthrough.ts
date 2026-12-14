@@ -2,6 +2,7 @@ import { once } from "node:events"
 import { createReadStream } from "node:fs"
 import { GH_CALL_LIMIT_EXIT_CODE, GhCallLimitReached, reserveGhCall } from "./gh-call-window.ts"
 import { observeGhResult } from "./gh-response.ts"
+import { GithubNetworkError } from "./github-network.ts"
 
 const CAPTURE_BYTES = 16 * 1024
 
@@ -115,7 +116,10 @@ if (import.meta.main) {
       process.exitCode = await runGhPassthrough(args)
     }
   } catch (error) {
-    if (!(error instanceof GhCallLimitReached)) throw error
-    process.exitCode = GH_CALL_LIMIT_EXIT_CODE
+    if (error instanceof GithubNetworkError) {
+      process.stderr.write(`${error.message}\n`)
+      process.exitCode = 1
+    } else if (error instanceof GhCallLimitReached) process.exitCode = GH_CALL_LIMIT_EXIT_CODE
+    else throw error
   }
 }

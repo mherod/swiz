@@ -50,7 +50,7 @@ describe("BunGitClient environment", () => {
   const temporary = useTempDir("swiz-git-client-")
   const client = new BunGitClient()
   const savedEnvironment = Object.fromEntries(
-    ["GIT_EXEC_PATH", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"].map((key) => [
+    ["GIT_EXEC_PATH", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_SSL_CAINFO"].map((key) => [
       key,
       process.env[key],
     ])
@@ -73,6 +73,38 @@ describe("BunGitClient environment", () => {
 
   for (const method of ["run", "runSync"] as const) {
     describe(method, () => {
+      test("preserves proxy and CA settings without inheriting disabled verification", async () => {
+        const directory = await createHelper()
+        const path = join(directory, "git-swiz-helper-probe")
+        await Bun.write(
+          path,
+          `#!/bin/sh
+printf '%s\\n' "$GIT_SSL_CAINFO" "$GIT_SSL_CAPATH" "$GIT_PROXY_SSL_CAINFO" "$HTTPS_PROXY" "$NO_PROXY" "\${GIT_SSL_NO_VERIFY-unset}"
+`
+        )
+        process.env.GIT_SSL_CAINFO = join(directory, "managed bundle.pem")
+        const result = await client[method](["swiz-helper-probe"], {
+          cwd: directory,
+          env: {
+            GIT_EXEC_PATH: directory,
+            GIT_SSL_CAPATH: directory,
+            GIT_PROXY_SSL_CAINFO: "proxy.pem",
+            GIT_SSL_NO_VERIFY: "1",
+            HTTPS_PROXY: "http://proxy.example.test:3128",
+            NO_PROXY: "localhost",
+          },
+        })
+        expect(result.exitCode).toBe(0)
+        expect(result.stdout.trim().split("\n")).toEqual([
+          process.env.GIT_SSL_CAINFO,
+          directory,
+          "proxy.pem",
+          "http://proxy.example.test:3128",
+          "localhost",
+          "unset",
+        ])
+      })
+
       test("discovers helpers through inherited GIT_EXEC_PATH", async () => {
         const directory = await createHelper()
         process.env.GIT_EXEC_PATH = directory

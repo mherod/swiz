@@ -7,6 +7,7 @@ import {
   GithubTimeoutError,
   noteGithubIncident,
 } from "./github-incident.ts"
+import { proxyResponseError, transportNetworkError } from "./github-network.ts"
 
 export { GithubConnectionError, GithubIncidentError, GithubTimeoutError }
 
@@ -87,6 +88,8 @@ function transportTimedOut(error: Error): boolean {
 function requestFailure(request: GithubRequest, signal: AbortSignal, error: Error): never {
   if (request.signal?.aborted && request.signal.reason?.name !== "TimeoutError")
     request.signal.throwIfAborted()
+  const networkError = transportNetworkError(error)
+  if (networkError) throw networkError
   if (signal.aborted || transportTimedOut(error)) return timeout(request)
   if (recordGhIncident("GitHub connection failure", false)) abortGhCall()
   const unavailable = new GithubConnectionError("Could not connect to the GitHub API.")
@@ -153,6 +156,12 @@ async function fetchOnce(
     signal,
     redirect: "manual",
   }).catch(failed)
+  const networkError = proxyResponseError(response.status, response.headers.get("x-proxy-error"))
+  if (networkError) {
+    void response.body?.cancel().catch(() => {})
+    request.signal?.throwIfAborted()
+    throw networkError
+  }
   const metadata = Object.fromEntries(response.headers)
   observeGhRateLimitHeaders(metadata)
   if ([410, 429].includes(response.status)) {

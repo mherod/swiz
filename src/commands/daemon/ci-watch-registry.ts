@@ -1,6 +1,7 @@
 import { basename } from "node:path"
 import { ghJson } from "../../git-helpers.ts"
 import { isGithubIncidentError } from "../../github-incident.ts"
+import { GithubNetworkError } from "../../github-network.ts"
 import { appendHookLog } from "../../hook-log.ts"
 
 /**
@@ -205,11 +206,20 @@ export class CiWatchRegistry {
     const watch = this.watches.get(key)
     if (!watch) return
     watch.timer = setTimeout(() => {
-      void this.poll(key).catch((error) => {
-        if (!isGithubIncidentError(error)) throw error
-        this.schedulePoll(key)
-      })
+      void this.poll(key).catch((error) => this.handlePollError(key, watch, error))
     }, this.pollMs)
+  }
+
+  private async handlePollError(key: string, watch: CiWatchInternal, error: Error): Promise<void> {
+    // A webhook or cancellation may have resolved the watch during the request.
+    if (this.watches.get(key) !== watch) return
+    if (error instanceof GithubNetworkError && !error.retryable) {
+      this.watches.delete(key)
+      await this.notify({ ...watch, conclusion: "verification unavailable" })
+      return
+    }
+    if (!(error instanceof GithubNetworkError) && !isGithubIncidentError(error)) throw error
+    this.schedulePoll(key)
   }
 
   private async poll(key: string): Promise<void> {
@@ -224,6 +234,7 @@ export class CiWatchRegistry {
 
     watch.lastCheckedAt = Date.now()
     const run = await this.fetchRun(watch.cwd, watch.sha)
+    if (this.watches.get(key) !== watch) return
     if (run?.databaseId) {
       watch.runId = run.databaseId
       watch.runUrl = run.url ?? null

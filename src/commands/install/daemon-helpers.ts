@@ -11,7 +11,7 @@ import {
 } from "../../launch-agents.ts"
 import { formatUnifiedDiff } from "../../utils/diff-utils.ts"
 import { readFileText } from "../../utils/file-utils.ts"
-import { removeFile } from "./file-helpers.ts"
+import { removeFile, writeWithBackup } from "./file-helpers.ts"
 
 /** Minimum PATH directories the daemon needs. /usr/sbin is required for
  *  lsof and pgrep; /opt/homebrew/bin for bun on Apple Silicon. */
@@ -91,6 +91,8 @@ export function buildDaemonLaunchAgentPlist(port: number): string {
   const indexPath = join(projectRoot, "index.ts")
   const envPath = buildDaemonPath(bunPath)
 
+  // launchd has its own network context. Include macOS-trusted enterprise
+  // roots without saving a shell's ephemeral proxy or certificate paths.
   // language=XML
   return `<?xml version="1.0" encoding="UTF-8"?>
   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
@@ -104,7 +106,7 @@ export function buildDaemonLaunchAgentPlist(port: number): string {
       <array>
         <string>/bin/sh</string>
         <string>-c</string>
-        <string>exec ${bunPath} run ${indexPath} daemon --port ${port} 2&gt;&amp;1</string>
+        <string>exec ${bunPath} --use-system-ca run ${indexPath} daemon --port ${port} 2&gt;&amp;1</string>
       </array>
 
       <key>WorkingDirectory</key>
@@ -159,7 +161,7 @@ export async function installDaemonLaunchAgent(port: number): Promise<void> {
     await Bun.sleep(100)
   }
 
-  await Bun.write(plistPath, plist)
+  await writeWithBackup(plistPath, plist)
   console.log(`Wrote ${plistPath}`)
 
   const loadExitCode = await loadLaunchAgent(plistPath)

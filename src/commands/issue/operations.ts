@@ -4,6 +4,7 @@ import { acquireGhSlot, observeGhApiIncludeOutput } from "../../gh-rate-limit.ts
 import { readGhResult } from "../../gh-response.ts"
 import { getRepoSlug, issueState } from "../../git-helpers.ts"
 import { githubEnvironment } from "../../github-identity.ts"
+import { GithubNetworkError } from "../../github-network.ts"
 import { getIssueStore, isGraphQLRateLimited } from "../../issue-store.ts"
 import { syncUpstreamState, type UpstreamSyncResult } from "../../issue-store-sync.ts"
 
@@ -49,6 +50,7 @@ function resolveDependencies(overrides: IssueOperationDependencies = {}) {
 
 /** Surface domain refusals consistently from explicit and automatic CLI refreshes. */
 export function assertSyncAccepted(result: UpstreamSyncResult): void {
+  if (result.networkFailure) throw new GithubNetworkError(result.networkFailure)
   if (result.rateLimited) abortGhCall()
   if (!result.refused) return
   const { targetRepo, cwdRepo } = result.refused

@@ -6,6 +6,7 @@
  */
 
 import { getDaemonPort } from "./commands/daemon/daemon-admin.ts"
+import { daemonNetworkError, transportNetworkError } from "./github-network.ts"
 import type { IssueStoreReader } from "./issue-store.ts"
 import {
   type GhPrBranchDetailSource,
@@ -46,6 +47,8 @@ export class DaemonBackedIssueStore implements IssueStoreReader {
         body: JSON.stringify({ args, cwd: ".", ttlMs }),
         signal: AbortSignal.timeout(DAEMON_FALLBACK_TIMEOUT_MS),
       })
+      const refusal = daemonNetworkError(resp)
+      if (refusal) throw refusal
       if (!resp.ok) {
         this.daemonAvailable = false
         return null
@@ -53,7 +56,9 @@ export class DaemonBackedIssueStore implements IssueStoreReader {
       this.daemonAvailable = true
       const data = (await resp.json()) as { value: T | null }
       return data.value
-    } catch {
+    } catch (error) {
+      const refusal = transportNetworkError(error)
+      if (refusal) throw refusal
       this.daemonAvailable = false
       return null
     }

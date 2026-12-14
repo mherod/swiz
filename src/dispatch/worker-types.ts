@@ -6,6 +6,7 @@
 import { join } from "node:path"
 import { z } from "zod"
 import { hookOutputSchema } from "../schemas.ts"
+import { callerEnv } from "./caller-env.ts"
 import type { HookStatus } from "./engine.ts"
 
 // ─── Shared constants ──────────────────────────────────────────────────────
@@ -192,11 +193,7 @@ export function classifyHookOutput({
  *  Returns null when absent (e.g. replay mode or direct CLI dispatch). */
 export function extractCallerEnv(payloadStr: string): Record<string, string> | null {
   try {
-    const payload = JSON.parse(payloadStr)
-    const env = payload?._env
-    if (env && typeof env === "object" && !Array.isArray(env)) {
-      return env as Record<string, string>
-    }
+    return callerEnv(JSON.parse(payloadStr)?._env)
   } catch {
     // Malformed payload — fail open, inherit current env
   }
