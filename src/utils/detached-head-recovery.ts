@@ -62,7 +62,11 @@ async function checkoutOverrides(input: RecoveryInput, source: Worktree) {
   return cwd && (await realpath(cwd)) === source.path ? input._effectiveSettings : null
 }
 
-async function recoveryPolicy(input: RecoveryInput, primary: Worktree, source: Worktree) {
+export async function recoveryPolicy(
+  input: RecoveryInput,
+  primary: Worktree,
+  source: Worktree
+): Promise<"trunk" | "review" | "branch" | "conflict"> {
   const [settings, local, injected] = await Promise.all([
     settingsStore.effective(primary.path, input.session_id),
     primary !== source ? settingsStore.readProject(source.path) : null,

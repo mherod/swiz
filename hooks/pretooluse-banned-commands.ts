@@ -457,11 +457,15 @@ function buildGitRules(payload: Record<string, unknown>): Rule[] {
       match: hasGitStashMutation,
       message: [
         "Do not use raw `git stash` mutations. Depending on the subcommand, they can rewrite the shared checkout or mutate hidden Git recovery state, including deleting a recovery entry.",
-        '\nInstead:\n  • Stage only changes you own, then commit them: `git commit -m "wip: ..."`',
+        "Check `git status --short --branch` and `git diff`. Keep unfinished edits in place.",
         ...(skillExistsForHookPayload("commit", payload)
-          ? ["  • Use the /commit skill to preserve your current state"]
-          : []),
-        "  • For a classified disposable stash, invoke the pruning workflow and run `swiz stash retire <full-oid>`",
+          ? [
+              "  • Use /commit for finished changes you own, with a descriptive conventional subject.",
+            ]
+          : [
+              "  • Stage only finished changes you own and use a descriptive conventional commit subject.",
+            ]),
+        "  • For a classified disposable stash, use /prune-branches before `swiz stash retire <full-oid>`.",
         "  • Leave other sessions' dirty files intact and continue in the same checkout without moving, hiding, or cleaning their work",
       ].join("\n"),
     },
@@ -469,22 +473,22 @@ function buildGitRules(payload: Record<string, unknown>): Rule[] {
       useRawCommand: true,
       match: isGitRestoreCommand,
       message:
-        "Do not use `git restore` directly on files with existing content. It silently discards uncommitted changes without recovery.\n\nInstead:\n  • To discard changes safely, trash the file first: `trash <file>` (creates a recoverable backup), then run `git restore <file>` to restore the clean tracked revision. Run them as separate commands: this check reads the files before any part of the command runs\n  • Use the Edit tool to make targeted corrections without discarding other edits\n  • If you want to revert a commit, use `git revert <hash>` (preserves history)",
+        "Do not use `git restore` directly on files with existing content. It silently discards uncommitted changes without recovery.\n\nInstead:\n  • To discard changes safely, trash the file first: `trash <file>` (creates a recoverable backup), then run `git restore <file>` to restore the clean tracked revision. Run them as separate commands: this check reads the files before any part of the command runs\n  • Use the Edit tool to make targeted corrections without discarding other edits\n  • Review committed changes with `git log -1 --oneline` and `git diff HEAD` before editing.",
     },
     {
       match: (c) => /git\s+reset\s+--hard/.test(c),
       message:
-        "Do not use `git reset --hard`. It permanently destroys uncommitted changes.\n\nInstead:\n  • `git revert <hash>`  — undo a commit by adding a new inverse commit\n  • `git reset HEAD~1`   — soft reset: keeps changes staged (recoverable)\n  • Edit tool            — undo specific file changes manually",
+        "Do not use `git reset --hard`. It can destroy uncommitted changes. Inspect `git status --short --branch`, `git log -1 --oneline` and `git diff HEAD`. Apply targeted edits to your own changes, leaving other work intact.",
     },
     {
       match: (c) => /git\s+clean(\s|$)/.test(c),
       message:
-        "Do not use `git clean`. It permanently deletes untracked files.\n\nInstead:\n  • `git clean -n`  — dry run: see what would be deleted first\n  • trash <file>    — move specific files to Trash (recoverable)\n  • Review untracked files with `git status` before deleting anything",
+        "Do not use `git clean`. It can permanently delete untracked files. Inspect `git status --short --untracked-files=all`. Use `trash <file>` only for a specific file you own and have confirmed is disposable.",
     },
     {
       match: (c) => /git\s+checkout\s+(?:\S+\s+)?--\s+\S+/.test(c),
       message:
-        "Do not use `git checkout -- <file-or-glob>` or `git checkout <ref-or-hash> -- <file-or-glob>`. They silently discard file changes.\n\nInstead:\n  • Use the Edit tool to undo specific changes in a file\n  • Read the file, identify what to revert, then apply a targeted edit\n  • `git revert <hash>`  — undo an entire commit safely",
+        "Do not use `git checkout -- <file-or-glob>` or `git checkout <ref-or-hash> -- <file-or-glob>`. They silently discard file changes.\n\nInstead:\n  • Use the Edit tool to undo specific changes in a file\n  • Read the file, identify what to revert, then apply a targeted edit",
     },
     {
       useRawCommand: true,
@@ -502,7 +506,7 @@ function buildGitRules(payload: Record<string, unknown>): Rule[] {
       useRawCommand: true,
       match: hasUnsafeGitPushForceFlag,
       message:
-        "Do not use `git push --force` or `git push -f`.\n\nUse `git push --force-with-lease` instead so the push refuses to overwrite remote work you have not seen.",
+        "Do not use `git push --force` or `git push -f`.\n\nInspect `git status --short --branch` and reconcile remote changes before using /push. Even `--force-with-lease` rewrites history and requires explicit authorization and a workflow that permits it.",
     },
     {
       useRawCommand: true,

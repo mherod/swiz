@@ -31,7 +31,11 @@ import {
   appendBranchProtectionFromStore,
   buildGitRelevantSettingLines,
 } from "../src/utils/git-post-tool-directives.ts"
-import { type GitStatusV2, getUnpushedCommitSummaries } from "../src/utils/git-utils.ts"
+import {
+  type GitStatusV2,
+  getDefaultBranch,
+  getUnpushedCommitSummaries,
+} from "../src/utils/git-utils.ts"
 import {
   appendSessionFileOwnershipContext,
   resolveSessionFileOwnership,
@@ -106,18 +110,28 @@ async function loadGitDirectives(
 
 async function buildPostToolGitStatusLine(
   cwd: string,
-  effective: EffectiveSwizSettings,
+  effective: EffectiveSwizSettings & { defaultBranch?: string },
   gitStatus: GitStatusV2
 ): Promise<string> {
   const unpushedCommitSummaries = gitStatus.ahead > 0 ? await getUnpushedCommitSummaries(cwd) : []
   return buildGitContextLine(
     gitStatus,
     {
+      defaultBranch: effective.defaultBranch,
       collaborationMode: effective.collaborationMode,
       trunkMode: effective.trunkMode,
       strictNoDirectMain: effective.strictNoDirectMain,
     },
     unpushedCommitSummaries
+  )
+}
+
+function needsDefaultBranch(effective: EffectiveSwizSettings): boolean {
+  return (
+    effective.trunkMode ||
+    effective.strictNoDirectMain ||
+    effective.collaborationMode === "team" ||
+    effective.collaborationMode === "relaxed-collab"
   )
 }
 
@@ -130,14 +144,19 @@ async function postToolGitMessages(
   // The dedicated hook already explains this checkout. Keep file ownership without repeating advice.
   const detailed =
     isDetachedBranch(gitStatus.branch) && Boolean(await detachedHeadToolContext(input, false))
-  let statusLine = detailed ? "" : await buildPostToolGitStatusLine(cwd, effective, gitStatus)
+  const policy = {
+    ...effective,
+    defaultBranch:
+      !detailed && needsDefaultBranch(effective) ? await getDefaultBranch(cwd) : undefined,
+  }
+  let statusLine = detailed ? "" : await buildPostToolGitStatusLine(cwd, policy, gitStatus)
   if (gitStatus.total > 0 && gitStatus.lines?.length) {
     const ownership = await resolveSessionFileOwnership(cwd, input.session_id, gitStatus.lines)
     statusLine = appendSessionFileOwnershipContext(statusLine, ownership).trim()
   }
   return {
     statusLine,
-    systemMsg: detailed ? "" : buildBranchStateSystemMessage(gitStatus, effective),
+    systemMsg: detailed ? "" : buildBranchStateSystemMessage(gitStatus, policy),
   }
 }
 

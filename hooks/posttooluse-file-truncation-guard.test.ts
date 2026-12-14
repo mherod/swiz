@@ -97,7 +97,9 @@ describe("posttooluse-file-truncation-guard", () => {
     const hso = (result as Record<string, any>).hookSpecificOutput as Record<string, any>
     expect(hso?.additionalContext).toContain("lost")
     expect(hso?.additionalContext).toContain("target.ts")
-    expect(hso?.additionalContext).toContain("git checkout HEAD")
+    expect(hso?.additionalContext).toContain("git diff HEAD --")
+    expect(hso?.additionalContext).toContain("git diff --cached --")
+    expect(hso?.additionalContext).not.toMatch(/git (?:checkout|restore|reset)/)
   })
 
   test("Write tool also triggers warning on truncation", async () => {

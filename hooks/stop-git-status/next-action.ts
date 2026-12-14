@@ -1,4 +1,5 @@
 import { type StopAction, stopActionId } from "../../src/stop-actions.ts"
+import { branchRecoveryAdvice, CHECK_UPSTREAM } from "../../src/utils/git-context-messages.ts"
 import type { GitContext } from "./types.ts"
 
 function recovery(ctx: GitContext, reason: string, instruction: string): StopAction {
@@ -32,9 +33,39 @@ function ownershipHold(ctx: GitContext): StopAction | undefined {
   return undefined
 }
 
+function workflowHold(ctx: GitContext): StopAction | undefined {
+  return ownershipHold(ctx) ?? branchHold(ctx)
+}
+
+function branchHold(ctx: GitContext): StopAction | undefined {
+  const advice = branchRecoveryAdvice(
+    ctx.gitStatus.branch,
+    {
+      ...ctx,
+      collaborationMode: ctx.collabMode,
+    },
+    ctx.hasUncommitted || ctx.gitStatus.ahead > 0
+  )
+  if (!advice) return undefined
+  const step = ctx.trunkMode
+    ? ctx.strictNoDirectMain
+      ? "Preserve local work and inspect the conflicting branch policies with `swiz settings show --project`."
+      : "Preserve local changes and inspect `git worktree list` for the primary checkout or an existing PR branch."
+    : "Check `gh pr list --state open` and declare the feature branch and integration base before moving work."
+  return {
+    ...recovery(
+      ctx,
+      `Check the branch policy for ${ctx.gitStatus.branch} before proceeding.`,
+      step
+    ),
+    title: "Confirm the delivery branch",
+    doneWhen: "Local work is preserved and the intended branch satisfies project policy.",
+  }
+}
+
 /** The commit-only gate must never surface remote work, even on a diverged branch. */
 export function buildCommitStopAction(ctx: GitContext): StopAction {
-  const hold = ownershipHold(ctx)
+  const hold = workflowHold(ctx)
   if (hold) return hold
   const { total, lines } = ctx.gitStatus
   const first = (ctx.ownership.known && ctx.ownership.ownership.editedByUs[0]) || lines[0]
@@ -64,13 +95,6 @@ function syncAction(ctx: GitContext): StopAction {
 
 function pushAction(ctx: GitContext): StopAction {
   const { branch, ahead } = ctx.gitStatus
-  if (ctx.trunkMode && (ctx.strictNoDirectMain || branch !== ctx.defaultBranch)) {
-    return recovery(
-      ctx,
-      `The trunk policy for ${ctx.defaultBranch} prevents a direct push from ${branch}.`,
-      "Check the project branch settings and preserve local commits before publishing."
-    )
-  }
   const policy =
     ctx.trunkMode && branch === ctx.defaultBranch
       ? `Run /push on ${branch}.`
@@ -90,7 +114,7 @@ function pushAction(ctx: GitContext): StopAction {
 /** Select the first safe operation for the actual Git state. */
 export function buildGitStopAction(ctx: GitContext): StopAction | undefined {
   if (ctx.hasUncommitted) return buildCommitStopAction(ctx)
-  const hold = ownershipHold(ctx)
+  const hold = workflowHold(ctx)
   if (hold) return hold
   const { branch, ahead, behind, upstreamGone, upstream } = ctx.gitStatus
   if (branch === "(detached)") {
@@ -101,11 +125,7 @@ export function buildGitStopAction(ctx: GitContext): StopAction | undefined {
     )
   }
   if (upstreamGone || (ctx.hasRemote && !upstream)) {
-    return recovery(
-      ctx,
-      `The upstream for ${branch} is missing.`,
-      "Inspect git branch -vv and restore the intended tracking branch."
-    )
+    return recovery(ctx, `The upstream for ${branch} is missing.`, CHECK_UPSTREAM)
   }
   if (behind > 0) return syncAction(ctx)
   if (!ctx.hasRemote || ahead <= 0) return undefined

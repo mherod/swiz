@@ -17,6 +17,7 @@ import {
   hasGhCli,
   isGitHubRemote,
 } from "../src/git-helpers.ts"
+import { outstandingChangeRequests } from "../src/pr-branch-detail.ts"
 import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import {
   preToolUseAllow,
@@ -40,6 +41,7 @@ import {
 type Review = {
   state: string
   user: { login: string }
+  submitted_at?: string
   body?: string
 }
 
@@ -84,7 +86,7 @@ async function getChangesRequestedReviews(
   if (!repo) return null
   const reviews = await ghJson<Review[]>(["api", `repos/${repo}/pulls/${pr.number}/reviews`], cwd)
   if (!reviews) return null
-  return reviews.filter((r) => r.state === "CHANGES_REQUESTED")
+  return outstandingChangeRequests(reviews)
 }
 
 function buildBlockReason(
@@ -114,10 +116,11 @@ function buildBlockReason(
         `  1. Read the reviewer's comment carefully`,
         `  2. Make the requested code change`,
         `  3. Reply to the comment confirming the change`,
-        `  4. Push: ${forkPushCmd(currentBranch, fork)}`,
+        `  4. Verify your changes with the project checks. Use /commit and /push for the current PR branch (${forkPushCmd(currentBranch, fork)}).`,
         ``,
         `Once all feedback is addressed, request a re-review:`,
-        `  gh pr edit ${pr.number} --add-reviewer ${reviewers}`,
+        `  gh pr edit ${pr.number} --add-reviewer ${reviewers.replaceAll(", ", ",")}`,
+        "Wait for outstanding change requests to clear before switching branches.",
       ].join("\n")
     )
   )

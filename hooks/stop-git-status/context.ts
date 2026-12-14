@@ -15,6 +15,7 @@ import {
   readSwizSettings,
 } from "../../src/settings.ts"
 import {
+  branchRecoveryAdvice,
   buildConstructiveGitSummary,
   buildGitContextLine,
 } from "../../src/utils/git-context-messages.ts"
@@ -59,7 +60,8 @@ async function resolveEffectiveSettings(
       collaborationMode: injected.collaborationMode,
       pushCooldownMinutes: injected.pushCooldownMinutes ?? 0,
       projectSettings,
-      strictNoDirectMain: injected.strictNoDirectMain ?? false,
+      strictNoDirectMain:
+        injected.strictNoDirectMain ?? projectSettings?.strictNoDirectMain === true,
       trunkMode: injected.trunkMode ?? projectSettings?.trunkMode === true,
       defaultBranch: projectSettings?.defaultBranch,
     }
@@ -108,10 +110,16 @@ async function buildStopGitSummary(
   }
 ): Promise<string> {
   const { effective, peerOnlyChanges, peerOwnedChanges } = options
-  const constructiveSummary = buildConstructiveGitSummary(
-    peerOwnedChanges ? { ...gitStatus, total: 0 } : gitStatus,
-    upstream
+  const constructiveSummary = branchRecoveryAdvice(
+    gitStatus.branch,
+    effective,
+    gitStatus.total > 0 || gitStatus.ahead > 0
   )
+    ? ""
+    : buildConstructiveGitSummary(
+        peerOwnedChanges ? { ...gitStatus, total: 0 } : gitStatus,
+        upstream
+      )
   const unpushedCommitSummaries = await getVisibleUnpushedCommitSummaries(cwd, gitStatus)
   let gitLine = buildGitContextLine(
     gitStatus,
@@ -205,7 +213,7 @@ export async function resolveGitContext(input: StopHookInput): Promise<GitContex
     gitStatus.total > 0 ? attribution : null,
     gitStatus as GitStatus,
     upstream,
-    { effective, peerOnlyChanges, peerOwnedChanges }
+    { effective: { ...effective, defaultBranch }, peerOnlyChanges, peerOwnedChanges }
   )
 
   return {

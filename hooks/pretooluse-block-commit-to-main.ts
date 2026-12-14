@@ -40,7 +40,7 @@ async function checkCollaborationAndDeny(
     const collaboration = await detectProjectCollaborationPolicy(cwd)
     if (!collaboration.isCollaborative) {
       return preToolUseAllow(
-        `Continue in solo-repo direct-commit mode: '${currentBranch}' permits direct commits.`
+        `No collaboration requirement was detected for '${currentBranch}'. Check the project's branch policy before committing.`
       )
     }
 
@@ -58,10 +58,10 @@ Collaboration signals:
 ${signals}
 
 Use the feature branch workflow instead:
-  1. Create a feature branch: git checkout -b feat/description
-  2. Commit your changes there
-  3. Push: ${forkPushCmd("feat/description", fork)}
-  4. Open PR: ${forkPrCreateCmd(defaultBranch, fork)}
+  1. Check git status --short --branch and gh pr list --state open. Preserve other sessions' work.
+  2. Declare the target branch and integration base in an assistant message. Reuse the matching feature branch or create one from the verified base.
+  3. Use /commit on the feature branch and /push for delivery. For example, on feat/description, the destination is ${forkPushCmd("feat/description", fork)}.
+  4. If there is no existing PR, use /pr-open with the verified integration base. Only if the base is '${defaultBranch}', use ${forkPrCreateCmd(defaultBranch, fork)}.
 
 This ensures code review and prevents unreviewed changes from landing on the default branch.
 `)

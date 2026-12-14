@@ -71,7 +71,7 @@ describe("posttooluse-git-context repository capability", () => {
     const context = hookOutputSchema.parse(output).hookSpecificOutput?.additionalContext
 
     expect(context).toContain(
-      "Project trunk mode is authoritative: keep work on the default branch and push directly when ready."
+      "Project trunk mode is authoritative: keep work on main and push directly when ready."
     )
     expect(context).toContain(
       "Do not create a feature branch or PR because of repository ownership or collaboration heuristics."

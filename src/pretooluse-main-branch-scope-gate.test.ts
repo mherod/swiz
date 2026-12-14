@@ -156,6 +156,29 @@ describe("evaluatePretooluseMainBranchScopeGate (Pull Request merge state transi
     }
   })
 
+  test("strict solo pushes lead to a branch and PR without disabling the protected setting", async () => {
+    const deps = testDeps()
+    const collaboration = await deps.detectProjectCollaborationPolicy!(tempDbDir)
+    deps.detectProjectCollaborationPolicy = () =>
+      Promise.resolve({ ...collaboration, isCollaborative: false, signals: [] })
+    deps.git = (args) => {
+      if (args[0] === "branch") return Promise.resolve("main")
+      if (args.includes("--stat")) return Promise.resolve("1 file changed, 100 insertions(+)")
+      if (args.includes("--name-only")) return Promise.resolve("src/feature.ts")
+      return Promise.resolve(args.includes("--verify") ? "abc" : "false")
+    }
+    const result = await evaluatePretooluseMainBranchScopeGate(
+      { tool_name: "Bash", tool_input: { command: "git push origin main" }, cwd: tempDbDir },
+      deps
+    )
+    const output = hookOutputSchema.parse(result).hookSpecificOutput
+    expect(output?.permissionDecision).toBe("deny")
+    expect(output?.permissionDecisionReason).toContain("strict-no-direct-main enabled")
+    expect(output?.permissionDecisionReason).toContain("feature branch")
+    expect(output?.permissionDecisionReason).toContain("/pr-open")
+    expect(output?.permissionDecisionReason).not.toMatch(/swiz settings (disable|set)/)
+  })
+
   test("allows PR merge without reviewer approval in trunk mode", async () => {
     const deps = testDeps()
     deps.readProjectSettings = async () => ({ trunkMode: true })

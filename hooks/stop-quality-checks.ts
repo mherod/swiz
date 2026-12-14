@@ -12,6 +12,7 @@ import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import { type StopHookInput, stopHookInputSchema } from "../src/schemas.ts"
 import { type StopAction, stopActionId, withStopAction } from "../src/stop-actions.ts"
 import { recordExecutionDuration } from "../src/utils/execution-timing.ts"
+import { branchRecoveryAdvice } from "../src/utils/git-context-messages.ts"
 import { getDefaultBranch, isDefaultBranch } from "../src/utils/git-utils.ts"
 import { blockStopObj } from "../src/utils/hook-response.ts"
 import { detectPackageManagerDetails } from "../src/utils/package-detection.ts"
@@ -222,12 +223,15 @@ export function buildFeatureBranchActionSteps(
   pr: QualityCheckPr | null,
   preserveViaPr: boolean
 ): string[] {
-  const steps: string[] = ["Fix all errors on this branch", "Commit and push the fixes"]
+  const steps: string[] = [
+    "Fix all errors on this branch",
+    "Use /commit and /push for the verified fixes",
+  ]
   if (preserveViaPr) {
     steps.push(
       pr
         ? `Keep PR #${pr.number} open as the recovery path (${pr.url})`
-        : "Open a PR to preserve this conflicting worktree branch"
+        : "Use /pr-open to preserve this conflicting worktree branch"
     )
     return steps
   }
@@ -235,17 +239,17 @@ export function buildFeatureBranchActionSteps(
   if (pr) {
     steps.push(
       isSolo
-        ? `Merge PR #${pr.number} (${pr.url})`
-        : `Merge PR #${pr.number} or request review (${pr.url})`
+        ? `Use /pr-qa-and-merge for an authorized merge of PR #${pr.number} (${pr.url})`
+        : `Request review on PR #${pr.number} before /pr-qa-and-merge (${pr.url})`
     )
   } else {
     steps.push(
-      isSolo
-        ? "Push directly — no PR required in solo mode"
-        : "Open a PR and merge (or request review)"
+      "Check for an existing PR. Use /pr-open if one is needed, then complete review before an authorized merge."
     )
   }
-  steps.push(`Switch back: \`git checkout ${defaultBranch} && git pull\``)
+  steps.push(
+    `After delivery, check git worktree list and return to the clean ${defaultBranch} checkout.`
+  )
   return steps
 }
 
@@ -285,7 +289,6 @@ async function buildQualityBlockReason(
   reason += "\nAll errors are your responsibility regardless of who introduced them."
 
   const { cwd, settings } = ctx
-  const trunkMode = settings.trunkMode === true
   const collaborationMode = (settings.collaborationMode as string) ?? "auto"
   const isSolo = collaborationMode === "solo"
 
@@ -304,9 +307,15 @@ async function buildQualityBlockReason(
   }
 
   const defaultBranch = await getDefaultBranch(cwd)
-  if (trunkMode || isDefaultBranch(currentBranch, defaultBranch)) {
+  const recovery = branchRecoveryAdvice(currentBranch, { ...settings, defaultBranch })
+  if (recovery)
+    return `${reason}\n\n${formatActionPlan([recovery, "Fix the errors on the intended branch and rerun the checks."])}`
+  if (isDefaultBranch(currentBranch, defaultBranch)) {
     return `${reason}\n\n${formatActionPlan(
-      ["Fix all lint and typecheck errors", "Commit the fixes", `Push to \`${currentBranch}\``],
+      [
+        "Fix all lint and typecheck errors",
+        "Use /commit for the verified fixes, then follow /push.",
+      ],
       { header: `You are on \`${currentBranch}\`.` }
     )}`
   }

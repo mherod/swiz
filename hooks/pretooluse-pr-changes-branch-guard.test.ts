@@ -14,15 +14,24 @@ import {
 
 async function createFakeGhBin(opts: {
   hasPr: boolean
+  priorRequest?: boolean
   reviewState?: "CHANGES_REQUESTED" | "APPROVED"
 }): Promise<string> {
   const fakeBin = await mkdtemp(join(tmpdir(), "pretooluse-pr-changes-gh-"))
   const ghPath = join(fakeBin, "gh")
 
   const prList = opts.hasPr ? '[{"number":42,"title":"Test PR"}]' : "[]"
-  const reviews = opts.reviewState
+  let reviews = opts.reviewState
     ? `[{"state":"${opts.reviewState}","user":{"login":"reviewer"},"body":"please fix","submitted_at":"2024-01-01T00:00:00Z"}]`
     : "[]"
+  if (opts.priorRequest) {
+    const earlier = {
+      state: "CHANGES_REQUESTED",
+      user: { login: "reviewer" },
+      submitted_at: "2023-12-31T12:00:00Z",
+    }
+    reviews = JSON.stringify([earlier, ...JSON.parse(reviews)])
+  }
 
   await writeFile(
     ghPath,
@@ -139,11 +148,14 @@ describe("pretooluse-pr-changes-branch-guard", () => {
     }
   })
 
-  test("allows git checkout when PR reviews are only APPROVED", async () => {
+  test.each([
+    false,
+    true,
+  ])("allows checkout after approval with prior request %p", async (priorRequest) => {
     const repo = await createTestRepo("https://github.com/owner/repo.git", {
       featureBranch: "feat/my-feature",
     })
-    const fakeBin = await createFakeGhBin({ hasPr: true, reviewState: "APPROVED" })
+    const fakeBin = await createFakeGhBin({ hasPr: true, reviewState: "APPROVED", priorRequest })
     try {
       const result = await runHook(repo, "git checkout main", fakeBin)
       expect(result.decision).toBe("allow")

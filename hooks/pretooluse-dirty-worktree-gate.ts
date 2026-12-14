@@ -43,10 +43,9 @@ async function featureBranchHint(cwd: string): Promise<string | null> {
   if (!isDefaultBranch(currentBranch, defaultBranch)) return null
 
   return (
-    `⚠️ You are committing directly to '${defaultBranch}'. ` +
-    `Strongly consider moving to a feature branch first:\n` +
-    `  git checkout -b feat/<description>\n` +
-    `This keeps the default branch clean and enables code review via PRs.`
+    `You have local edits on '${defaultBranch}'. Check ownership and the project branch policy. ` +
+    "If a feature branch is required, check existing work with `gh pr list --state open` and " +
+    "declare the target branch and integration base before moving your changes."
   )
 }
 

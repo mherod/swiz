@@ -19,13 +19,13 @@ function buildConflictSteps(ctx: StopContext): ActionPlanItem[] {
   }
   const rebaseAdvice = skillAdvice(
     "rebase-onto-main",
-    "/rebase-onto-main --push — Rebase and resolve conflicts",
-    "Rebase manually: git fetch origin && git checkout <branch> && git rebase origin/<base-branch> && git push --force-with-lease"
+    "Use /rebase-onto-main only for a verified main base and an authorized rebase.",
+    "Check the PR head and base, then inspect git status --short --branch. Preserve local work before updating the PR branch from its actual base. Use /push after verification."
   )
   const resolveAdvice = skillAdvice(
     "resolve-conflicts",
     "/resolve-conflicts — Resolve any rebase conflicts",
-    "Resolve conflicts: edit files, remove markers, git add <file>, git rebase --continue"
+    "Inspect git status, resolve the conflicting files and stage only those paths. Continue the operation reported by Git."
   )
   return [
     `We should resolve merge conflicts on ${ctx.conflictingPRs.length} open PR(s): ${prListParts.join("; ")}`,
@@ -54,10 +54,10 @@ function buildPrFeedbackSteps(
     subSteps.push("/work-on-prs — Start working on the next PR")
   subSteps.push(
     `Read ALL feedback for PR #${firstPrNum}: top-level comments, inline review comments, and review summaries`,
-    "Implement a fix for each unresolved item; commit each fix separately",
+    "Address unresolved feedback on the PR head. Use /commit for the verified changes.",
     "Run quality checks: bun run typecheck && bun run lint && bun test",
-    `Push and verify CI: git push && gh pr checks ${firstPrNum}`,
-    `Dismiss stale CHANGES_REQUESTED reviews and request re-review: gh pr edit ${firstPrNum} --add-reviewer <reviewer>`
+    `Use /push for the PR branch, then verify CI with gh pr checks ${firstPrNum}.`,
+    `Use /pr-comments-address for outstanding requests. Seek re-review when authorized and keep the branch in place until requests clear.`
   )
   return [
     `We should address this PR review feedback on ${feedbackPRs.length} open PR(s) with ${label}: ${prListLines.join("; ")}`,

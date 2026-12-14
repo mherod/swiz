@@ -90,10 +90,16 @@ function satisfiedGitResult(ctx: GitContext): GitWorkflowCollectResult {
   }
 }
 
-/**
- * Evaluate git status without blocking.
- * Used by stop-ship-checklist to merge git, CI, and issues into one action plan.
- */
+function deliveryTask(ctx: GitContext, action: ReturnType<typeof buildGitStopAction>) {
+  if (action?.kind === "recovery") return { willNeedPush: false, taskSubject: action.title }
+  const { ahead, behind } = ctx.gitStatus
+  return {
+    willNeedPush: ahead > 0 || (ctx.hasUncommitted && ctx.hasRemote),
+    taskSubject: selectTaskSubject(ctx.hasUncommitted, ahead, behind),
+  }
+}
+
+/** Collect the plan for both the standalone stop and the combined shipping checklist. */
 async function collectGitWorkflowStopAfterDetachedCheck(
   input: StopHookInput,
   deliveryOnly = false
@@ -128,22 +134,19 @@ async function collectGitWorkflowStopAfterDetachedCheck(
     hasRemote,
     behind,
     ahead,
+    unresolvedUpstream,
     branch,
     upstream,
     collabMode,
     trunkMode,
     defaultBranch,
+    strictNoDirectMain: ctx.strictNoDirectMain,
+    pushCooldownMinutes: ctx.pushCooldownMinutes,
     hookPayload: input as Record<string, unknown>,
     ownership: ctx.ownership,
   })
-  if (unresolvedUpstream && branch !== "(detached)") {
-    steps.push(
-      "Inspect upstream tracking with git branch -vv and resolve the missing upstream before stopping."
-    )
-  }
-
-  const willNeedPush = branch !== "(detached)" && (ahead > 0 || (hasUncommitted && hasRemote))
-  const taskSubject = selectTaskSubject(hasUncommitted, ahead, behind)
+  const action = buildGitStopAction(ctx)
+  const { willNeedPush, taskSubject } = deliveryTask(ctx, action)
   const taskDesc = buildTaskDesc({ cwd, hasUncommitted, branch, upstream, behind, ahead })
 
   return {
@@ -155,7 +158,7 @@ async function collectGitWorkflowStopAfterDetachedCheck(
     cwd,
     taskSubject,
     taskDesc,
-    action: buildGitStopAction(ctx),
+    action,
   }
 }
 
@@ -189,10 +192,13 @@ async function evaluateUncommittedChanges(input: StopHookInput): Promise<SwizHoo
 
   // Omit remote-state prose as well as actions: neither should request a push or pull.
   let reason = buildUncommittedReason(ctx.gitStatus, ctx.upstream, 0)
+  const action = buildCommitStopAction(ctx)
   let steps: ReturnType<typeof buildGitWorkflowSections>
   if (ctx.ownership.known) {
     reason = appendSessionFileOwnershipContext(reason, ctx.ownership.ownership)
-    if (ctx.gitStatus.branch === "(detached)") {
+    if (action.kind === "recovery") {
+      steps = [action.instruction]
+    } else if (ctx.gitStatus.branch === "(detached)") {
       steps = buildDetachedSteps(ctx.ownership.ownership)
     } else {
       const [header, subSteps] = buildCommitSteps(input, ctx.ownership.ownership)
@@ -204,14 +210,11 @@ async function evaluateUncommittedChanges(input: StopHookInput): Promise<SwizHoo
   await createSessionTask(
     ctx.sessionId,
     "stop-git-workflow-task-created",
-    "Commit uncommitted changes",
-    `Commit this session's uncommitted changes in ${ctx.cwd}.`,
+    action.kind === "recovery" ? action.title : "Commit uncommitted changes",
+    action.instruction,
     ctx.cwd
   )
-  return withStopAction(
-    blockStopObj(`${reason}\n\n${formatActionPlan(steps)}`),
-    buildCommitStopAction(ctx)
-  )
+  return withStopAction(blockStopObj(`${reason}\n\n${formatActionPlan(steps)}`), action)
 }
 
 async function evaluateDetachedWorktree(input: StopHookInput): Promise<SwizHookOutput | null> {

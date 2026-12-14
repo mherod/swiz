@@ -185,14 +185,17 @@ describe("pretooluse-pr-head-checkout-gate", () => {
       expect(result.reason).toContain("feat/pr-609")
     })
 
-    test("denial message names the checkout command", async () => {
+    test("denial routes remote refs to existing local branches or authorized PR checkout", async () => {
       const repo = await makeRepo()
       const tp = await makeTranscript(repo, [
         skillLine("work-on-prs"),
-        textLine("head=feat/pr-609"),
+        textLine("head=origin/feat/pr-609"),
       ])
       const result = await runHook({ cwd: repo, toolName: "Edit", transcriptPath: tp })
-      expect(result.reason).toContain("git checkout feat/pr-609")
+      expect(result.reason).toContain("git switch --no-guess feat/pr-609")
+      expect(result.reason).not.toContain("git checkout origin/")
+      expect(result.reason).toContain("swiz state set reviewing")
+      expect(result.reason).toContain("/pr-qa-and-merge")
     })
   })
 

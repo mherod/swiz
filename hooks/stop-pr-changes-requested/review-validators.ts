@@ -5,6 +5,7 @@
  */
 
 import { ghJsonViaDaemon as ghJson } from "../../src/git-helpers.ts"
+import { outstandingChangeRequests } from "../../src/pr-branch-detail.ts"
 import type { PullDetails, Review } from "./types.ts"
 
 export function isSelfAuthored(
@@ -28,7 +29,7 @@ export async function checkSelfAuthoredHasNoReviewer(
 }
 
 export function hasChangesRequested(reviews: Review[]): Review[] {
-  return reviews.filter((r) => r.state === "CHANGES_REQUESTED")
+  return outstandingChangeRequests(reviews)
 }
 
 export function hasNoReviews(reviews: Review[]): boolean {

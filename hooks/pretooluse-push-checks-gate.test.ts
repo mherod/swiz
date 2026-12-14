@@ -399,6 +399,25 @@ describe("pretooluse-push-checks-gate", () => {
       expect(result.reason).not.toContain("avoid pushing large work directly")
     })
 
+    test("fork topology cannot override trunk policy with a PR creation instruction", async () => {
+      const result = await runHook({
+        command: "git push origin main",
+        transcriptContent: makeTranscript("git branch --show-current"),
+        effectiveSettings: { trunkMode: true, strictNoDirectMain: false },
+        dependencies: {
+          ...UNIT_DEPENDENCIES,
+          detectForkTopology: () =>
+            Promise.resolve({
+              originSlug: "me/repo",
+              upstreamSlug: "owner/repo",
+              hasUpstreamRemote: false,
+            }),
+        },
+      })
+      expect(result.reason).toContain("Project trunk mode is authoritative")
+      expect(result.reason).not.toContain("gh pr create")
+    })
+
     test("advisory names the specific missing checks", async () => {
       const transcript = makeTranscript("git branch --show-current")
       const result = await runHook({
@@ -531,7 +550,9 @@ describe("CI check advisory — prHooksActive modes", () => {
     ])
     expect(result.blocked).toBe(false)
     expect(result.advisory).toBe(true)
-    expect(result.reason).toContain("swiz ci-wait")
+    expect(result.reason).toContain("After a successful push")
+    expect(result.reason).toContain("swiz ci-wait <pushed-sha>")
+    expect(result.reason).not.toContain("$(git")
     expect(result.reason).toContain("relaxed-collab")
   })
 
@@ -542,7 +563,9 @@ describe("CI check advisory — prHooksActive modes", () => {
     ])
     expect(result.blocked).toBe(false)
     expect(result.advisory).toBe(true)
-    expect(result.reason).toContain("swiz ci-wait")
+    expect(result.reason).toContain("After a successful push")
+    expect(result.reason).toContain("swiz ci-wait <pushed-sha>")
+    expect(result.reason).not.toContain("$(git")
     expect(result.reason).toContain("team")
   })
 
@@ -838,7 +861,9 @@ describe("large file check", () => {
     expect(result.reason).toContain("block threshold")
     expect(result.reason).toContain("block-size.bin")
     expect(result.reason).toContain(".gitignore")
-    expect(result.reason).toContain("soft HEAD~1")
+    expect(result.reason).toContain("git log @{upstream}..HEAD --stat")
+    expect(result.reason).toContain("all affected outgoing commits")
+    expect(result.reason).not.toContain("git reset")
   })
 })
 
@@ -1005,7 +1030,8 @@ describe("behind-remote force-push bypass", () => {
     })
     expect(result.blocked).toBe(true)
     expect(result.reason).toContain("Remote is ahead")
-    expect(result.reason).toContain("git pull --rebase")
+    expect(result.reason).toContain("git pull --rebase --no-autostash")
+    expect(result.reason).toContain("leave peer files untouched")
   })
 
   test("--force-with-lease bypasses the behind-remote block", async () => {

@@ -37,6 +37,7 @@ import {
 } from "../src/utils/git-utils.ts"
 import { parseGitInvocationTokens, splitShellSegments } from "../src/utils/shell-patterns.ts"
 import { trunkModeGuidance } from "../src/utils/trunk-mode-guidance.ts"
+import { prCheckoutPrerequisites } from "./repository-workflow-hook-utils.ts"
 
 /** A denial hides other tool context. Keep the actual checkout's recovery path visible. */
 async function checkoutGuidance(cwd: string, caller: string, defaultBranch: string) {
@@ -60,7 +61,7 @@ async function denyPrCreateWhenTrunk(
     `Trunk mode kept the repository on its direct-delivery path; no pull request was created.\n\n` +
       guidance.workflow +
       `\n\n` +
-      `Finish an existing PR when ready: gh pr merge <number>`,
+      `Use /pr-qa-and-merge before an authorized merge of an existing PR with gh pr merge <number>`,
     guidance.summary
   )
 }
@@ -122,10 +123,10 @@ async function denyPrCheckoutWhenTrunk(
         `You can continue without switching branches:\n` +
         `  - Inspect the PR: gh pr view <number>\n` +
         `  - Review its patch: gh pr diff <number>\n` +
-        `  - Finish a ready PR: gh pr merge <number>\n\n` +
+        `  - Use /pr-qa-and-merge before an authorized gh pr merge <number>\n\n` +
         `If the task is to work directly on an open PR, enter the review workflow first:\n` +
         `  swiz state set reviewing\n` +
-        `Then retry \`gh pr checkout <number>\`.`
+        prCheckoutPrerequisites
     )
   }
 
@@ -134,11 +135,11 @@ async function denyPrCheckoutWhenTrunk(
       `Available paths:\n` +
       `  - Inspect the PR: gh pr view <number>\n` +
       `  - Review its patch: gh pr diff <number>\n` +
-      `  - Finish a ready PR: gh pr merge <number>\n` +
+      `  - Use /pr-qa-and-merge before an authorized gh pr merge <number>\n` +
       `  - Continue trunk work: git switch ${defaultBranch}\n\n` +
       `For direct work on an open PR, enter the review workflow first:\n` +
       `  swiz state set reviewing\n` +
-      `Then retry \`gh pr checkout <number>\`.`
+      prCheckoutPrerequisites
   )
 }
 

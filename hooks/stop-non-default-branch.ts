@@ -4,16 +4,18 @@
 // Runs late in the manifest so higher-priority blockers (secrets, git state, CI) win first.
 //
 // A feature branch normally must be integrated or left from the default branch.
-// A branch with no open PR (or an already-merged one) always blocks, regardless of
-// nonDefaultBranchGate or the stop continuation mode: open a PR, or switch back.
+// A branch without an open PR normally requires returning to the default branch.
+// A linked checkout can already have its work delivered by the primary trunk checkout.
 // A conflicting linked worktree is the preservation exception: once its work is
 // pushed to an open PR, forcing checkout or integration could make recovery harder.
 // A positively peer-only dirty checkout also stays on its branch when an observer stops.
 //
 // Dual-mode: SwizStopHook for inline dispatch + subprocess via runSwizHookAsMain.
 
+import { realpath } from "node:fs/promises"
 import {
   detectForkTopology,
+  findGitWorkTree,
   forkPrCreateCmd,
   forkPushCmd,
   getRepoSlug,
@@ -32,7 +34,9 @@ import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import { type StopHookInput, stopHookInputSchema } from "../src/schemas.ts"
 import { readProjectSettings } from "../src/settings.ts"
 import { skillAdvice } from "../src/skill-utils.ts"
+import { recoveryPolicy } from "../src/utils/detached-head-recovery.ts"
 import { getDefaultBranch, getGitStatusV2, isDefaultBranch } from "../src/utils/git-utils.ts"
+import { checkCheckout, listWorktrees } from "../src/utils/git-worktree-state.ts"
 import { blockStopObj } from "../src/utils/hook-response.ts"
 import {
   buildOwnershipHoldReason,
@@ -41,10 +45,13 @@ import {
   resolvePeerHeldFiles,
   resolveSessionFileOwnershipResult,
 } from "../src/utils/session-file-ownership.ts"
+import { quotePosixShellArg } from "../src/utils/shell-patterns.ts"
 import type { WorktreePreservationDecision } from "../src/worktree-preservation.ts"
 import { evaluateWorktreePreservation } from "../src/worktree-preservation.ts"
+import { linkedTrunkStep } from "./stop-git-status/detached-recovery.ts"
 
 interface OpenBranchPr {
+  reviewDecision?: string
   mergeable: string
   number: number
 }
@@ -70,7 +77,16 @@ async function getOpenBranchPrState(
 ): Promise<OpenBranchPrState | typeof deferredGithubCheck> {
   if (!hasGhCli() || !branch || !(await getRepoSlug(cwd))) return { known: false, pr: null }
   const prs = await ghJsonViaDaemon<OpenBranchPr[]>(
-    ["pr", "list", "--head", branch, "--state", "open", "--json", "mergeable,number"],
+    [
+      "pr",
+      "list",
+      "--head",
+      branch,
+      "--state",
+      "open",
+      "--json",
+      "mergeable,number,reviewDecision",
+    ],
     cwd,
     { ttlMs: BRANCH_PR_CACHE_TTL_MS }
   )
@@ -100,6 +116,21 @@ async function getMergedBranchPr(branch: string, cwd: string): Promise<MergedBra
   return prs?.[0] ?? null
 }
 
+function returnToDefault(defaultBranch: string): string {
+  return (
+    "Check `git status --short --branch` and `git worktree list`. " +
+    `Use the existing ${defaultBranch} checkout if occupied. Otherwise, once clean and the local branch is verified, run \`git checkout ${quotePosixShellArg(defaultBranch)}\`. ` +
+    "Check upstream tracking before syncing."
+  )
+}
+
+function outstandingReview(pr: OpenBranchPr): string {
+  return (
+    `PR #${pr.number} has outstanding change requests. Stay on the PR branch and use /pr-comments-address. ` +
+    "Verify fixes with /commit and /push, then request re-review when authorized. Wait for the requests to clear before switching."
+  )
+}
+
 export function buildMergedPrReason(
   branch: string,
   defaultBranch: string,
@@ -109,13 +140,10 @@ export function buildMergedPrReason(
   if (unmergedCommits > 0) {
     return (
       `'${branch}' has ${unmergedCommits} commit(s) made after the merged PR head (#${pr.number}).\n` +
-      `Preserve these commits on '${defaultBranch}' or a fresh branch before switching.`
+      `Preserve these commits on the current branch. Inspect git log --oneline ${pr.headRefOid}..HEAD and follow project policy for integration into '${defaultBranch}'.`
     )
   }
-  return (
-    `PR #${pr.number} for '${branch}' has already been merged.\n` +
-    `Return to '${defaultBranch}' with \`git checkout ${defaultBranch} && git pull\` once the checkout is clean.`
-  )
+  return `PR #${pr.number} for '${branch}' has already been merged.\n${returnToDefault(defaultBranch)}`
 }
 
 async function countCommitsAfter(headRefOid: string, cwd: string): Promise<number> {
@@ -140,13 +168,17 @@ async function resolveMergedPrBlock(
 export function buildTrunkModeOutput(
   branch: string,
   defaultBranch: string,
-  ownership: PeerHeldFilesResult
+  ownership: PeerHeldFilesResult,
+  pr?: OpenBranchPr | null
 ): ReturnType<typeof blockStopObj> {
   const hold = buildOwnershipHoldReason(ownership)
   if (hold) return blockStopObj(hold)
+  if (pr?.reviewDecision === "CHANGES_REQUESTED") return blockStopObj(outstandingReview(pr))
   return blockStopObj(
     `Stopping on branch '${branch}' — trunk mode requires the default branch ('${defaultBranch}') before the session ends.\n\n` +
-      `Switch back: \`git checkout ${defaultBranch}\`\n\n` +
+      "Preserve your changes and check for outstanding PR feedback before switching. For a linked checkout, preview committed work with `swiz worktree mainline .`.\n" +
+      returnToDefault(defaultBranch) +
+      "\n\n" +
       `Do not open a pull request for trunk-mode work; integrate on '${defaultBranch}'.`
   )
 }
@@ -164,9 +196,10 @@ function buildPreservationOutput(
   ].join("\n")
   return blockStopObj(
     `Preserve linked worktree branch '${branch}' before ending this session. It conflicts with '${defaultRef}', so forcing integration or switching away could strand recoverable work.\n\n` +
-      `1. Commit every intended change in this worktree.\n` +
-      `2. Push '${branch}' to its remote.\n` +
-      `3. Open a PR: ${skillAdvice("pr-open", "use the /pr-open skill to create a pull request.", prOpenFallback)}\n\n` +
+      `1. Use /commit for your changes in this worktree. Inspect git remote -v and confirm the integration base.\n` +
+      `2. For local work without a remote, keep this branch intact and resolve the conflicts with the owner in the intended checkout.\n` +
+      `3. For hosted work, verify any existing PR and use /push for '${branch}' on its confirmed remote.\n` +
+      `4. Open a PR only if needed: ${skillAdvice("pr-open", "use the /pr-open skill to create a pull request.", prOpenFallback)}\n\n` +
       `Once the pushed PR exists, the branch may remain checked out for recovery and review.`
   )
 }
@@ -182,18 +215,17 @@ export function buildStandardFeatureBranchReason(
   if (hold) return hold
   let reason = `Stopping on feature branch '${branch}' — the repository must be on '${defaultBranch}' before the session ends.\n\n`
 
+  if (pr?.reviewDecision === "CHANGES_REQUESTED") return outstandingReview(pr)
   if (pr) {
     reason += `PR #${pr.number} is open for this branch. Complete the full PR workflow:\n\n`
     reason += `1. Address any review feedback: \`gh pr view ${pr.number} --comments\`\n`
     reason += `2. Fix all lint and typecheck errors on this branch (including pre-existing ones from ${defaultBranch})\n`
-    reason += `3. Push fixes: \`${forkPushCmd(branch, fork)}\`\n`
-    reason += `4. Merge the PR: \`gh pr merge ${pr.number} --squash\`\n`
-    reason += `   If merge requires external review: \`gh pr edit ${pr.number} --add-reviewer <handle>\`\n`
-    reason += `   If branch protection blocks merge: request review, then switch back to '${defaultBranch}'\n`
-    reason += `5. After merge, switch to default branch: \`git checkout ${defaultBranch} && git pull\`\n\n`
-    reason += `If you cannot merge (waiting on reviewer), switch back to '${defaultBranch}' anyway:\n`
-    reason += `  \`git checkout ${defaultBranch}\`\n`
-    reason += `The PR remains open for the reviewer. The session must end on '${defaultBranch}'.\n`
+    reason += `3. Use /commit and /push for verified fixes on this branch (\`${forkPushCmd(quotePosixShellArg(branch), fork)}\`).\n`
+    reason +=
+      "4. Use /pr-qa-and-merge only when checks, review and authorization permit the merge.\n"
+    reason +=
+      "If approval is pending, leave the PR open. Resolve outstanding change requests before switching.\n"
+    reason += returnToDefault(defaultBranch)
     return reason
   }
 
@@ -203,9 +235,9 @@ export function buildStandardFeatureBranchReason(
     `run: ${prCreateCmd} --fill`,
     `  # --fill uses branch name + commits to populate title/body automatically`,
   ].join("\n")
-  reason += `1. Open a PR: commit your work, push it (\`${forkPushCmd(branch, fork)}\`), then ${skillAdvice("pr-open", "use the /pr-open skill to create a pull request.", prOpenFallback)}\n`
+  reason += `1. Open a PR: use /commit and /push (\`${forkPushCmd(quotePosixShellArg(branch), fork)}\`), then ${skillAdvice("pr-open", "use the /pr-open skill to create a pull request.", prOpenFallback)}\n`
   reason += `2. If the branch work is already finished (merged or carried onto '${defaultBranch}'), switch back:\n`
-  reason += `   \`git checkout ${defaultBranch} && git pull\`\n`
+  reason += returnToDefault(defaultBranch)
   return reason
 }
 
@@ -300,6 +332,33 @@ async function deferredBranchOutput(
   )
 }
 
+async function findLinkedCheckout(cwd: string, branch: string) {
+  const trees = await listWorktrees(cwd)
+  const primary = trees[0]
+  if (!primary?.head || primary.bare || primary.prunable) return null
+  const root = await realpath(findGitWorkTree(cwd) ?? cwd)
+  const source = trees.slice(1).find((tree) => tree.path === root && tree.branch === branch)
+  return source?.head && !source.prunable ? { primary, source } : null
+}
+
+/** The primary checkout already occupies trunk. Never evict it to satisfy a stop. */
+async function linkedTrunkOutput(
+  input: StopHookInput,
+  cwd: string,
+  branch: string
+): Promise<SwizHookOutput | null> {
+  const checkouts = await findLinkedCheckout(cwd, branch)
+  if (!checkouts) return null
+  const { primary, source } = checkouts
+  if ((await recoveryPolicy(input, primary, source)) !== "trunk") return null
+  if (primary.branch !== (await getDefaultBranch(primary.path))) return null
+  const problem = await checkCheckout(source, true)
+  if (problem) return blockStopObj(problem)
+  const step = await linkedTrunkStep(primary, source)
+  if (!step) return {}
+  return blockStopObj([step.detail, step.next].filter(Boolean).join("\n"))
+}
+
 async function evaluateBranchPrs(
   input: StopHookInput,
   cwd: string,
@@ -310,8 +369,11 @@ async function evaluateBranchPrs(
   const prState = await getOpenBranchPrState(branch, cwd)
   if (prState === deferredGithubCheck) return deferredGithubCheck
   const pr = prState.pr
-  // The merged-PR and no-open-PR blocks always run; nonDefaultBranchGate and the
-  // continuation mode only relax branches with an open PR (or unknown PR state).
+  // Only replace an existing block. Never infer the absence of a PR during an outage.
+  if (!pr && !isBranchGateRelaxed(input, prState) && (prState.known || !(await getRepoSlug(cwd)))) {
+    const linked = await linkedTrunkOutput(input, cwd, branch).catch(() => null)
+    if (linked) return linked
+  }
   const mergedBlock = prState.known
     ? await resolveMergedPrBlock(branch, defaultBranch, pr, cwd)
     : null
@@ -352,12 +414,20 @@ async function evaluateUnmergedFeatureBranch(
   peerHeldFiles: PeerHeldFilesResult
 ): Promise<SwizHookOutput> {
   const trunkMode = (await readProjectSettings(cwd))?.trunkMode === true
-  if (trunkMode) return buildTrunkModeOutput(branch, defaultBranch, peerHeldFiles)
+  if (trunkMode) return buildTrunkModeOutput(branch, defaultBranch, peerHeldFiles, pr)
 
   const preservation = await resolveWorktreePreservation(cwd, branch, defaultBranch, pr)
 
   if (preservation.preserveViaPr) {
     return await handlePreservedWorktree(branch, defaultBranch, preservation.defaultRef, pr, cwd)
+  }
+
+  if (!pr && !(await getRepoSlug(cwd))) {
+    return blockStopObj(
+      `Preserve '${branch}' and inspect git remote -v. No GitHub destination is confirmed. ` +
+        `For local work, integrate the intended commits in the '${defaultBranch}' checkout under project policy. ` +
+        returnToDefault(defaultBranch)
+    )
   }
 
   const fork = await detectForkTopology(cwd)

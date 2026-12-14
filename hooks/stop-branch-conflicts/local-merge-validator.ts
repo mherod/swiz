@@ -10,12 +10,19 @@ import { countMergeTreeConflicts } from "../../src/worktree-preservation.ts"
 import type { BranchCheckContext, GitMergeState } from "./types.ts"
 
 export async function getGitMergeState(ctx: BranchCheckContext): Promise<GitMergeState | null> {
-  const originDefault = await git(["rev-parse", ctx.defaultRemoteRef], ctx.cwd)
-  if (!originDefault) return null
-
-  const behindStr = await git(["rev-list", "--count", `HEAD..${ctx.defaultRemoteRef}`], ctx.cwd)
-  const behind = parseInt(behindStr, 10)
-  if (Number.isNaN(behind) || behind === 0) return null
+  // Once the base contains HEAD, there is no branch work to salvage, however far it advanced.
+  const counts = await git(
+    [
+      "--no-replace-objects",
+      "rev-list",
+      "--left-right",
+      "--count",
+      `HEAD...${ctx.defaultRemoteRef}`,
+    ],
+    ctx.cwd
+  )
+  const [ahead, behind] = counts.split(/\s+/).map(Number)
+  if (!ahead || !behind) return null
 
   const mergeBase = await git(["merge-base", "HEAD", ctx.defaultRemoteRef], ctx.cwd)
   if (!mergeBase) return null

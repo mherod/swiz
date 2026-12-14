@@ -125,6 +125,8 @@ describe("stop-non-default-branch", () => {
     const reason = result.json?.reason as string
     // Should mention checkout or switching back to default branch
     expect(reason).toContain("git checkout")
+    expect(reason).toContain("git remote -v")
+    expect(reason).not.toMatch(/git push|gh pr create|\/pr-open/)
     // Should explain workflow concern
     expect(reason.toLowerCase()).toMatch(/unfinished|workflow|branch/)
   })
@@ -150,6 +152,24 @@ describe("stop-non-default-branch", () => {
     expect(reason).toContain("Preserve linked worktree branch 'feature/preserve'")
     expect(reason).toContain("Open a PR")
     expect(reason).not.toContain("git checkout main")
+  })
+
+  test("review advice never adds a stop to an already preserved linked PR", async () => {
+    const cwd = await createConflictingLinkedWorktree()
+    using peers = spyOn(ownershipUtils, "resolvePeerHeldFiles").mockResolvedValue({
+      known: true,
+      files: [],
+    })
+    using cli = spyOn(gitHelpers, "hasGhCli").mockReturnValue(true)
+    using repo = spyOn(gitHelpers, "getRepoSlug").mockResolvedValue("fixture/repo")
+    using query = spyOn(gitHelpers, "ghJsonViaDaemon").mockResolvedValue([
+      { number: 42, mergeable: "CONFLICTING", reviewDecision: "CHANGES_REQUESTED" },
+    ])
+    expect(await evaluateStopNonDefaultBranch({ cwd, session_id: "preserved-pr" })).toEqual({})
+    expect(peers).toHaveBeenCalled()
+    expect(cli).toHaveBeenCalled()
+    expect(repo).toHaveBeenCalled()
+    expect(query).toHaveBeenCalled()
   })
 
   test("allows stop when not in a git repo", async () => {
@@ -340,11 +360,29 @@ describe("peer-held file caution (issue #842)", () => {
 })
 
 describe("merged PR branch guidance", () => {
-  test("tells the agent to switch to the default branch and pull", () => {
+  test("keeps active requests on the PR branch until review clears", () => {
+    const reason = buildStandardFeatureBranchReason(
+      "fix",
+      "main",
+      {
+        number: 42,
+        mergeable: "MERGEABLE",
+        reviewDecision: "CHANGES_REQUESTED",
+      },
+      null,
+      { known: true, files: [] }
+    )
+    expect(reason).toContain("/pr-comments-address")
+    expect(reason).not.toMatch(/git (checkout|switch)|gh pr merge/)
+  })
+
+  test("checks for an occupied default branch before switching", () => {
     const reason = buildMergedPrReason("feat/x", "main", { number: 42, headRefOid: "abc" }, 0)
     expect(reason).toContain("PR #42")
     expect(reason).toContain("already been merged")
-    expect(reason).toContain("git checkout main && git pull")
+    expect(reason).toContain("git worktree list")
+    expect(reason).toContain("git checkout main")
+    expect(reason).not.toContain("&& git pull")
     expect(reason).not.toContain("commit(s) made after")
   })
 
@@ -455,7 +493,9 @@ describe("no open PR always blocks", () => {
     expect(reason).toContain("1. Open a PR")
     expect(reason).toContain("git push")
     expect(reason).toContain("already finished")
-    expect(reason).toContain("git checkout main && git pull")
+    expect(reason).toContain("git worktree list")
+    expect(reason).toContain("git checkout main")
+    expect(reason).not.toContain("&& git pull")
     expect(reason).not.toContain("Continue work")
     expect(reason).not.toContain("Switch tasks")
   })

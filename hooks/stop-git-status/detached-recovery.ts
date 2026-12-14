@@ -64,20 +64,25 @@ async function primaryDelivery(primary: Worktree): Promise<RecoveryStep | null> 
       }
 }
 
+/** Linked work must be both integrated and delivered, whether HEAD is named or detached. */
+export async function linkedTrunkStep(
+  primary: Worktree,
+  source: Worktree
+): Promise<RecoveryStep | null> {
+  const issue = await linkedCommitProblem(primary, source)
+  if (issue) return { next: issue.next, detail: issue.reason, integration: true }
+  const pending = await primaryDelivery(primary)
+  return (
+    pending && {
+      ...pending,
+      integration: true,
+      detail: pending.detail ?? `Primary checkout: ${primary.path}`,
+    }
+  )
+}
+
 async function trunkStep(route: DetachedRecovery, tree: Worktree): Promise<RecoveryStep | null> {
-  if (route.kind === "linked") {
-    const { primary, source } = route
-    const issue = await linkedCommitProblem(primary, source)
-    if (issue) return { next: issue.next, detail: issue.reason, integration: true }
-    const pending = await primaryDelivery(primary)
-    return (
-      pending && {
-        ...pending,
-        integration: true,
-        detail: pending.detail ?? `Primary checkout: ${primary.path}`,
-      }
-    )
-  }
+  if (route.kind === "linked") return await linkedTrunkStep(route.primary, route.source)
   const refs = await gitAt(
     tree.path,
     "--no-replace-objects",

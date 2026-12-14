@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
+import { gitAt } from "../src/utils/git-worktree-state.ts"
 import { useTempDir } from "../src/utils/test-utils.ts"
 import { evaluateGitFlowGate } from "./pretooluse-gitflow-integration-base-gate"
 
@@ -88,6 +89,53 @@ describe("pretooluse-gitflow-integration-base-gate", () => {
 
     const result = await evaluateGitFlowGate(input)
     expect(JSON.stringify(result).length > 0).toBe(true)
+  })
+
+  it("honours explicit trunk mode even when a dev ref remains", async () => {
+    const cwd = await makeGitRepo(true)
+    await Bun.write(path.join(cwd, ".swiz/config.json"), JSON.stringify({ trunkMode: true }))
+    for (const command of ["git switch main", "git fetch origin main"]) {
+      const result = await evaluateGitFlowGate({ cwd, tool_name: "Bash", tool_input: { command } })
+      expect(JSON.stringify(result)).not.toContain("deny")
+    }
+  })
+
+  it("allows discovery and returning to a local main while protecting the feature base", async () => {
+    const cwd = await createTempDir()
+    await gitAt(cwd, "init", "-b", "main")
+    await gitAt(
+      cwd,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "initial"
+    )
+    await gitAt(cwd, "update-ref", "refs/remotes/origin/develop", "HEAD")
+    await gitAt(cwd, "switch", "-c", "topic")
+    const check = (command: string) =>
+      evaluateGitFlowGate({ cwd, tool_name: "Bash", tool_input: { command } })
+    for (const command of [
+      "git branch --list main",
+      "git checkout main",
+      "git switch main",
+      "git checkout main && git pull",
+    ]) {
+      expect(await check(command)).toEqual({})
+    }
+    for (const command of [
+      "git checkout origin/main",
+      "git checkout main && git branch other",
+      "git branch other main",
+      "git fetch origin main",
+    ]) {
+      expect(JSON.stringify(await check(command))).toContain("origin/develop")
+    }
   })
 
   it("should allow main interaction when hotfix is declared in transcript", async () => {

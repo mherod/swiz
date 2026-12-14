@@ -945,7 +945,7 @@ git() {
       [[ "$arg" == "--" ]] && break
       if [[ "$arg" == "--force" || ( "$arg" == -[^-]* && "${arg#-}" == *f* ) ]]; then
         printf 'swiz: git push --force is blocked.\n' >&2
-        printf 'Use --force-with-lease to avoid overwriting unseen remote work.\n' >&2
+        printf 'Reconcile remote changes before using /push. Even --force-with-lease requires permission to rewrite history.\n' >&2
         return 1
       fi
       if [[ "$arg" == "--delete" || "$arg" == "-d" ]]; then
@@ -1026,8 +1026,8 @@ git() {
           ;;
         *)
           printf 'swiz: Do not use raw `git stash` mutations. They can rewrite the shared checkout or mutate hidden Git recovery state, including deleting a recovery entry.\n' >&2
-          printf 'Commit work-in-progress instead: git commit -m "wip: ..."\n' >&2
-          printf 'For a classified disposable stash, use: swiz stash retire <full-oid>\n' >&2
+          printf 'Check `git status --short --branch`. Keep unfinished edits in place and use /commit for finished work you own.\n' >&2
+          printf 'For a classified disposable stash, use /prune-branches before `swiz stash retire <full-oid>`.\n' >&2
           return 1
           ;;
       esac
@@ -1085,7 +1085,7 @@ git() {
       ;;
     clean)
       printf 'swiz: Do not use `git clean`. It permanently deletes untracked files.\n' >&2
-      printf 'Use `trash <path>` for recoverable deletion.\n' >&2
+      printf 'Inspect `git status --short --untracked-files=all`. Use `trash <path>` only for a confirmed disposable file you own.\n' >&2
       return 1
       ;;
   esac
@@ -1116,7 +1116,7 @@ git() {
     for arg in "${git_cmd_args[@]}"; do
       if [[ "$arg" == "--hard" || "$arg" == --hard=* ]]; then
         printf 'swiz: Do not use `git reset --hard`. It destroys uncommitted changes.\n' >&2
-        printf 'Use `git revert <hash>` or `git reset HEAD~1` (soft, keeps changes staged).\n' >&2
+        printf 'Inspect `git status --short --branch` and `git diff HEAD`. Apply targeted edits to your own changes.\n' >&2
         return 1
       fi
     done
@@ -1127,7 +1127,7 @@ git() {
     for arg in "${git_cmd_args[@]}"; do
       if [[ "$arg" == "--" ]]; then
         printf 'swiz: Do not use `git checkout -- <file>`. It discards file changes.\n' >&2
-        printf 'Use the Edit tool to undo specific changes, or `git revert <hash>`.\n' >&2
+        printf 'Inspect `git diff HEAD` and use the Edit tool to undo specific changes.\n' >&2
         return 1
       fi
     done

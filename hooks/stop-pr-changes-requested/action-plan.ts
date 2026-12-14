@@ -4,7 +4,7 @@
  * Builds contextual blocking messages for changes-requested, no-reviews, and self-authored edge cases.
  */
 
-import { detectForkTopology, forkPushCmd } from "../../src/git-helpers.ts"
+import { detectForkTopology } from "../../src/git-helpers.ts"
 import type { SwizHookOutput } from "../../src/SwizHook.ts"
 import { skillAdvice } from "../../src/skill-utils.ts"
 import { blockStopHumanRequiredObj, blockStopObj } from "../../src/utils/hook-response.ts"
@@ -106,10 +106,11 @@ export async function buildChangesRequestedOutput(
       `  2. Make the requested code change`,
       `  3. Reply to the comment confirming the change (or explaining your decision)`,
       `  4. Re-run quality checks: bun run typecheck && bun run lint && bun test`,
-      `  5. Push: ${forkPushCmd("$(git branch --show-current)", fork)}`,
+      `  5. Check git branch --show-current against the PR head. Use /commit and /push to update ${fork ? fork.originSlug : "the PR branch"}.`,
       ``,
       `Once all feedback is addressed, request a re-review:`,
       `  gh pr edit ${pr.number} --add-reviewer <reviewer-handle>`,
+      "Wait for outstanding change requests to clear before switching branches.",
     ].join("\n")
   )
 

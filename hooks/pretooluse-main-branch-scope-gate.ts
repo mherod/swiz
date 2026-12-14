@@ -80,7 +80,7 @@ function isShellHookInput(input: ToolHookInput): boolean {
 function buildRepoContext(isCollaborative: boolean, signals: string[]): string {
   return isCollaborative
     ? `a collaborative repository.\n\nCollaboration signals:\n${signals.map((s) => `  - ${s}`).join("\n")}`
-    : `a solo repository with strict-no-direct-main enabled.\n\n  To disable strict mode: swiz settings disable strict-no-direct-main`
+    : "a solo repository with strict-no-direct-main enabled."
 }
 
 function getCommandAndCwd(hookInput: ToolHookInput): { command: string; cwd: string } {
@@ -115,11 +115,10 @@ Change scope: ${args.scopeDescription} (${args.fileCount} files, ${args.totalLin
 Repository: ${args.owner}/${args.repo}
 
 For substantive work, use the feature branch workflow:
-  1. Create a feature branch: git checkout -b feat/description
-  2. Push: ${forkPushCmd("feat/description", args.fork)}
-  3. Open PR: ${forkPrCreateCmd(args.defaultBranch, args.fork)}
-  4. Wait for review and approval
-  5. Merge via PR (not direct push)
+  1. Check git status --short --branch and gh pr list --state open. Verify the integration base and declare it with the target branch.
+  2. Preserve your commits on a permitted feature branch. Use /push for that branch, for example ${forkPushCmd("feat/description", args.fork)}.
+  3. Check for an existing PR. If needed, use /pr-open with the verified base. Only if the base is '${args.defaultBranch}', use ${forkPrCreateCmd(args.defaultBranch, args.fork)}.
+  4. Wait for review and approval before /pr-qa-and-merge.
 
 This ensures code review, CI validation, and team coordination.
 `
@@ -428,7 +427,7 @@ Merging ${prRef} via \`gh pr merge\` is currently blocked in ${repoContext}
 The PR does not currently satisfy GitHub's merge requirements (${prStatus.statusContext}).
 Merges to '${baseBranch}' require a clean, mergeable PR and any reviews required by repository policy.
 
-Resolve outstanding required checks, reviews, or conflicts, then rerun \`gh pr merge\`.
+Resolve outstanding required checks, reviews, or conflicts. Use /pr-qa-and-merge before retrying an authorized merge.
 If status could not be fetched, restore GitHub access and retry.
 
 Repository: ${policy.owner}/${policy.repo}
@@ -460,8 +459,8 @@ This typically means the repository has only one commit and no remote tracking b
 Remediation:
   1. Verify the remote is configured: git remote -v
   2. Fetch remote refs: git fetch origin
-  3. If this is the initial push, use a feature branch:
-     git checkout -b feat/description && ${forkPushCmd("feat/description", fork)} && ${forkPrCreateCmd(currentBranch, fork)}
+  3. Check git branch -r. An empty remote needs an authorized initial base before a PR is possible.
+  4. Once a base exists, verify the target and use /push on the permitted branch, then /pr-open if needed.
 `)
   }
 
@@ -521,8 +520,8 @@ Remediation:
   1. Run: git diff --stat origin/${currentBranch}..HEAD
   2. Verify the output shows a summary line (e.g. "3 files changed, 10 insertions(+)")
   3. If the summary is missing or malformed, check for binary-only or rename-only changes
-  4. If this is a false positive, use a feature branch instead:
-     git checkout -b feat/description && ${forkPushCmd("feat/description", fork)} && ${forkPrCreateCmd(currentBranch, fork)}
+  4. Check existing PRs and declare the target branch and integration base before moving work.
+  5. Preserve these commits on the permitted branch. Use /push, then /pr-open only if needed.
 `)
   }
 

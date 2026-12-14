@@ -8,6 +8,7 @@
 import { getCollaborationModePolicy } from "../../src/collaboration-policy.ts"
 import type { CollaborationMode } from "../../src/settings.ts"
 import { skillExistsForHookPayload } from "../../src/skill-utils.ts"
+import { branchRecoveryAdvice, CHECK_UPSTREAM } from "../../src/utils/git-context-messages.ts"
 import { isDefaultBranch } from "../../src/utils/git-utils.ts"
 import {
   buildOwnershipHoldReason,
@@ -38,72 +39,6 @@ function formatPathArgs(paths: readonly string[], max = 20): string {
 }
 
 /**
- * Check if collaboration mode allows direct push to main/master.
- */
-function allowsDirectMainCollaborationWorkflow(mode: CollaborationMode): boolean {
-  return mode === "solo" || mode === "auto"
-}
-
-/**
- * Build push sub-steps for a given collaboration policy.
- */
-function remotePushSubSteps(
-  policy: Awaited<ReturnType<typeof getCollaborationModePolicy>>,
-  branch: string,
-  onDefaultBranch: boolean,
-  trunkMode: boolean,
-  defaultBranch: string
-): ActionPlanItem[] {
-  const steps: ActionPlanItem[] = [`git push origin ${branch}`]
-  if (!trunkMode && !onDefaultBranch && policy.requirePullRequest) {
-    steps.push(`Open or update a PR: gh pr create --base ${defaultBranch} (if no PR exists)`)
-  }
-  if (!trunkMode && !onDefaultBranch && policy.requirePeerReview) {
-    steps.push("Request a peer review before merging")
-  }
-  return steps
-}
-
-/**
- * Build push sub-steps based on collaboration mode and policy.
- */
-function pushSubStepsForPolicy(
-  policy: Awaited<ReturnType<typeof getCollaborationModePolicy>>,
-  branch: string,
-  collabMode: CollaborationMode,
-  trunkMode: boolean,
-  defaultBranch: string
-): ActionPlanItem[] {
-  const onDefault = isDefaultBranch(branch, defaultBranch)
-
-  if (trunkMode && onDefault) {
-    return [`git push origin ${branch}`]
-  }
-
-  if (allowsDirectMainCollaborationWorkflow(collabMode)) {
-    return remotePushSubSteps(policy, branch, onDefault, trunkMode, defaultBranch)
-  }
-
-  // On default branch when direct push is not permitted
-  if (policy.requireFeatureBranch && onDefault && !trunkMode) {
-    const steps: ActionPlanItem[] = [
-      "Direct push to the default branch is not permitted — create a feature branch",
-      `git checkout -b <type>/<slug>`,
-      `git push origin <feature-branch>`,
-    ]
-    if (policy.requirePullRequest) {
-      steps.push(`Open a PR: gh pr create --base ${defaultBranch}`)
-    }
-    if (policy.requirePeerReview) {
-      steps.push("Request a peer review before merging")
-    }
-    return steps
-  }
-
-  return remotePushSubSteps(policy, branch, onDefault, trunkMode, defaultBranch)
-}
-
-/**
  * Build commit action plan step.
  *
  * When another live session's edits sit in the tree, a whole-tree `git add .`
@@ -116,40 +51,42 @@ export function buildCommitSteps(
   ownership?: SessionFileOwnership | null
 ): [string, ActionPlanItem[]] {
   const subSteps: ActionPlanItem[] = []
+  const {
+    editedByOthers: peers,
+    editedByUs: own,
+    unattributed,
+  } = ownership ?? { editedByOthers: [], editedByUs: [], unattributed: [] }
+  if (peers.length)
+    subSteps.push(`Leave the peer session's files uncommitted: ${formatPathList(peers)}`)
+  if (unattributed.length) {
+    subSteps.push(
+      `Review these files and establish ownership before staging: ${formatPathList(unattributed)}`
+    )
+  }
+  if (!own.length) {
+    subSteps.push(
+      "No dirty files are recorded to this session — do not stage anything yet. Review git status and git diff to confirm your paths."
+    )
+    if (unattributed.length)
+      subSteps.push("Once ownership is confirmed, use /commit only for your verified paths.")
+    return ["Confirm file ownership before committing:", subSteps]
+  }
   if (skillExistsForHookPayload("commit", payload ?? {})) {
     subSteps.push("/commit — Stage and commit with Conventional Commits")
   }
-
-  if (ownership && ownership.editedByOthers.length > 0) {
-    subSteps.push(
-      ownership.editedByUs.length > 0
-        ? // `--` ends option parsing: a filename starting with "-" must not
-          // become a git option (quoting alone cannot prevent that).
-          `git add -- ${formatPathArgs(ownership.editedByUs)}`
-        : "No dirty files are recorded to this session — do not stage anything yet.",
-      `Leave the peer session's files uncommitted: ${formatPathList(ownership.editedByOthers)}`
-    )
-    if (ownership.editedByUs.length > 0) {
-      subSteps.push('git commit -m "<type>(<scope>): <summary>"')
-    }
-    if (ownership.unattributed.length > 0) {
-      subSteps.push(
-        "Unattributed files (not evidence of a peer — may be yours): establish ownership " +
-          `before staging: ${formatPathList(ownership.unattributed)}`
-      )
-    }
-    subSteps.push(
-      "Types: feat, fix, refactor, docs, style, test, chore. Keep summary under 50 characters."
-    )
-    return ["Commit YOUR changes only — another live session has edits in this checkout:", subSteps]
-  }
-
+  // Limit both staging and the commit to confirmed paths, including when the index has other work.
+  const paths = formatPathArgs(own)
   subSteps.push(
-    "git add .",
-    'git commit -m "<type>(<scope>): <summary>"',
+    `git add -- ${paths}`,
+    `git commit --only -m "<type>(<scope>): <summary>" -- ${paths}`,
     "Types: feat, fix, refactor, docs, style, test, chore. Keep summary under 50 characters."
   )
-  return ["Commit your changes:", subSteps]
+  return [
+    peers.length
+      ? "Commit YOUR changes only — another live session has edits in this checkout:"
+      : "Commit your changes:",
+    subSteps,
+  ]
 }
 
 /**
@@ -172,7 +109,9 @@ function buildPullSteps(
     )
     return ["Hold the rebase until peer files are committed:", subSteps]
   }
-  subSteps.push("git pull --rebase --autostash")
+  subSteps.push(
+    "Check git status --short --branch. Once clean, verify the upstream and run git pull --rebase --no-autostash."
+  )
   return ["Pull and rebase:", subSteps]
 }
 
@@ -182,33 +121,37 @@ interface PushStepParams {
   ahead: number
   collabMode: CollaborationMode
   trunkMode: boolean
+  strictNoDirectMain?: boolean
+  pushCooldownMinutes?: number
   defaultBranch: string
   hookPayload?: Record<string, unknown>
 }
 
-/**
- * Build push action plan step.
- */
+function pushCommand({ branch, upstream, pushCooldownMinutes }: PushStepParams): string {
+  if (upstream !== `origin/${branch}`) {
+    return "Check git branch -vv and git remote -v. Use /push to verify the destination and refspec for this upstream."
+  }
+  const push = pushCooldownMinutes ? "swiz push-wait" : "git push"
+  return `${push} origin ${quotePosixShellArg(branch)}`
+}
+
 function buildPushSteps(p: PushStepParams): [string, ActionPlanItem[]] {
   const { branch, upstream, ahead, collabMode, trunkMode, defaultBranch, hookPayload } = p
   const policy = getCollaborationModePolicy(collabMode)
   const onDefault = isDefaultBranch(branch, defaultBranch)
-  const mainBlocked =
-    !trunkMode &&
-    policy.requireFeatureBranch &&
-    onDefault &&
-    !allowsDirectMainCollaborationWorkflow(collabMode)
-
-  const pushHeader = mainBlocked
-    ? `Move commits off '${branch}' to a feature branch:`
-    : ahead > 0
+  const pushHeader =
+    ahead > 0
       ? `Push ${ahead} commit(s) to '${upstream}':`
       : `Push your committed changes to '${upstream}':`
   const subSteps: ActionPlanItem[] = []
   if (skillExistsForHookPayload("push", hookPayload ?? {})) {
-    subSteps.push("/push — Push to remote with collaboration guard")
+    subSteps.push("/push — Verify the permitted branch and remote first")
   }
-  subSteps.push(...pushSubStepsForPolicy(policy, branch, collabMode, trunkMode, defaultBranch))
+  subSteps.push(pushCommand(p))
+  if (!trunkMode && !onDefault && (policy.requirePullRequest || p.strictNoDirectMain)) {
+    subSteps.push("Update the existing PR or use /pr-open after checking the integration base.")
+    if (policy.requirePeerReview) subSteps.push("Request a peer review before merging")
+  }
   return [pushHeader, subSteps]
 }
 
@@ -222,45 +165,44 @@ export function buildDetachedSteps(ownership: SessionFileOwnership): ActionPlanI
   ]
 }
 
-/** Build the complete workflow for the current Git state. */
-export function buildGitWorkflowSections(opts: {
+interface WorkflowOptions extends PushStepParams {
   summary: string
   hasUncommitted: boolean
   hasRemote: boolean
   behind: number
-  ahead: number
-  branch: string
-  upstream: string
-  collabMode: CollaborationMode
-  trunkMode: boolean
-  defaultBranch: string
-  hookPayload?: Record<string, unknown>
+  unresolvedUpstream?: boolean
   ownership: SessionFileOwnershipResult
-}): ActionPlanItem[] {
-  const {
-    summary: _,
-    hasUncommitted,
-    hasRemote,
-    behind,
-    ahead,
-    branch,
-    upstream,
-    collabMode,
-    trunkMode,
-    defaultBranch,
-    hookPayload,
-    ownership: resolution,
-  } = opts
+}
 
+/** Build the complete workflow for the current Git state. */
+export function buildGitWorkflowSections(opts: WorkflowOptions): ActionPlanItem[] {
+  const { hasUncommitted, ahead, branch, collabMode, hookPayload, ownership: resolution } = opts
   if (!resolution.known) return [buildOwnershipHoldReason(resolution)]
   const ownership = resolution.ownership
   if (branch === "(detached)") return buildDetachedSteps(ownership)
+  const recovery = branchRecoveryAdvice(
+    branch,
+    { ...opts, collaborationMode: collabMode },
+    hasUncommitted || ahead > 0
+  )
+  if (recovery)
+    return [buildOwnershipHoldReason({ known: true, files: ownership.editedByOthers }) || recovery]
   const steps: ActionPlanItem[] = []
 
   if (hasUncommitted) {
     const [header, subSteps] = buildCommitSteps(hookPayload, ownership)
     steps.push(header, ...subSteps)
   }
+  return [...steps, ...buildRemoteSteps(opts, ownership)]
+}
+
+function buildRemoteSteps(
+  opts: WorkflowOptions,
+  ownership: SessionFileOwnership
+): ActionPlanItem[] {
+  const { hasUncommitted, hasRemote, behind, ahead, hookPayload } = opts
+  const steps: ActionPlanItem[] = []
+  if (opts.unresolvedUpstream) return [CHECK_UPSTREAM]
   if (behind > 0) {
     const [header, subSteps] = buildPullSteps(hookPayload, ownership)
     steps.push(header, ...subSteps)
@@ -272,15 +214,7 @@ export function buildGitWorkflowSections(opts: {
       )
       return steps
     }
-    const [header, subSteps] = buildPushSteps({
-      branch,
-      upstream,
-      ahead,
-      collabMode,
-      trunkMode,
-      defaultBranch,
-      hookPayload,
-    })
+    const [header, subSteps] = buildPushSteps(opts)
     steps.push(header, ...subSteps)
   }
 

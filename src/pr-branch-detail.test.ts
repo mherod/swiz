@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test"
 
-import { mapGhPrBranchDetail, mapSyncedPrBranchDetail } from "./pr-branch-detail.ts"
+import {
+  mapGhPrBranchDetail,
+  mapSyncedPrBranchDetail,
+  outstandingChangeRequests,
+} from "./pr-branch-detail.ts"
 
 describe("PR branch detail mappers", () => {
   test("normalizes daemon and sync sources to the same contract", () => {
@@ -47,5 +51,50 @@ describe("PR branch detail mappers", () => {
       mergeable: "UNKNOWN",
     })
     expect(mapSyncedPrBranchDetail({}, null, null)).toEqual(mapGhPrBranchDetail({}))
+  })
+})
+
+describe("outstanding review requests", () => {
+  const request = {
+    state: "CHANGES_REQUESTED",
+    user: { login: "reviewer" },
+    submitted_at: "2026-01-01T00:00:00Z",
+  }
+  const approval = {
+    state: "APPROVED",
+    user: { login: "Reviewer" },
+    submitted_at: "2026-01-02T00:00:00Z",
+  }
+
+  test("uses dates rather than list order and keeps other reviewers' requests", () => {
+    const peer = { ...request, user: { login: "peer" } }
+    const newer = { ...request, submitted_at: "2026-01-03T00:00:00Z" }
+    const reviews = [approval, peer, request, newer]
+    expect(outstandingChangeRequests(reviews)).toEqual([peer, newer])
+    const gh = mapGhPrBranchDetail({
+      reviews: reviews.map((r) => ({
+        state: r.state,
+        author: r.user,
+        submittedAt: r.submitted_at,
+      })),
+    })
+    expect(gh).toEqual(mapSyncedPrBranchDetail({}, [], reviews))
+    expect(gh.changesRequestedReviews.map((r) => r.login)).toEqual(["peer", "reviewer"])
+  })
+
+  test("neither comments nor uncertain timing nor someone else's approval clear a request", () => {
+    for (const later of [
+      { ...approval, state: "COMMENTED" },
+      { ...approval, state: "DISMISSED" },
+      { ...approval, user: { login: "peer" } },
+      { ...approval, submitted_at: request.submitted_at },
+      { ...approval, submitted_at: undefined },
+      { ...approval, submitted_at: "invalid" },
+    ]) {
+      expect(outstandingChangeRequests([request, later])).toEqual([request])
+    }
+    expect(
+      outstandingChangeRequests([{ ...request, submitted_at: undefined }, approval])
+    ).toHaveLength(1)
   })
 })

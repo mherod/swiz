@@ -94,12 +94,13 @@ function buildIssuePickupSteps(
   )
   if (!ctx.strictNoDirectMain) {
     subSteps.push(
-      `If an open PR for #${issueNum} exists with passing checks → merge it; if checks failing → fix them; if no PR → implement`
+      `For an existing PR on #${issueNum}, address outstanding reviews or failed checks. Use /pr-qa-and-merge to merge it only when authorized.`
     )
   }
   subSteps.push(
-    `Claim ownership: gh issue edit ${issueNum} --add-assignee @me`,
-    `Verify branch starting point: git branch --show-current, then check out the correct base (default: ${ctx.defaultBranch}; or an existing feature branch / PR head if one exists for this issue), git pull --rebase --autostash`,
+    `Use /work-on-issue before claiming #${issueNum} with gh issue edit ${issueNum} --add-assignee @me`,
+    `Inspect git status --short --branch and git branch --show-current. Check existing work and declare the target branch and integration base in an assistant message (default: ${ctx.defaultBranch}).`,
+    "Preserve local changes and use the existing checkout for the intended branch. Sync only from a clean checkout with a verified upstream.",
     `Plan with ${getTaskToolName("TaskCreate")} before touching any code for issue #${issueNum}`,
     `Check for blockers on #${issueNum}: inspect labels and body for blocked/depends-on references`,
     "Quality checks (MANDATORY before commit): bun run typecheck && bun run lint && bun test --reporter=dots --parallel=4",

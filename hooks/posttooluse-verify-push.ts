@@ -80,7 +80,7 @@ async function verifyWithRetries(localHead: string, cwd: string): Promise<SwizHo
       `Checked after retrying for ~7 seconds. Possible causes:\n` +
       `  • The push was rejected (non-fast-forward, branch protection, hook failure)\n` +
       `  • A different branch/ref was pushed than HEAD\n\n` +
-      `Run \`git log origin/$(git branch --show-current)..HEAD --oneline\` to see unpushed commits, then push again.`
+      `Inspect \`git status --short --branch\` and \`git log @{upstream}..HEAD --oneline\`. Verify the intended remote and ref, resolve the cause and use /push only if delivery is still needed.`
   )
 }
 

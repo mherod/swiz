@@ -107,14 +107,9 @@ function evaluate(input: ShellHookInput) {
 
   const rebaseAdvice = skillAdvice(
     "rebase-onto-main",
-    "Use the /rebase-onto-main skill to automatically rebase the branch.",
-    [
-      "Rebase the branch to resolve conflicts:",
-      "  git fetch origin",
-      "  git rebase origin/main",
-      "  # if conflicts arise: fix files, git add <file>, git rebase --continue",
-      "  git push --force-with-lease",
-    ].join("\n")
+    "Use /rebase-onto-main only if main is the actual base and the rebase is authorized.",
+    "Check the PR head and base with gh pr view, then inspect git status --short --branch. " +
+      "Preserve local changes. Resolve conflicts on the PR branch with /resolve-conflicts and use /push after verification."
   )
 
   return preToolUseDeny(

@@ -17,7 +17,6 @@ import {
   type SwizToolHook,
 } from "../src/SwizHook.ts"
 import { toolHookInputSchema } from "../src/schemas.ts"
-import { skillAdvice } from "../src/skill-utils.ts"
 import { isCodeChangeTool, isShellTool } from "../src/tool-matchers.ts"
 import { linesAfterLatestUserMessage } from "../src/transcript-utils.ts"
 import {
@@ -29,6 +28,7 @@ import { resolveSessionLines } from "../src/utils/transcript.ts"
 import {
   getRepositoryWorkflowHookContext,
   parseAssistantContent,
+  prHeadAlignmentSteps,
 } from "./repository-workflow-hook-utils.ts"
 
 const WORKFLOW_SKILL = "work-on-prs"
@@ -146,29 +146,8 @@ function buildDenyMessage(currentBranch: string, prHeadBranch: string, toolName:
     `**PR work requires checking out the PR head branch first.**\n\n` +
     `\`${toolName}\` is blocked: current branch is \`${currentBranch}\` but the selected PR head branch is \`${prHeadBranch}\`.`
 
-  const steps = [
-    `Check out the PR head branch: \`git checkout ${prHeadBranch}\``,
-    `Verify: \`git branch --show-current\``,
-    `Retry the blocked operation`,
-  ]
-
-  const advice = skillAdvice(
-    "work-on-prs",
-    "Use the /work-on-prs skill to align with the PR head branch before making changes.",
-    [
-      `Switch to the PR head branch:`,
-      `  git checkout ${prHeadBranch}`,
-      ``,
-      `If the branch is not yet local:`,
-      `  git fetch origin`,
-      `  git checkout ${prHeadBranch}`,
-      ``,
-      `Or use:`,
-      `  gh pr checkout <PR-number>`,
-    ].join("\n")
-  )
-
-  return [header, steps.map((s, i) => `${i + 1}. ${s}`).join("\n"), advice].join("\n\n")
+  const steps = prHeadAlignmentSteps(prHeadBranch)
+  return [header, steps.map((s, i) => `${i + 1}. ${s}`).join("\n")].join("\n\n")
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────

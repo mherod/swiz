@@ -153,8 +153,8 @@ async function handleLockResolution(
       formatActionPlan(
         [
           "Wait for the active git process to finish, then retry.",
-          `If the process is stuck, check with: \`ps aux | grep git\` (task-exempt — runs without tasks)`,
-          `Then remove the lock: \`trash ${lockPath}\` (task-exempt — runs without tasks)`,
+          "Inspect a stuck process with `ps aux | rg git`. Leave the lock in place while its owner is active or unknown.",
+          "Retry after the owner exits so Swiz can recheck the lock and clear it if stale.",
         ],
         { header: "To resolve:" }
       ).trimEnd(),
@@ -220,9 +220,8 @@ async function autoRemoveStaleLock(
       "",
       formatActionPlan(
         [
-          `Check for stuck git processes: ps aux | grep git`,
-          `Remove the lock manually: trash ${lockPath}`,
-          "Then retry the command.",
+          "Check for stuck Git processes with `ps aux | rg git`.",
+          `Check permissions on ${lockPath} and retry when the owner has exited. Leave the lock in place if ownership is uncertain.`,
         ],
         { header: "To resolve:" }
       ).trimEnd(),

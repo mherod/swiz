@@ -4,7 +4,7 @@
 //
 // Hard blocks:
 //   0. Behind-remote check — blocks if remote has commits local doesn't have;
-//      advises `git pull --rebase --autostash` and /resolve-conflicts skill.
+//      advises a clean worktree before rebasing and /resolve-conflicts if needed.
 //
 // Advisory (surfaced as context if missing):
 //   1. Branch check  — `git branch` (confirms current branch)
@@ -40,7 +40,6 @@ import {
 } from "../src/transcript-summary.ts"
 import {
   BRANCH_CHECK_RE,
-  CI_WAIT_RE,
   hasGitPushForceFlag,
   isGitPushCommand,
   isGitPushDeletion,
@@ -139,13 +138,13 @@ export async function evaluatePretoolusePushChecksGate(
     return preToolUseAllow(messages.join("\n"))
   }
 
-  if (forkInfo && !forkInfo.hasUpstreamRemote) {
+  if (forkInfo && !forkInfo.hasUpstreamRemote && !eff.trunkMode) {
     return preToolUseAllow(
       `Fork detected — \`origin\` is a fork of \`${forkInfo.upstreamSlug}\`.\n\n` +
         `Set up the upstream remote for sync:\n` +
         `  git remote add upstream https://github.com/${forkInfo.upstreamSlug}.git\n` +
         `  git fetch upstream\n\n` +
-        `After pushing, open a PR against upstream:\n` +
+        `After pushing, check for an existing PR. If a new one is needed, use /pr-open before running:\n` +
         `  gh pr create --repo ${forkInfo.upstreamSlug}`
     )
   }
@@ -171,7 +170,8 @@ async function checkLocalBehind(
     )
     return preToolUseDeny(
       `Remote is ahead by ${behindCount} commit${behindCount === 1 ? "" : "s"} — pull before pushing.\n\n` +
-        `Run: \`git pull --rebase --autostash\`\n\n` +
+        "Inspect `git status --short --branch`. Preserve your own edits and leave peer files untouched. " +
+        "Once the checkout is clean and the upstream is verified, use `git pull --rebase --no-autostash`, then retry /push.\n\n" +
         conflictAdvice
     )
   }
@@ -197,7 +197,8 @@ async function checkWipCommits(
         `Push blocked — outgoing commits contain temporary subjects that must be squashed first.\n\n` +
           `Offending commits:\n` +
           offending.map((s) => `  • ${s}`).join("\n") +
-          `\n\nRun: \`git rebase -i --autosquash @{upstream}\` to clean up before pushing.`
+          "\n\nInspect `git log @{upstream}..HEAD --oneline`. Finish the work first. Only rewrite your own unpublished commits with authorization. " +
+          "On a clean checkout, use an interactive rebase to reword WIP subjects and fold fixups into their intended commits. Verify the log before /push."
       )
     }
   }
@@ -238,11 +239,8 @@ function checkSecretsInDiff(
       `Potential secret or credential detected in outgoing diff — push blocked.\n\n` +
         `Matching lines (truncated):\n` +
         secretMatches.map((l) => `  ${l}`).join("\n") +
-        `\n\nInspect with \`git diff @{upstream}..HEAD\`, then:\n` +
-        `  1. Remove the secret from the file\n` +
-        `  2. Soft-reset to amend: \`git reset --soft HEAD~1\`\n` +
-        `  3. Rotate the credential immediately — treat it as compromised\n\n` +
-        `To disable this check: \`swiz settings enable skip-secret-scan\``
+        "\n\nIdentify affected commits with `git log @{upstream}..HEAD --oneline`. Rotate any exposed credentials. " +
+        "Remove secrets from every affected outgoing commit with the owner's authorization, then verify the full range before /push."
     )
   }
   return null
@@ -307,11 +305,8 @@ async function checkLargeFiles(
       block: preToolUseDeny(
         `Large file(s) in outgoing batch exceed the ${blockThresholdKb} KB block threshold — push blocked.\n\n` +
           blockFiles.map((f) => `  ${f}`).join("\n") +
-          `\n\nTo resolve:\n` +
-          `  1. Add the file to .gitignore\n` +
-          `  2. Soft-reset to remove it from history: \`git reset --soft HEAD~1\`\n` +
-          `  3. Re-commit without the large file\n\n` +
-          `To change the threshold: \`swiz settings set large-file-size-block-kb <N>\``
+          "\n\nInspect `git log @{upstream}..HEAD --stat` and preserve a copy of any needed file. " +
+          "Add generated files to .gitignore or use the project's large-file storage. With authorization, correct all affected outgoing commits before /push."
       ),
       warn: warnItems,
     }
@@ -328,7 +323,7 @@ interface PushCheckSettings {
 
 interface PriorCheckStatus {
   hasBranchCheck: boolean
-  hasCICheck: boolean
+  afterPush: string
   hasPRCheck: boolean
   isAuthoritativeTrunkMode: boolean
 }
@@ -347,21 +342,17 @@ function resolvePriorCheckStatus(
   const isAuthoritativeTrunkMode = eff.trunkMode === true && eff.strictNoDirectMain !== true
   return {
     hasBranchCheck: priorCommands.some((command) => BRANCH_CHECK_RE.test(command)),
-    hasCICheck:
-      !eff.ci || !modePolicy.prHooksActive
-        ? true
-        : priorCommands.some((command) => CI_WAIT_RE.test(command)),
+    afterPush:
+      eff.ci && modePolicy.prHooksActive
+        ? `\n\nAfter a successful push in ${eff.collaborationMode} mode, verify the pushed SHA with \`swiz ci-wait <pushed-sha> --timeout 300\`.`
+        : "",
     hasPRCheck:
       isAuthoritativeTrunkMode || priorCommands.some((command) => PR_CHECK_RE.test(command)),
     isAuthoritativeTrunkMode,
   }
 }
 
-function collectMissingChecks(
-  status: PriorCheckStatus,
-  collaborationMode: string,
-  largeFileWarnItems: string[]
-): string[] {
+function collectMissingChecks(status: PriorCheckStatus, largeFileWarnItems: string[]): string[] {
   const missing: string[] = [...largeFileWarnItems]
   if (!status.hasBranchCheck) {
     missing.push("Branch check (not run yet): `git branch --show-current`")
@@ -369,37 +360,35 @@ function collectMissingChecks(
   if (!status.hasPRCheck) {
     missing.push(
       "Open-PR check (not run yet): " +
-        "`gh pr list --state open --head $(git branch --show-current)`"
-    )
-  }
-  if (!status.hasCICheck) {
-    missing.push(
-      `CI check (not run yet, required for ${collaborationMode} mode): ` +
-        "`swiz ci-wait $(git rev-parse HEAD) --timeout 300`"
+        "Use the confirmed branch name in `gh pr list --state open --head <branch>`."
     )
   }
   return missing
 }
 
-function buildVerifiedChecksOutput(isAuthoritativeTrunkMode: boolean): SwizHookOutput {
+function buildVerifiedChecksOutput({
+  isAuthoritativeTrunkMode,
+  afterPush,
+}: PriorCheckStatus): SwizHookOutput {
   if (isAuthoritativeTrunkMode) {
     const reason =
-      `Continue in pre-push verified mode: All applicable pre-push checks found (branch, CI).\n\n` +
-      TRUNK_BRANCH_POLICY_GUIDANCE
+      `Continue in pre-push verified mode: All applicable pre-push checks found (branch).\n\n` +
+      TRUNK_BRANCH_POLICY_GUIDANCE +
+      afterPush
     return preToolUseAllowWithContext(reason, TRUNK_BRANCH_POLICY_GUIDANCE, {
       rephrase: false,
     })
   }
   return preToolUseAllow(
-    "Continue in pre-push verified mode: All pre-push checks found in transcript (branch, PR, CI)."
+    `Continue in pre-push verified mode: All pre-push checks found in transcript (branch, PR).${afterPush}`
   )
 }
 
 function buildMissingChecksOutput(
   missing: string[],
-  isAuthoritativeTrunkMode: boolean
+  { isAuthoritativeTrunkMode, afterPush }: PriorCheckStatus
 ): SwizHookOutput {
-  const verificationScope = isAuthoritativeTrunkMode ? "branch/CI" : "branch/PR/CI"
+  const verificationScope = isAuthoritativeTrunkMode ? "branch" : "branch/PR"
   const advisoryFooter = isAuthoritativeTrunkMode
     ? TRUNK_BRANCH_POLICY_GUIDANCE
     : `Consider running these checks to avoid pushing large work directly\n` +
@@ -410,7 +399,7 @@ function buildMissingChecksOutput(
     formatActionPlan(missing, {
       header: `The following checks have not been run recently (${formatCurrentSessionUsageWindow()}):`,
     }) +
-    `\n\n${advisoryFooter}`
+    `\n\n${advisoryFooter}${afterPush}`
 
   if (isAuthoritativeTrunkMode) {
     return preToolUseAllowWithContext(advisoryReason, TRUNK_BRANCH_POLICY_GUIDANCE, {
@@ -428,17 +417,14 @@ function checkMissingPriorChecks(
 ): SwizHookOutput {
   const status = resolvePriorCheckStatus(priorCommands, eff)
   const allChecksFound =
-    status.hasBranchCheck &&
-    status.hasPRCheck &&
-    status.hasCICheck &&
-    largeFileWarnItems.length === 0
+    status.hasBranchCheck && status.hasPRCheck && largeFileWarnItems.length === 0
 
   if (allChecksFound) {
-    return buildVerifiedChecksOutput(status.isAuthoritativeTrunkMode)
+    return buildVerifiedChecksOutput(status)
   }
 
-  const missing = collectMissingChecks(status, eff.collaborationMode, largeFileWarnItems)
-  return buildMissingChecksOutput(missing, status.isAuthoritativeTrunkMode)
+  const missing = collectMissingChecks(status, largeFileWarnItems)
+  return buildMissingChecksOutput(missing, status)
 }
 
 const pretoolusePushChecksGate: SwizToolHook = {

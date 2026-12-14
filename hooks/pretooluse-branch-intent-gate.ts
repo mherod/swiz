@@ -21,6 +21,7 @@ import { toolHookInputSchema } from "../src/schemas.ts"
 import { skillAdvice } from "../src/skill-utils.ts"
 import { isCodeChangeTool, isShellTool } from "../src/tool-matchers.ts"
 import { linesAfterLatestUserMessage } from "../src/transcript-utils.ts"
+import { collectGitBranchChanges } from "../src/utils/git-utils.ts"
 import { resolveSessionLines } from "../src/utils/transcript.ts"
 import {
   getRepositoryWorkflowHookContext,
@@ -33,13 +34,6 @@ const WORKFLOW_SKILLS = new Set(["work-on-issue", "work-on-prs"])
 // Branch-creating Bash commands that require declaration
 // Matches: git checkout -b/-B <name>, git branch <name> (not list flags)
 const BRANCH_CREATE_RE = /\bgit\s+(?:checkout\s+-[bB]\b|branch\s+(?!-[a-zA-Z]))/
-
-// Discovery commands always allowed (no declaration needed):
-//   - gh issue/pr/api lookups
-//   - read-only git: status, log, branch listing, fetch, remote, rev-parse, diff, show
-//   - git checkout/switch without -b (aligning to an existing branch)
-const DISCOVERY_CMD_RE =
-  /\b(?:gh\s+(?:issue|pr|api|run)\b|git\s+(?:status|log\b|branch\b(?:\s+-[a-z])?|fetch\b|remote\b|rev-parse\b|diff\b|show\b|describe\b|ls-remote\b)|git\s+(?:checkout|switch)\s+(?!-[bB])\S)/
 
 // "target branch" declaration: matches "target branch: main", "target branch is main"
 const TARGET_BRANCH_RE = /\btarget\s+branch[\s:]+\S+/i
@@ -102,25 +96,15 @@ function scanLines(lines: string[]): ScanResult {
 
 // ── Command classification ────────────────────────────────────────────────────
 
-/** Returns true when a Bash command is safe to run before declaration. */
-function isDiscoveryCommand(command: string): boolean {
-  return DISCOVERY_CMD_RE.test(command)
-}
-
-/** Returns true when a Bash command creates a new branch (implementation work). */
-function isBranchCreateCommand(command: string): boolean {
-  return BRANCH_CREATE_RE.test(command)
-}
-
-function shellCommandNeedsBranchIntent(command: string): boolean {
-  if (isBranchCreateCommand(command)) return true
-  if (isDiscoveryCommand(command)) return false
-  return false
-}
-
 function toolNeedsBranchIntent(toolName: string, command: string): boolean {
   if (isCodeChangeTool(toolName)) return true
-  return isShellTool(toolName) && shellCommandNeedsBranchIntent(command)
+  // Keep this gate's original scope, but distinguish listing flags from changes,
+  // including a listing followed by a real branch creation in the same call.
+  return (
+    isShellTool(toolName) &&
+    BRANCH_CREATE_RE.test(command) &&
+    collectGitBranchChanges(command).length > 0
+  )
 }
 
 function branchIntentIsSatisfied(result: ScanResult): boolean {
@@ -138,8 +122,8 @@ function buildDenyMessage(toolName: string): string {
     `  - "integration base: <name>" — the branch the target branch merges into`
 
   const steps = [
-    "Run the existing-work check: `gh pr list --state open --head $(git branch --show-current)`",
-    "Name the target branch and integration base in your task plan (e.g. `TaskUpdate description`)",
+    "Run the existing-work check with `git branch --show-current`, then `gh pr list --state open`. Check the PR heads against the intended branch.",
+    "State both declarations above in an assistant message. A `TaskUpdate` alone does not declare them in the transcript.",
     `Retry this ${toolName} call after both are declared in the transcript`,
   ]
 
@@ -148,14 +132,14 @@ function buildDenyMessage(toolName: string): string {
     "Use the /work-on-issue skill's branch-model preflight to identify the correct branches.",
     [
       "Identify the target branch (existing issue branch, feature branch, or create one from the correct base):",
-      "  git branch -r | grep <issue-number>",
+      "  git branch -r",
       "  gh pr list --search '#<issue-number>' --state open",
       "",
       "Identify the integration base (the branch this will merge into):",
-      "  git symbolic-ref refs/remotes/origin/HEAD",
-      "  git branch -r | grep -E 'origin/(dev|develop)$'",
+      "  git rev-parse --abbrev-ref origin/HEAD",
+      "  Check the remote branches and project settings for the integration base.",
       "",
-      "Then declare both in your task description before editing files.",
+      "Then declare both in an assistant message before editing files.",
     ].join("\n")
   )
 

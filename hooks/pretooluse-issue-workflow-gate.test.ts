@@ -347,7 +347,9 @@ describe("pretooluse-issue-workflow-gate", () => {
         textLine("head=feat/issue-42"),
       ])
       const result = await runHook({ cwd: repo, toolName: "Edit", transcriptPath: tp })
-      expect(result.reason).toContain("git checkout feat/issue-42")
+      expect(result.reason).toContain("git switch --no-guess feat/issue-42")
+      expect(result.reason).toContain("swiz state set reviewing")
+      expect(result.reason).toContain("/pr-comments-address")
       expect(result.reason).toContain("work-on-prs")
     })
 
@@ -609,7 +611,35 @@ describe("pretooluse-issue-workflow-gate", () => {
       expect(reason(result)).toContain("Issue workflow required")
     })
 
-    test("blocks Bash (any command) when in_progress issue task and no skill used", async () => {
+    test.each([
+      ["Work on issue #42", "work-on-issue"],
+      ["Push #42", "push"],
+    ] as const)("offers only the exact required skill read for %s", async (subject, skill) => {
+      const sessionId = `test-required-${skill}`
+      const repo = await makeRepo()
+      await Bun.write(join(repo, ".skills", skill, "SKILL.md"), "Workflow")
+      const transcriptPath = await makeTranscript(repo, [textLine("Starting")])
+      const home = await makeTaskHome(sessionId, [{ id: "1", subject, status: "in_progress" }])
+      const run = (command: string) =>
+        runGate(
+          repo,
+          payload({ toolName: "Bash", command, cwd: repo, transcriptPath, sessionId }),
+          home
+        )
+      const first = await run("git status")
+      expect(decision(first)).toBe("deny")
+      const read = reason(first)?.match(/`(cat [^`]+SKILL\.md'?)`/)?.[1]
+      expect(read).toContain(`/${skill}/SKILL.md`)
+      if (!read) throw new Error("Expected a verified skill read")
+      expect(decision(await run(read))).toBeUndefined()
+      for (const command of [`${read} && git commit`, `${read} > out`, "cat unrelated/SKILL.md"]) {
+        expect(decision(await run(command))).toBe("deny")
+      }
+      await writeTranscript(transcriptPath, [bashLine(read)])
+      expect(decision(await run("git status"))).toBeUndefined()
+    })
+
+    test("blocks unrelated Bash when in_progress issue task and no skill used", async () => {
       const sessionId = "test-issue-gate-bash-block"
       const repo = await makeRepo()
       const tp = await makeTranscript(repo, [textLine("Starting")])

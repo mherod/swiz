@@ -17,53 +17,50 @@ import {
   type SwizToolHook,
 } from "../src/SwizHook.ts"
 import { type ToolHookInput, toolHookInputSchema } from "../src/schemas.ts"
+import { readProjectSettings } from "../src/settings.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
-import { getDefaultBranch } from "../src/utils/git-utils.ts"
+import { gitCheckoutRefExists } from "../src/utils/git-checkout.ts"
+import { collectGitBranchChanges } from "../src/utils/git-utils.ts"
+import { parseGitInvocationTokens, splitShellSegments } from "../src/utils/shell-patterns.ts"
 
 // Detect commands that create or fetch from main/default branch
-const GIT_FETCH_FROM_MAIN_RE = /\bgit\s+(?:pull|fetch)\s+(?:origin\s+)?main\b/
+const GIT_FETCH_FROM_MAIN_RE = /\bgit\s+(?:pull|fetch)\s+(?:origin\s+)?main(?=\s|$)/
 const GIT_BRANCH_FROM_MAIN_RE =
-  /\bgit\s+(?:checkout\s+-[bB]|branch)\s+(?:\S+\s+)?(?:origin\/)?main\b/
-const GIT_CHECKOUT_TO_MAIN_RE = /\bgit\s+(?:checkout|switch)\s+(?:origin\/)?main\b(?!\s+-[bB])/
+  /\bgit\s+(?:checkout\s+-[bB]|branch)\s+(?:\S+\s+)?(?:origin\/)?main(?=\s|$)/
+const GIT_CHECKOUT_TO_MAIN_RE =
+  /\bgit\s+(?:checkout|switch)\s+(?:origin\/)?main(?=\s|$)(?!\s+-[bB])/
 
 // Keywords that indicate hotfix, release, or production workflows
 const HOTFIX_RELEASE_KEYWORDS_RE =
   /\b(?:hotfix|release|production|backport|emergency|critical|patch)\b/i
 
-interface GitFlowContext {
-  hasDevBranch: boolean
-  hasDevlopBranch: boolean
-  integrationBase: string
-  isGitFlowRepo: boolean
+async function detectIntegrationBase(cwd: string): Promise<string | null> {
+  // Explicit project policy takes precedence over an old remote-tracking dev ref.
+  if ((await readProjectSettings(cwd))?.trunkMode) return null
+  for (const branch of ["dev", "develop"]) {
+    if (await Bun.file(`${cwd}/.git/refs/remotes/origin/${branch}`).exists()) return branch
+  }
+  return null
 }
 
-async function detectGitFlowRepo(cwd: string): Promise<GitFlowContext> {
-  try {
-    // Check for dev or develop branches by looking at ref files directly
-    const gitDir = `${cwd}/.git`
-    const devRefPath = `${gitDir}/refs/remotes/origin/dev`
-    const developRefPath = `${gitDir}/refs/remotes/origin/develop`
+function branchesFromMain(segment: string): boolean {
+  return GIT_BRANCH_FROM_MAIN_RE.test(segment) && collectGitBranchChanges(segment).length > 0
+}
 
-    const hasDevBranch = await Bun.file(devRefPath).exists()
-    const hasDevlopBranch = await Bun.file(developRefPath).exists()
-    const isGitFlowRepo = hasDevBranch || hasDevlopBranch
-    const defaultBranch = await getDefaultBranch(cwd)
-    const integrationBase = hasDevBranch ? "dev" : hasDevlopBranch ? "develop" : defaultBranch
+async function usesMainAsBase(command: string, cwd: string): Promise<boolean> {
+  for (const segment of splitShellSegments(command)) {
+    const invocation = parseGitInvocationTokens(segment)
+    if (!invocation) continue
+    if (GIT_FETCH_FROM_MAIN_RE.test(segment) || branchesFromMain(segment)) return true
+    if (!GIT_CHECKOUT_TO_MAIN_RE.test(segment)) continue
 
-    return {
-      hasDevBranch,
-      hasDevlopBranch,
-      integrationBase,
-      isGitFlowRepo,
-    }
-  } catch {
-    return {
-      hasDevBranch: false,
-      hasDevlopBranch: false,
-      integrationBase: await getDefaultBranch(cwd),
-      isGitFlowRepo: false,
-    }
+    // Returning to the existing local default branch is part of stop recovery.
+    // A remote ref, implicit branch creation or a chained branch change is different.
+    if (invocation.args.length !== 1 || invocation.args[0] !== "main") return true
+    if (collectGitBranchChanges(command).length > 0) return true
+    if (!(await gitCheckoutRefExists(invocation, cwd, "refs/heads/main"))) return true
   }
+  return false
 }
 
 function isHotfixOrReleaseIntent(transcript: string): boolean {
@@ -87,23 +84,13 @@ export async function evaluateGitFlowGate(input: unknown): Promise<SwizHookOutpu
   const { toolName, command, cwd } = extractInputDetails(hookInput)
 
   // Only applies to shell commands
-  if (!isShellTool(toolName)) return {}
+  if (!isShellTool(toolName) || !command.includes("main")) return {}
 
-  // Check if command tries to interact with main branch
-  const isFetchFromMain = GIT_FETCH_FROM_MAIN_RE.test(command)
-  const isBranchFromMain = GIT_BRANCH_FROM_MAIN_RE.test(command)
-  const isCheckoutToMain = GIT_CHECKOUT_TO_MAIN_RE.test(command)
-
-  if (!isFetchFromMain && !isBranchFromMain && !isCheckoutToMain) {
-    return {}
-  }
-
-  // Check git-flow topology
-  const gitFlow = await detectGitFlowRepo(cwd)
-  if (!gitFlow.isGitFlowRepo) {
-    // Not a git-flow repo, allow trunk-based workflow
+  if (!(await usesMainAsBase(command, cwd))) return {}
+  const integrationBase = await detectIntegrationBase(cwd)
+  if (!integrationBase) {
     return preToolUseAllow(
-      `Trunk-based repository: ${command.substring(0, 50)}... is allowed (no dev/develop branch detected).`
+      "Trunk-based workflow applies by project settings or absence of a Git-flow integration branch."
     )
   }
 
@@ -123,18 +110,16 @@ export async function evaluateGitFlowGate(input: unknown): Promise<SwizHookOutpu
 
   // Block main interaction in git-flow for ordinary feature work
   return preToolUseDeny(`
-Git-flow repository detected — \`${gitFlow.integrationBase}\` is the integration base.
+Git-flow repository detected — \`${integrationBase}\` is the integration base.
 
 Attempting: ${command.substring(0, 60)}...
 
-For ordinary feature work, branch from and merge into \`${gitFlow.integrationBase}\`, not \`main\`.
+Check existing work with \`git branch -r\` and \`gh pr list --state open\`.
+For ordinary feature work, declare the target branch and integration base in an assistant message.
+Use the existing issue branch if available. If a new branch is permitted and needed, create it from \`origin/${integrationBase}\`.
 
-\`\`\`bash
-git checkout -b feat/your-feature origin/${gitFlow.integrationBase}
-\`\`\`
-
-\`main\` is reserved for hotfixes, releases, and production work.
-If this is a hotfix or release, mention "hotfix", "release", or "production" in your workflow description.
+For a return to an existing local \`main\`, preserve your changes first and run \`git switch main\` separately.
+For an authorized hotfix, release or production task, state its purpose in the transcript.
 `)
 }
 

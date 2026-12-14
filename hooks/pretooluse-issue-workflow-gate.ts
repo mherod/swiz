@@ -22,6 +22,7 @@ import { toolHookInputSchema } from "../src/schemas.ts"
 import {
   hasSkillInSessionLines,
   hasSkillUsedInProjectRecently,
+  resolveSkillFilePathForHookPayload,
   skillAdvice,
 } from "../src/skill-utils.ts"
 import { readHookTasks } from "../src/tasks/task-recovery.ts"
@@ -32,10 +33,13 @@ import {
   branchReferencesAlign,
   normalizeBranchReference,
 } from "../src/utils/branch-reference.ts"
+import { quotePosixShellArg } from "../src/utils/shell-patterns.ts"
 import { resolveSessionLines } from "../src/utils/transcript.ts"
 import {
   getRepositoryWorkflowHookContext,
+  localBranchStep,
   parseAssistantContent,
+  prHeadAlignmentSteps,
 } from "./repository-workflow-hook-utils.ts"
 
 const WORKFLOW_SKILL = "work-on-issue"
@@ -83,16 +87,14 @@ async function findActiveTaskGate(
   return null
 }
 
-function buildMissingSkillMessage(gate: (typeof TASK_SKILL_GATES)[number]): string {
-  return (
-    `**${gate.title}.**\n\n` +
-    `${gate.body}\n\n` +
-    skillAdvice(
-      gate.skill,
-      `Use the /${gate.skill} skill to begin the workflow.`,
-      `Run the /${gate.skill} skill before making any changes.`
-    )
-  )
+function buildMissingSkillMessage(
+  gate: (typeof TASK_SKILL_GATES)[number],
+  path: string | null
+): string {
+  const fallback = path
+    ? `If the Skill tool is unavailable, read it directly with \`cat ${quotePosixShellArg(path)}\`.`
+    : "If unavailable, check the installed skills for this project."
+  return `**${gate.title}.**\n\n${gate.body}\n\nUse /${gate.skill} to begin. ${fallback}`
 }
 
 // Bash commands that are blocked before the workflow preconditions are satisfied
@@ -240,7 +242,8 @@ function getIssueWorkflowContext(
 async function evaluateActiveTaskGate(
   activeTaskGate: (typeof TASK_SKILL_GATES)[number] | null,
   lines: string[],
-  cwd: string,
+  context: WorkflowEvaluationContext,
+  hookInput: ReturnType<typeof toolHookInputSchema.parse>,
   home?: string
 ): Promise<SwizHookOutput | null> {
   if (!activeTaskGate) return null
@@ -248,10 +251,14 @@ async function evaluateActiveTaskGate(
   const usedInTranscript = hasSkillInSessionLines(lines, activeTaskGate.skill)
   if (usedInTranscript) return null
   const usedRecently = resolvedHome
-    ? await hasSkillUsedInProjectRecently(activeTaskGate.skill, cwd, resolvedHome)
+    ? await hasSkillUsedInProjectRecently(activeTaskGate.skill, context.cwd, resolvedHome)
     : false
   if (usedRecently) return null
-  return preToolUseDeny(buildMissingSkillMessage(activeTaskGate))
+  const path = resolveSkillFilePathForHookPayload(activeTaskGate.skill, hookInput, context.cwd)
+  // Allow only the advertised standalone read, never a read chained to another command.
+  if (context.isShell && path && context.command.trim() === `cat ${quotePosixShellArg(path)}`)
+    return null
+  return preToolUseDeny(buildMissingSkillMessage(activeTaskGate, path))
 }
 
 function checkLinkedPrAlignment(
@@ -349,7 +356,7 @@ function buildPreflightDenyMessage(toolName: string): string {
       "",
       "Check for existing work:",
       "  gh pr list --state open --search '#<issue-number>'",
-      "  git branch -r | grep '<issue-number>'",
+      "  git branch -r",
     ].join("\n")
   )
 
@@ -363,28 +370,11 @@ function buildLinkedPrDenyMessage(currentBranch: string, prHeadBranch: string): 
     `but the current branch is \`${currentBranch}\`.`
 
   const steps = [
-    `Route to PR handling: run the \`/work-on-prs\` skill`,
-    `Or check out the PR branch: \`git checkout ${prHeadBranch}\``,
-    "Retry the blocked operation",
+    "Route linked PR work through `/work-on-prs`.",
+    ...prHeadAlignmentSteps(prHeadBranch),
   ]
 
-  const advice = skillAdvice(
-    "work-on-prs",
-    "Use the /work-on-prs skill to work on the linked PR.",
-    [
-      "Check out the linked PR branch:",
-      `  git checkout ${prHeadBranch}`,
-      "",
-      "Or fetch and check out:",
-      "  git fetch origin",
-      `  git checkout ${prHeadBranch}`,
-      "",
-      "Or use gh pr checkout:",
-      "  gh pr checkout <PR-number>",
-    ].join("\n")
-  )
-
-  return [header, steps.map((s, i) => `${i + 1}. ${s}`).join("\n"), advice].join("\n\n")
+  return [header, steps.map((s, i) => `${i + 1}. ${s}`).join("\n")].join("\n\n")
 }
 
 function buildBranchAlignDenyMessage(currentBranch: string, targetBranch: string): string {
@@ -394,9 +384,10 @@ function buildBranchAlignDenyMessage(currentBranch: string, targetBranch: string
     `but the current branch is \`${currentBranch}\`.`
 
   const steps = [
-    `Check out the target branch: \`git checkout ${targetBranch}\``,
-    "Or create it: `git checkout -b <target> <integration-base>`",
-    "Retry the blocked operation",
+    localBranchStep(targetBranch),
+    "If the declaration is stale, verify the intended branch and base, then state both again in an assistant message. For new trunk work, use the configured default in the primary checkout.",
+    "For a missing target, check existing PRs before creating any branch. Only create one if project policy permits it, from the declared integration base.",
+    "Verify `git branch --show-current` before retrying.",
   ]
 
   return [header, steps.map((s, i) => `${i + 1}. ${s}`).join("\n")].join("\n\n")
@@ -421,7 +412,13 @@ export async function evaluateIssueWorkflowGate(
   const lines = await resolveSessionLines(hookInput as Record<string, any>, context.transcriptPath)
 
   // Task-subject skill gate — blocks until the required skill is invoked.
-  const taskGateResult = await evaluateActiveTaskGate(activeTaskGate, lines, context.cwd, _home)
+  const taskGateResult = await evaluateActiveTaskGate(
+    activeTaskGate,
+    lines,
+    context,
+    hookInput,
+    _home
+  )
   if (taskGateResult) return taskGateResult
 
   // Non-blocked shell commands are exempt from workflow/preflight checks

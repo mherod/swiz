@@ -8,6 +8,7 @@ import { buildGitWorkflowSections } from "./action-plan.ts"
 function planFor(opts: {
   ownership?: SessionFileOwnership | null
   behind?: number
+  policy?: Partial<Parameters<typeof buildGitWorkflowSections>[0]>
   unknown?: UnknownOwnership
 }): string {
   const steps = buildGitWorkflowSections({
@@ -21,6 +22,7 @@ function planFor(opts: {
     collabMode: "solo",
     trunkMode: true,
     defaultBranch: "main",
+    ...opts.policy,
     ownership:
       opts.unknown ??
       (opts.ownership
@@ -44,11 +46,13 @@ describe("buildGitWorkflowSections ownership gating (issue #841)", () => {
     expect(plan).not.toContain("git commit")
   })
 
-  test("control: an ownership snapshot with no peer edits keeps the solo plan", () => {
+  test("unknown files still need confirmation without a known peer", () => {
     const plan = planFor({
       ownership: { editedByUs: ["mine.ts"], editedByOthers: [], unattributed: ["unknown.ts"] },
     })
-    expect(plan).toContain("git add .")
+    expect(plan).not.toContain("git add .")
+    expect(plan).toContain("git add -- mine.ts")
+    expect(plan).toContain("establish ownership")
   })
 
   test("peer edits present: stages only session-owned paths, never the whole tree", () => {
@@ -133,5 +137,57 @@ describe("buildGitWorkflowSections ownership gating (issue #841)", () => {
     const plan = planFor({ behind: 2, unknown: { known: false, reason: "missing-session" } })
     expect(plan).toContain("missing-session")
     expect(plan).not.toMatch(/git (add|commit|pull|push|checkout|switch)/)
+  })
+})
+
+describe("branch and delivery policy", () => {
+  const ownership = { editedByUs: ["mine.ts"], editedByOthers: [], unattributed: [] }
+  test.each([
+    { trunkMode: false, strictNoDirectMain: true, collabMode: "solo" },
+    { trunkMode: false, strictNoDirectMain: false, collabMode: "team" },
+    { trunkMode: false, strictNoDirectMain: false, collabMode: "relaxed-collab" },
+  ] as const)("selects a review branch before proposing a commit on main for %o", (policy) => {
+    const plan = planFor({ ownership, policy })
+    expect(plan).toContain("feature branch")
+    expect(plan).toContain("integration base")
+    expect(plan).not.toMatch(/git (?:add|commit|push)/)
+  })
+
+  test("conflicting policies leave work in place until resolved", () => {
+    const plan = planFor({ ownership, policy: { strictNoDirectMain: true } })
+    expect(plan).toContain("swiz settings show --project")
+    expect(plan).not.toMatch(/git (?:add|commit|push|switch|checkout)|gh pr create/)
+  })
+
+  test("trunk recovery preserves the current feature branch", () => {
+    const plan = planFor({ ownership, policy: { branch: "topic", ahead: 1 } })
+    expect(plan).toContain("git worktree list")
+    expect(plan).not.toMatch(/git push|gh pr create/)
+  })
+
+  test("a push cooldown uses the pacing command on a permitted branch", () => {
+    const plan = planFor({ ownership, policy: { pushCooldownMinutes: 2 } })
+    expect(plan).toContain("swiz push-wait origin main")
+    expect(plan).not.toContain("git push origin")
+  })
+
+  test("missing or custom tracking prompts a destination check before publishing", () => {
+    for (const policy of [{ unresolvedUpstream: true }, { upstream: "fork/topic" }]) {
+      const plan = planFor({ ownership, policy })
+      expect(plan).toContain("git branch -vv")
+      if (policy.unresolvedUpstream) expect(plan).not.toContain("/push")
+      else expect(plan).toContain("/push")
+      expect(plan).not.toMatch(/git push origin|swiz push-wait origin/)
+    }
+  })
+
+  test("a clean protected branch can catch up without opening a PR", () => {
+    const plan = planFor({
+      ownership,
+      behind: 1,
+      policy: { hasUncommitted: false, trunkMode: false, strictNoDirectMain: true },
+    })
+    expect(plan).toContain("git pull --rebase --no-autostash")
+    expect(plan).not.toMatch(/feature branch|git push|git commit/)
   })
 })

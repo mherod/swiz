@@ -1,3 +1,5 @@
+import { isDefaultBranch } from "../git-helpers.ts"
+
 export interface GitContextMessageStatus {
   branch: string
   total: number
@@ -14,13 +16,17 @@ export interface GitContextMessageStatus {
 }
 
 interface BranchStateSettings {
+  defaultBranch?: string
   trunkMode: boolean
   strictNoDirectMain: boolean
   collaborationMode: string
 }
 
 const BRANCH_POLICY_CONFLICT_MESSAGE =
-  "Trunk mode and strict no-direct-main are both enabled; we should resolve that workflow conflict before pushing."
+  "Trunk mode and strict no-direct-main are both enabled. Check `swiz settings show --project` and resolve that workflow conflict before pushing. Preserve local work in place."
+
+export const CHECK_UPSTREAM =
+  "Inspect git branch -vv and git remote -v. Confirm the intended remote and branch before setting upstream tracking."
 
 export interface GitContextLineOptions {
   collaborationMode?: string
@@ -39,12 +45,15 @@ function thisThese(count: number, singular: string, pluralForm = `${singular}s`)
   return count === 1 ? `this ${singular}` : `these ${pluralForm}`
 }
 
-function describeUpstream(upstream: string | null, upstreamGone: boolean): string {
+function describeUpstream(
+  upstream: string | null,
+  upstreamGone: boolean,
+  recovering: boolean
+): string {
+  if (recovering && upstreamGone) return `, and upstream ${upstream} is gone.`
+  if (recovering && !upstream) return " with no upstream."
   if (upstreamGone) {
-    return [
-      `, and upstream ${upstream} is gone.`,
-      "We should choose a new upstream or push this branch again.",
-    ].join(" ")
+    return [`, and upstream ${upstream} is gone.`, CHECK_UPSTREAM].join(" ")
   }
   if (upstream) return ` tracking ${upstream}.`
   return " with no upstream. We should set an upstream before relying on push or pull status."
@@ -53,7 +62,8 @@ function describeUpstream(upstream: string | null, upstreamGone: boolean): strin
 function describeWorkingTree(
   uncommitted: number,
   peerOnlyChanges = false,
-  peerOwnedChanges = false
+  peerOwnedChanges = false,
+  preserve = false
 ): string {
   if (uncommitted === 0) return " The working tree is clean."
   if (peerOnlyChanges) {
@@ -62,6 +72,7 @@ function describeWorkingTree(
   if (peerOwnedChanges) {
     return ` ${plural(uncommitted, "uncommitted file")}, including work owned by another active session. A commit is not required to stop. Leave peer files untouched.`
   }
+  if (preserve) return ` ${plural(uncommitted, "uncommitted file")}.`
   return [
     ` ${plural(uncommitted, "uncommitted file")}.`,
     "We should commit these uncommitted changes before switching context or stopping.",
@@ -72,22 +83,57 @@ function hasBranchPolicyConflict(options: GitContextLineOptions): boolean {
   return Boolean(options.trunkMode && options.strictNoDirectMain)
 }
 
-function describeSyncState(ahead: number, behind: number, branchPolicyConflict = false): string {
+function requiresReviewBranch(options: GitContextLineOptions): boolean {
+  return Boolean(
+    options.strictNoDirectMain ||
+      options.collaborationMode === "team" ||
+      options.collaborationMode === "relaxed-collab"
+  )
+}
+
+/** A branch decision must precede routine commit or delivery advice. */
+export function branchRecoveryAdvice(
+  branch: string,
+  options: GitContextLineOptions,
+  hasLocalWork = true
+): string | null {
+  if (isDetachedBranch(branch)) return null
+  if (hasBranchPolicyConflict(options)) return BRANCH_POLICY_CONFLICT_MESSAGE
+  const onDefault = isDefaultBranch(branch, options.defaultBranch)
+  if (options.trunkMode) {
+    if (onDefault || !options.defaultBranch) return null
+    return (
+      `Current branch is ${branch}. Trunk mode expects ${options.defaultBranch}. ` +
+      "Preserve this branch and its edits. Check `git worktree list` and `gh pr list --state open`. " +
+      "Continue an existing PR under its review workflow or integrate the intended work in the primary checkout. " +
+      "For a linked checkout, preview committed changes with `swiz worktree mainline .`."
+    )
+  }
+  if (!hasLocalWork || !onDefault || !requiresReviewBranch(options)) return null
+  return (
+    `Use a feature branch and PR for changes on ${branch}. ` +
+    "Inspect `git status --short --branch` and `gh pr list --state open`. " +
+    "Verify ownership and declare the target branch and integration base before moving work. " +
+    "Reuse matching work or create a permitted branch that preserves your commits and edits."
+  )
+}
+
+function describeSyncState(ahead: number, behind: number, recovering: boolean): string {
   if (ahead > 0 && behind > 0) {
     return [
       ` Branch has diverged: ${plural(ahead, "local commit")} not pushed`,
       `and ${plural(behind, "remote commit")} not pulled.`,
-      branchPolicyConflict
-        ? "We should pull or rebase and resolve any content conflicts without choosing a push path until the workflow conflict is resolved."
-        : "We should pull or rebase, resolve any conflicts, then push.",
-    ].join(" ")
+      recovering ? "" : "We should pull or rebase, resolve any conflicts, then push.",
+    ]
+      .join(" ")
+      .trimEnd()
   }
   if (ahead > 0) {
-    const guidance = branchPolicyConflict ? "" : ` We should push ${thisThese(ahead, "commit")}.`
+    const guidance = recovering ? "" : ` We should push ${thisThese(ahead, "commit")}.`
     return ` ${plural(ahead, "commit")} not yet pushed.${guidance}`
   }
   if (behind > 0) {
-    return ` ${plural(behind, "commit")} behind remote. We should pull or rebase before pushing.`
+    return ` ${plural(behind, "commit")} behind remote.${recovering ? "" : " We should pull or rebase before pushing."}`
   }
   return ""
 }
@@ -115,9 +161,6 @@ function normalizeGitContextLineOptions(
 function describeBranchWorkflow(options: GitContextLineOptions): string {
   const defaultBranch = options.defaultBranch ?? "the default branch"
 
-  if (hasBranchPolicyConflict(options)) {
-    return BRANCH_POLICY_CONFLICT_MESSAGE
-  }
   if (options.trunkMode) {
     return (
       `Project trunk mode is authoritative: keep work on ${defaultBranch} and push directly when ready. ` +
@@ -135,23 +178,10 @@ function describeCollaborationPolicy(options: GitContextLineOptions): string {
   return collaborationMode === "auto" ? "" : `Collaboration mode: ${collaborationMode}.`
 }
 
-function describeTrunkBranchMismatch(branch: string, options: GitContextLineOptions): string {
-  if (
-    options.trunkMode &&
-    branch !== "(detached)" &&
-    options.defaultBranch &&
-    branch !== options.defaultBranch
-  ) {
-    return `Current branch is ${branch}; trunk mode expects ${options.defaultBranch}.`
-  }
-  return ""
-}
-
-function describeWorkflowPolicy(branch: string, options: GitContextLineOptions): string {
+function describeWorkflowPolicy(options: GitContextLineOptions, recovery: string | null): string {
   const parts = [
-    describeBranchWorkflow(options),
+    recovery ?? describeBranchWorkflow(options),
     describeCollaborationPolicy(options),
-    describeTrunkBranchMismatch(branch, options),
   ].filter(Boolean)
 
   return parts.length > 0 ? ` ${parts.join(" ")}` : ""
@@ -183,13 +213,19 @@ export function buildGitContextLine(
     return `HEAD is detached.${files} ${DETACHED_HEAD_WARNING}`
   }
 
+  const recovery = branchRecoveryAdvice(branch, options, uncommitted > 0 || ahead > 0)
   let line = `On branch ${branch}`
-  line += describeUpstream(upstream, upstreamGone)
-  line += describeWorkingTree(uncommitted, options.peerOnlyChanges, options.peerOwnedChanges)
-  line += describeSyncState(ahead, behind, hasBranchPolicyConflict(options))
+  line += describeUpstream(upstream, upstreamGone, !!recovery)
+  line += describeWorkingTree(
+    uncommitted,
+    options.peerOnlyChanges,
+    options.peerOwnedChanges,
+    !!recovery
+  )
+  line += describeSyncState(ahead, behind, !!recovery)
   line += describeUnpushedCommitSummaries(ahead, unpushedCommitSummaries)
 
-  line += describeWorkflowPolicy(branch, options)
+  line += describeWorkflowPolicy(options, recovery)
 
   return line
 }
@@ -197,18 +233,11 @@ export function buildGitContextLine(
 function describeBranchStateUncommitted(
   branch: string,
   uncommitted: number,
-  effective: BranchStateSettings,
-  branchPolicyConflict: boolean
+  effective: BranchStateSettings
 ): string {
   if (uncommitted <= 0) return ""
-  if (branchPolicyConflict) {
-    return `We should preserve these ${plural(uncommitted, "uncommitted file")} while resolving the workflow conflict.`
-  }
   if (effective.trunkMode) {
     return `We should commit these ${plural(uncommitted, "uncommitted file")} directly to ${branch} with /commit; trunk mode is active.`
-  }
-  if (effective.strictNoDirectMain && (branch === "main" || branch === "master")) {
-    return `We should move these ${plural(uncommitted, "uncommitted file")} onto a feature branch and open a PR; strictNoDirectMain is enabled on ${branch}.`
   }
   return `We should commit these ${plural(uncommitted, "uncommitted file")} with /commit before switching branches or stopping.`
 }
@@ -216,10 +245,9 @@ function describeBranchStateUncommitted(
 function describeBranchStateAhead(
   branch: string,
   ahead: number,
-  effective: BranchStateSettings,
-  branchPolicyConflict: boolean
+  effective: BranchStateSettings
 ): string {
-  if (ahead <= 0 || branchPolicyConflict) return ""
+  if (ahead <= 0) return ""
   if (effective.trunkMode) {
     return `We should push ${thisThese(ahead, "commit")} to ${branch} with /push.`
   }
@@ -240,11 +268,11 @@ export function buildBranchStateSystemMessage(
 ): string {
   const { branch, total: uncommitted, ahead, behind } = gitStatus
   if (isDetachedBranch(branch)) return DETACHED_HEAD_WARNING
-  const branchPolicyConflict = hasBranchPolicyConflict(effective)
+  const recovery = branchRecoveryAdvice(branch, effective, uncommitted > 0 || ahead > 0)
+  if (recovery) return recovery
   const parts = [
-    branchPolicyConflict ? BRANCH_POLICY_CONFLICT_MESSAGE : "",
-    describeBranchStateUncommitted(branch, uncommitted, effective, branchPolicyConflict),
-    describeBranchStateAhead(branch, ahead, effective, branchPolicyConflict),
+    describeBranchStateUncommitted(branch, uncommitted, effective),
+    describeBranchStateAhead(branch, ahead, effective),
     describeBranchStateBehind(behind),
   ].filter(Boolean)
 
@@ -302,13 +330,11 @@ export function buildUncommittedReason(
   if (total > 20) reason += `\n  ... and ${total - 20} more file(s)`
   reason += "\n\n"
   reason +=
-    "If any uncommitted changes do not belong to the current agent, use list-agents " +
-    "and send-message to contact the other agents and verify who owns those changes. " +
-    "If no owner can be found after checking, proceed with the commit. " +
-    "If an owner is found, prompt that agent to commit their changes.\n\n"
+    "Review git status --short and git diff to confirm ownership. Preserve peer and unidentified changes in place. " +
+    "Once on a permitted branch, use /commit only for paths you have verified are yours.\n\n"
 
   if (behind > 0) {
-    reason += `Note: branch '${branch}' is also ${behind} commit(s) behind '${upstream}' - after committing you will need to pull before pushing.\n\n`
+    reason += `Branch '${branch}' is also ${behind} commit(s) behind '${upstream}'. Verify tracking before syncing.\n\n`
   }
 
   return reason
@@ -333,8 +359,7 @@ export function describeRemoteState(
   return `Unpushed commits on branch '${branch}': ${ahead} commit(s) ahead of '${upstream}'.\n\n`
 }
 
-export function selectTaskSubject(hasUncommitted: boolean, ahead: number, behind: number): string {
-  if (hasUncommitted && (ahead > 0 || behind > 0)) return "Commit changes and sync with remote"
+export function selectTaskSubject(hasUncommitted: boolean, _ahead: number, behind: number): string {
   if (hasUncommitted) return "Commit uncommitted changes"
   if (behind > 0) return "Pull remote changes before pushing"
   return "Push branch to remote"

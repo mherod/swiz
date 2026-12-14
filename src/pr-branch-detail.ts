@@ -14,6 +14,7 @@ export interface GhPrBranchDetailSource {
   reviews?: Array<{
     state?: string
     author?: { login?: string }
+    submittedAt?: string
     body?: string
   }>
   mergeable?: string
@@ -28,6 +29,7 @@ export interface SyncedPrBranchDetailSource {
 export interface SyncedPrBranchReviewSource {
   state?: string
   user?: { login?: string }
+  submitted_at?: string
   body?: string
 }
 
@@ -37,12 +39,31 @@ function requestedReviewerLogins(reviewers: Array<{ login?: string }> | undefine
     .filter((login): login is string => typeof login === "string" && login.length > 0)
 }
 
+/** Only a strictly later approval by the same reviewer supersedes a change request.
+ * Both GitHub response shapes are accepted. Keep requests when ordering is unknown. */
+export function outstandingChangeRequests<T extends SyncedPrBranchReviewSource>(reviews: T[]): T[] {
+  const approvals = new Map<string, number>()
+  for (const review of reviews) {
+    if (review.state !== "APPROVED") continue
+    const reviewer = review.user?.login?.toLowerCase()
+    const time = Date.parse(review.submitted_at ?? "")
+    if (reviewer && Number.isFinite(time)) {
+      approvals.set(reviewer, Math.max(time, approvals.get(reviewer) ?? -Infinity))
+    }
+  }
+  return reviews.filter((review) => {
+    if (review.state !== "CHANGES_REQUESTED") return false
+    const approved = approvals.get(review.user?.login?.toLowerCase() ?? "")
+    const requested = Date.parse(review.submitted_at ?? "")
+    return approved === undefined || !Number.isFinite(requested) || requested >= approved
+  })
+}
+
 function changesRequestedReviews(
-  reviews: Array<{ state?: string; login?: string; body?: string }>
+  reviews: SyncedPrBranchReviewSource[]
 ): PrBranchDetail["changesRequestedReviews"] {
-  return reviews
-    .filter((review) => review.state === "CHANGES_REQUESTED")
-    .map((review) => ({ login: review.login ?? "", body: review.body?.slice(0, 500) ?? "" }))
+  return outstandingChangeRequests(reviews)
+    .map((review) => ({ login: review.user?.login ?? "", body: review.body?.slice(0, 500) ?? "" }))
     .filter((review) => review.login.length > 0)
 }
 
@@ -55,7 +76,8 @@ export function mapGhPrBranchDetail(source: GhPrBranchDetailSource): PrBranchDet
     changesRequestedReviews: changesRequestedReviews(
       (source.reviews ?? []).map((review) => ({
         state: review.state,
-        login: review.author?.login,
+        user: review.author,
+        submitted_at: review.submittedAt,
         body: review.body,
       }))
     ),
@@ -73,13 +95,7 @@ export function mapSyncedPrBranchDetail(
     reviewDecision: source.reviewDecision ?? "",
     requestedReviewers: requestedReviewerLogins(source.requestedReviewers),
     commentCount: comments?.length ?? 0,
-    changesRequestedReviews: changesRequestedReviews(
-      (reviews ?? []).map((review) => ({
-        state: review.state,
-        login: review.user?.login,
-        body: review.body,
-      }))
-    ),
+    changesRequestedReviews: changesRequestedReviews(reviews ?? []),
     mergeable: source.mergeable ?? "UNKNOWN",
   }
 }

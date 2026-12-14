@@ -11,6 +11,7 @@ import type { SwizHook, SwizHookOutput } from "../src/SwizHook.ts"
 import { buildContextHookOutput, runSwizHookAsMain } from "../src/SwizHook.ts"
 import { toolHookInputSchema } from "../src/schemas.ts"
 import { extractFileEditTargetPaths } from "../src/tool-matchers.ts"
+import { quotePosixShellArg } from "../src/utils/shell-patterns.ts"
 
 const MIN_NET_LINE_LOSS = 50
 const MIN_PCT_LINE_LOSS = 0.5
@@ -66,11 +67,12 @@ async function buildTruncationContext(filePath: string, cwd: string): Promise<st
   if (!lineLoss) return null
 
   const pctStr = Math.round(lineLoss.pctLoss * 100)
+  const path = quotePosixShellArg(absolutePath)
   return [
     `${basename(filePath)} lost ${lineLoss.netLoss} lines after this edit (${pctStr}% reduction: ${lineLoss.headLines} → ${currentLines} lines).`,
     `This matches the file-edit silent truncation pattern. Verify the file is complete before committing.`,
-    `Run: \`wc -l "${absolutePath}"\` and compare against the expected size.`,
-    `If the file was unintentionally truncated, recover with: \`git checkout HEAD -- "${absolutePath}"\` and re-apply the intended change.`,
+    `Compare the file with HEAD using \`git diff HEAD -- ${path}\`. Check staged edits separately with \`git diff --cached -- ${path}\`.`,
+    "If the loss was accidental, use the last full read and the diffs to put back only the missing lines. Preserve other edits, including uncommitted work.",
   ].join("\n")
 }
 

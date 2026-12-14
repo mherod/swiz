@@ -36,13 +36,13 @@ export function trunkModeGuidance(
       `New work: use the default branch (\`${branch}\`) in the primary checkout. ` +
       `Preserve unrelated or peer work before switching; do not carry it onto another branch.\n` +
       `  git switch ${branchArg}\n` +
-      `Implement and verify the change, commit on \`${branch}\`, then push directly:\n` +
-      `  git push origin ${branchArg}\n` +
+      `Verify the change and use /commit on \`${branch}\`. Use /push to confirm tracking and authorization.\n` +
+      `For a verified origin, use swiz push-wait origin ${branchArg} during cooldown or git push origin ${branchArg} when direct pushes are permitted.\n` +
       `Do not create a feature branch or a new PR.\n\n` +
       `Existing work only: reuse a verified branch for recovery or to finish an existing PR:\n` +
       `  git switch <existing-branch>\n` +
       (allowWorktrees ? `  git worktree add <path> <existing-branch>\n` : `${worktreeRecovery}\n`) +
-      `For an existing PR, update its branch and PR; merge it when ready, then resume trunk work on \`${branch}\`.\n` +
+      `For an existing PR, update its branch and PR to resolve any requested changes. Use /pr-qa-and-merge for an authorized merge, then resume trunk work on \`${branch}\`.\n` +
       (allowWorktrees
         ? `For review of a remote PR branch, fetch it as a local branch, then add the worktree on it:\n` +
           `  git fetch origin <existing-PR-branch>:<existing-PR-branch>\n` +

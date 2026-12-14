@@ -127,7 +127,9 @@ describe("pretooluse-branch-intent-gate", () => {
       const tp = await makeTranscript(repo, [skillLine("work-on-issue")])
       const result = await runHook({ cwd: repo, toolName: "Edit", transcriptPath: tp })
       expect(result.reason).toContain("existing-work check")
-      expect(result.reason).toContain("TaskUpdate")
+      expect(result.reason).toContain("assistant message")
+      expect(result.reason).toContain("git branch --show-current")
+      expect(result.reason).not.toContain("$(")
     })
 
     test("allows Edit when workflow evidence is from an older user turn", async () => {
@@ -259,16 +261,34 @@ describe("pretooluse-branch-intent-gate", () => {
       expect(result.decision).toBeUndefined()
     })
 
-    test("allows git branch listing without declaration", async () => {
+    test.each([
+      "git branch --show-current",
+      "git branch --list 'issue-*'",
+      "git branch --contains HEAD",
+      "git branch --points-at HEAD",
+      "gh pr list --state open --head $(git branch --show-current)",
+      "git branch -r --list '*issue*'",
+    ])("allows discovery without declaration for %s", async (command) => {
       const repo = await makeRepo()
       const tp = await makeTranscript(repo, [skillLine("work-on-issue")])
       const result = await runHook({
         cwd: repo,
         toolName: "Bash",
-        command: "git branch -r --list '*issue*'",
+        command,
         transcriptPath: tp,
       })
       expect(result.decision).toBeUndefined()
+    })
+
+    test("still requires a declaration when discovery precedes branch creation", async () => {
+      const repo = await makeRepo()
+      const result = await runHook({
+        cwd: repo,
+        toolName: "Bash",
+        command: "git branch --show-current && git branch feature",
+        transcriptPath: await makeTranscript(repo, [skillLine("work-on-prs")]),
+      })
+      expect(result.decision).toBe("deny")
     })
 
     test("allows gh issue view without declaration", async () => {

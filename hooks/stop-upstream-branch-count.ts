@@ -27,7 +27,7 @@ async function evaluate(input: StopHookInput): Promise<SwizHookOutput> {
   const branches = raw
     .split("\n")
     .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.includes("->"))
+    .filter((l) => l.startsWith("origin/") && !l.includes("->"))
 
   const count = branches.length
   if (count <= BRANCH_LIMIT) return {}
@@ -40,10 +40,9 @@ async function evaluate(input: StopHookInput): Promise<SwizHookOutput> {
     skillAdvice(
       "prune-branches",
       "Use the /prune-branches skill to clean up merged and unused branches.",
-      `Prune stale branches:\n` +
-        `  git fetch --prune\n` +
-        `  git branch -r --merged origin/main | grep -v "origin/main" | ` +
-        `sed 's|^\\s*origin/||' | xargs -I{} git push origin --delete {}`
+      "Refresh tracking refs with `git fetch origin --prune`, then inspect `git branch -r` and `gh pr list --state open`. " +
+        "Check each candidate against the actual integration base. Keep protected, active and peer-owned branches. " +
+        "Only prune confirmed merged branches you are authorized to remove. If none qualify, report the remaining count and why."
     )
 
   return blockStopObj(reason)

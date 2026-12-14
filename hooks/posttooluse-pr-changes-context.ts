@@ -17,7 +17,7 @@ import {
   isDefaultBranch,
   isGitHubRemote,
 } from "../src/git-helpers.ts"
-import type { PrBranchDetail } from "../src/pr-branch-detail.ts"
+import { outstandingChangeRequests, type PrBranchDetail } from "../src/pr-branch-detail.ts"
 import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import {
   postToolUseAdditionalContext,
@@ -36,7 +36,7 @@ import {
   getRepoNameWithOwner,
 } from "../src/utils/git-utils.ts"
 
-type Review = { state: string; user: { login: string }; body?: string }
+type Review = { state: string; user: { login: string }; body?: string; submitted_at?: string }
 type ChangesRequestedReview = { login: string; body?: string }
 
 interface PrCheckoutContext {
@@ -96,9 +96,10 @@ async function resolveChangesRequested(
 
   const reviews = await ghJson<Review[]>(["api", `repos/${repo}/pulls/${prNumber}/reviews`], cwd)
   if (!reviews) return null
-  return reviews
-    .filter((review) => review.state === "CHANGES_REQUESTED")
-    .map((review) => ({ login: review.user.login, body: review.body }))
+  return outstandingChangeRequests(reviews).map((review) => ({
+    login: review.user.login,
+    body: review.body,
+  }))
 }
 
 function buildChangesRequestedContext(
