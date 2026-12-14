@@ -296,30 +296,25 @@ async function buildQualityBlockReason(
     // Not a git repo or detached HEAD — skip branch-specific guidance.
   }
 
-  const defaultBranch = await getDefaultBranch(cwd)
-  const onDefault = currentBranch !== "" && isDefaultBranch(currentBranch, defaultBranch)
+  if (!currentBranch) {
+    return `${reason}\n\n${formatActionPlan([
+      "Fix all lint and typecheck errors",
+      "Check git status --short --branch before moving HEAD. Preserve your edits and any detached commits first.",
+    ])}`
+  }
 
-  if (trunkMode || onDefault) {
-    const branchName = currentBranch || defaultBranch
+  const defaultBranch = await getDefaultBranch(cwd)
+  if (trunkMode || isDefaultBranch(currentBranch, defaultBranch)) {
     return `${reason}\n\n${formatActionPlan(
-      ["Fix all lint and typecheck errors", "Commit the fixes", `Push to \`${branchName}\``],
-      { header: `You are on \`${branchName}\`.` }
+      ["Fix all lint and typecheck errors", "Commit the fixes", `Push to \`${currentBranch}\``],
+      { header: `You are on \`${currentBranch}\`.` }
     )}`
   }
 
-  if (currentBranch) {
-    const steps = await buildFeatureBranchSteps(currentBranch, defaultBranch, isSolo, cwd)
-    return `${reason}\n\n${formatActionPlan(steps, {
-      header: `You are on feature branch \`${currentBranch}\` (default: \`${defaultBranch}\`).`,
-    })}`
-  }
-
-  return `${reason}\n\n${formatActionPlan([
-    "Fix all issues",
-    "Commit your fixes",
-    "If in detached HEAD, save work to a new branch: `git switch -c <name>`",
-    "Push changes before stopping",
-  ])}`
+  const steps = await buildFeatureBranchSteps(currentBranch, defaultBranch, isSolo, cwd)
+  return `${reason}\n\n${formatActionPlan(steps, {
+    header: `You are on feature branch \`${currentBranch}\` (default: \`${defaultBranch}\`).`,
+  })}`
 }
 
 async function runQualityScriptsFailFast(

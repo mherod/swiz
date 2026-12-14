@@ -5,207 +5,26 @@
  * Exported for composition with stop-ship-checklist.
  */
 
-import { stat } from "node:fs/promises"
-import { resolve } from "node:path"
 import { formatActionPlan } from "../../src/action-plan.ts"
-import { git } from "../../src/git-helpers.ts"
 import type { SwizHookOutput } from "../../src/SwizHook.ts"
 import type { StopHookInput } from "../../src/schemas.ts"
-import { type StopAction, stopActionId, withStopAction } from "../../src/stop-actions.ts"
+import { withStopAction } from "../../src/stop-actions.ts"
 import { stopContinuationModeForHook } from "../../src/stop-continuation.ts"
 import { blockStopObj } from "../../src/utils/hook-response.ts"
 import {
   appendSessionFileOwnershipContext,
   buildOwnershipHoldReason,
-  resolvePeerHeldFiles,
 } from "../../src/utils/session-file-ownership.ts"
 import { createSessionTask } from "../../src/utils/session-task-io.ts"
-import { buildCommitSteps, buildGitWorkflowSections } from "./action-plan.ts"
+import { buildCommitSteps, buildDetachedSteps, buildGitWorkflowSections } from "./action-plan.ts"
 import { detectBackgroundPush } from "./background-push-detector.ts"
 import { resolveGitContext } from "./context.ts"
+import { collectDetachedWorktreeStop } from "./detached-recovery.ts"
 import { buildCommitStopAction, buildGitStopAction } from "./next-action.ts"
 import { isPushCooldownActive, markPushPrompted } from "./push-cooldown-validator.ts"
 import { buildTaskDesc, describeRemoteState, selectTaskSubject } from "./remote-state-validator.ts"
 import type { GitContext, GitWorkflowCollectResult } from "./types.ts"
 import { buildUncommittedReason } from "./uncommitted-changes-validator.ts"
-
-interface DetachedMainWorktree {
-  path: string
-  commit: string
-}
-
-/** Which checkout is detached: the repository's main worktree, or the session's own worktree. */
-type DetachedWorktreeRole = "main" | "current"
-
-/** A git operation that legitimately detaches HEAD and must be finished, not switched away from. */
-type DetachedHeadOperation = "rebase" | "bisect"
-
-interface DetachedWorktree extends DetachedMainWorktree {
-  role: DetachedWorktreeRole
-  operation: DetachedHeadOperation | null
-}
-
-function parseDetachedMainWorktree(porcelain: string): DetachedMainWorktree | null {
-  const mainWorktree = porcelain.split("\0\0", 1)[0]
-  if (!mainWorktree) return null
-
-  const fields = mainWorktree.split("\0")
-  if (!fields.includes("detached")) return null
-
-  const path = fields.find((field) => field.startsWith("worktree "))?.slice("worktree ".length)
-  const commit = fields.find((field) => field.startsWith("HEAD "))?.slice("HEAD ".length)
-  if (!path || !commit) return null
-
-  return { path, commit }
-}
-
-/** The session's own worktree when its HEAD is detached (symbolic-ref fails, HEAD resolves). */
-async function findDetachedCurrentWorktree(cwd: string): Promise<DetachedMainWorktree | null> {
-  if (await git(["symbolic-ref", "-q", "HEAD"], cwd)) return null
-  const [commit, path] = await Promise.all([
-    git(["rev-parse", "--verify", "-q", "HEAD"], cwd),
-    git(["rev-parse", "--show-toplevel"], cwd),
-  ])
-  if (!commit || !path) return null
-  return { path, commit }
-}
-
-const OPERATION_MARKERS: ReadonlyArray<readonly [DetachedHeadOperation, string]> = [
-  ["rebase", "rebase-merge"],
-  ["rebase", "rebase-apply"],
-  ["bisect", "BISECT_LOG"],
-]
-
-/** Rebase and bisect state live in the per-worktree git dir, so resolve each marker there. */
-async function detectDetachedHeadOperation(
-  worktree: string
-): Promise<DetachedHeadOperation | null> {
-  for (const [operation, marker] of OPERATION_MARKERS) {
-    const markerPath = await git(["rev-parse", "--git-path", marker], worktree)
-    if (!markerPath) continue
-    const present = await stat(resolve(worktree, markerPath)).then(
-      () => true,
-      () => false
-    )
-    if (present) return operation
-  }
-  return null
-}
-
-async function findDetachedWorktree(cwd: string): Promise<DetachedWorktree | null> {
-  const main = parseDetachedMainWorktree(await git(["worktree", "list", "--porcelain", "-z"], cwd))
-  const state = main ?? (await findDetachedCurrentWorktree(cwd))
-  if (!state) return null
-  return {
-    ...state,
-    role: main ? "main" : "current",
-    operation: await detectDetachedHeadOperation(state.path),
-  }
-}
-
-function detachedRecoverySteps(state: DetachedWorktree): [string, string[]] {
-  const label = state.role === "main" ? "the main worktree" : "this worktree"
-  const open = `Open ${label} at ${state.path}`
-  if (state.operation === "rebase") {
-    return [
-      `Finish the rebase in progress in ${label}:`,
-      [
-        open,
-        "Resolve any conflicts, stage them, then: git rebase --continue",
-        "Or return to the original branch: git rebase --abort",
-        "Verify the result: git status --short --branch",
-      ],
-    ]
-  }
-  if (state.operation === "bisect") {
-    return [
-      `End the bisect in progress in ${label}:`,
-      [
-        open,
-        "Record the result you need, then: git bisect reset",
-        "Verify the result: git status --short --branch",
-      ],
-    ]
-  }
-  const shortCommit = state.commit.slice(0, 12)
-  return [
-    `Reattach ${label} HEAD:`,
-    [
-      open,
-      `If the detached commit must be preserved: git switch -c <branch> ${shortCommit}`,
-      "Otherwise switch to the intended existing branch: git switch <branch>",
-      "Verify the result: git status --short --branch",
-    ],
-  ]
-}
-
-function detachedSummary(state: DetachedWorktree): string {
-  const shortCommit = state.commit.slice(0, 12)
-  const operation = state.operation ? ` (${state.operation} in progress)` : ""
-  if (state.role === "main") {
-    return (
-      `The main Git worktree is on a detached HEAD at ${shortCommit}${operation}.\n\n` +
-      `Main worktree: ${state.path}\n\n` +
-      "Stop is blocked until the main worktree is attached to a branch."
-    )
-  }
-  return (
-    `The current Git worktree is on a detached HEAD at ${shortCommit}${operation}.\n\n` +
-    `Worktree: ${state.path}\n\n` +
-    "Stop is blocked until this worktree is attached to a branch."
-  )
-}
-
-function detachedAction(state: DetachedWorktree, hold: string): StopAction {
-  const operation = state.operation ? ` during a ${state.operation}` : ""
-  const commit = state.commit.slice(0, 12)
-  const reason = `Detached HEAD at ${commit}${operation} in the ${state.role} worktree ${state.path}.`
-  const recovery = {
-    rebase: "Resolve the conflicts in this worktree before running git rebase --continue.",
-    bisect: "Record the bisect result before ending the search with git bisect reset.",
-    detached: "Preserve the detached commit before reattaching HEAD to the intended branch.",
-  }
-  return {
-    id: stopActionId(state.path, "detached", commit),
-    kind: "recovery",
-    title: "Inspect the detached worktree",
-    reason,
-    instruction: hold
-      ? "Leave the checkout untouched until file ownership is confirmed and peer edits are safe."
-      : recovery[state.operation ?? "detached"],
-    doneWhen: "The worktree is attached to a branch.",
-  }
-}
-
-async function collectDetachedWorktreeStop(
-  input: StopHookInput
-): Promise<GitWorkflowCollectResult | null> {
-  const cwd = input.cwd
-  if (!cwd?.trim()) {
-    const reason = buildOwnershipHoldReason({ known: false, reason: "missing-cwd" })
-    return {
-      kind: "hookOutput",
-      output: { ...blockStopObj(reason), reason },
-    }
-  }
-  const state = await findDetachedWorktree(cwd)
-  if (!state) return null
-
-  const ownership = await resolvePeerHeldFiles(state.path, input.session_id)
-  const hold = buildOwnershipHoldReason(ownership)
-
-  return {
-    kind: "block",
-    summary: detachedSummary(state),
-    steps: hold ? [hold] : detachedRecoverySteps(state),
-    action: detachedAction(state, hold),
-    willNeedPush: false,
-    sessionId: input.session_id,
-    cwd: state.path,
-    taskSubject: state.role === "main" ? "Reattach main worktree HEAD" : "Reattach worktree HEAD",
-    taskDesc: `note: ${state.role === "main" ? "main " : ""}worktree ${state.path} detached at ${state.commit}`,
-  }
-}
 
 /**
  * Check for push cooldown or in-flight push.
@@ -317,16 +136,13 @@ async function collectGitWorkflowStopAfterDetachedCheck(
     hookPayload: input as Record<string, unknown>,
     ownership: ctx.ownership,
   })
-  if (unresolvedUpstream) {
+  if (unresolvedUpstream && branch !== "(detached)") {
     steps.push(
       "Inspect upstream tracking with git branch -vv and resolve the missing upstream before stopping."
     )
   }
-  if (branch === "(detached)" && steps.length === 0) {
-    steps.push("Inspect the detached worktree and its ownership before choosing a recovery branch.")
-  }
 
-  const willNeedPush = ahead > 0 || (hasUncommitted && hasRemote)
+  const willNeedPush = branch !== "(detached)" && (ahead > 0 || (hasUncommitted && hasRemote))
   const taskSubject = selectTaskSubject(hasUncommitted, ahead, behind)
   const taskDesc = buildTaskDesc({ cwd, hasUncommitted, branch, upstream, behind, ahead })
 
@@ -376,8 +192,12 @@ async function evaluateUncommittedChanges(input: StopHookInput): Promise<SwizHoo
   let steps: ReturnType<typeof buildGitWorkflowSections>
   if (ctx.ownership.known) {
     reason = appendSessionFileOwnershipContext(reason, ctx.ownership.ownership)
-    const [header, subSteps] = buildCommitSteps(input, ctx.ownership.ownership)
-    steps = [header, ...subSteps]
+    if (ctx.gitStatus.branch === "(detached)") {
+      steps = buildDetachedSteps(ctx.ownership.ownership)
+    } else {
+      const [header, subSteps] = buildCommitSteps(input, ctx.ownership.ownership)
+      steps = [header, ...subSteps]
+    }
   } else {
     steps = [buildOwnershipHoldReason(ctx.ownership)]
   }

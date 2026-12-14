@@ -2,6 +2,7 @@ import { dirname, resolve } from "node:path"
 import { resolveShellCwd } from "../cwd.ts"
 import type { ToolHookInput } from "../schemas.ts"
 import { extractFileEditTargetPaths, isCodeChangeTool, isShellTool } from "../tool-matchers.ts"
+import { detachedRecovery, rescueTagCommand } from "./detached-head-recovery.ts"
 import { readWorktreeHead, resolveGitRepository, type WorktreeHead } from "./git-checkout.ts"
 import { splitHeredocBodies } from "./shell-heredocs.ts"
 import {
@@ -69,22 +70,10 @@ function linkedTarget(args: string[], cwd: string, before: boolean): Target | nu
   return null
 }
 
-function listsRefs({ subcommand, args }: ParsedGitInvocationTokens): boolean {
-  if (subcommand !== "branch" && subcommand !== "tag") return false
-  return (
-    args.length === 0 ||
-    args.some((arg) =>
-      /^(?:--(?:contains|points-at)(?:=|$)|--list$|--show-current$|-l$)/.test(arg)
-    ) ||
-    (subcommand === "branch" && args.every((arg) => /^-[arv]+$/.test(arg)))
-  )
-}
-
 async function shellTarget(segment: string, cwd: string, before: boolean): Promise<Target | null> {
   if (!segment.trim() || isReadOnlyInspectionCommand(segment)) return null
   const invocation = parseGitInvocationTokens(segment)
   if (!invocation) return { cwd, detaching: false }
-  if (listsRefs(invocation)) return null
   const target = invocation.globalArgs.some((arg) =>
     /^-C|^--(?:git-dir|work-tree)(?:=|$)/.test(arg)
   )
@@ -113,17 +102,23 @@ async function toolTargets(input: ToolHookInput, before: boolean): Promise<Targe
   return targets
 }
 
-function preservationAdvice(head: WorktreeHead, before: boolean, cwd: string): string {
-  const sha = head.commit?.slice(0, 12)
-  const where = head.workTree === cwd ? "" : ` in ${JSON.stringify(head.workTree)}`
+export async function preservationAdvice(
+  head: WorktreeHead,
+  before: boolean,
+  input: ToolHookInput
+): Promise<string> {
+  if (!head.commit) return ""
+  const sha = head.commit.slice(0, 12)
+  const where = head.workTree === input.cwd ? "" : ` in ${JSON.stringify(head.workTree)}`
   const location = `Detached HEAD at ${sha}${where}.`
   if (head.operation) {
     return `${location} A ${head.operation} is in progress. Check \`git status\` and finish that operation before starting unrelated work. Leave the checkout in place.`
   }
+  const route = await detachedRecovery(head.workTree, head.commit, input)
   const advice = before
-    ? "New commits won't advance a branch. Before moving HEAD, preserve needed commits on a branch or tag."
-    : `Check \`git branch -a --contains HEAD\`. If needed, keep this commit on a permitted branch or local tag (\`git tag rescue-${sha} ${sha}\`).`
-  return `${location} ${advice} Check \`git status --short --branch\` and separately save your staged, unstaged and untracked changes. Leave peer files untouched.`
+    ? "New commits won't advance a branch. Before moving HEAD, preserve needed commits on a permitted branch or local tag."
+    : `Check \`git branch -a --contains HEAD\` and \`git tag --points-at HEAD\`. If needed, preserve this commit with \`${rescueTagCommand(head.commit)}\`.`
+  return `${location} ${advice} Check \`git status --short --branch\` and preserve staged, unstaged and untracked changes. Use /commit only for your own edits. ${route.next}`
 }
 
 /** Inspect actual worktrees on both sides of a call, including immediately after a detached commit. */
@@ -133,12 +128,16 @@ export async function detachedHeadToolContext(
 ): Promise<string> {
   if (!input.cwd?.trim()) return ""
   const messages = new Set<string>()
+  const seen = new Set<string>()
   for (const { cwd, detaching } of await toolTargets(input, before)) {
     const head = await readWorktreeHead(cwd)
-    if (head?.commit) messages.add(preservationAdvice(head, before, input.cwd))
-    else if (before && head && detaching) {
+    if (head?.commit) {
+      if (seen.has(head.workTree)) continue
+      seen.add(head.workTree)
+      messages.add(await preservationAdvice(head, before, input))
+    } else if (before && head && detaching) {
       messages.add(
-        "This command can leave a detached HEAD. Check `git status --short --branch` and preserve local changes first. For inspection, prefer `git show <revision>`. Use a branch for new work."
+        "This command can leave a detached HEAD. Check `git status --short --branch` and preserve local changes first. For inspection, prefer `git show <revision>`. Use the project’s permitted branch for new work."
       )
     }
   }

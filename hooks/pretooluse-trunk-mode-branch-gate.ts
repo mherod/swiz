@@ -21,8 +21,10 @@ import {
 import { shellHookInputSchema } from "../src/schemas.ts"
 import { readProjectSettings, readProjectState } from "../src/settings.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
+import { preservationAdvice } from "../src/utils/detached-head-context.ts"
 import {
   checkoutCreatesImplicitBranch,
+  readWorktreeHead,
   resolveGitRepository,
   resolveTrunkGitRepository,
 } from "../src/utils/git-checkout.ts"
@@ -36,9 +38,24 @@ import {
 import { parseGitInvocationTokens, splitShellSegments } from "../src/utils/shell-patterns.ts"
 import { trunkModeGuidance } from "../src/utils/trunk-mode-guidance.ts"
 
-function denyPrCreateWhenTrunk(command: string, defaultBranch: string): SwizHookOutput | null {
+/** A denial hides other tool context. Keep the actual checkout's recovery path visible. */
+async function checkoutGuidance(cwd: string, caller: string, defaultBranch: string) {
+  const head = await readWorktreeHead(cwd).catch(() => null)
+  if (!head?.commit) return trunkModeGuidance(defaultBranch)
+  const advice = await preservationAdvice(head, false, {
+    cwd: caller,
+    _effectiveSettings: { trunkMode: true },
+  })
+  return { summary: `Trunk mode. ${advice}`, workflow: advice }
+}
+
+async function denyPrCreateWhenTrunk(
+  command: string,
+  cwd: string,
+  defaultBranch: string
+): Promise<SwizHookOutput | null> {
   if (!GH_PR_CREATE_RE.test(command)) return null
-  const guidance = trunkModeGuidance(defaultBranch)
+  const guidance = await checkoutGuidance(cwd, cwd, defaultBranch)
   return preToolUseDenyWithSystemMessage(
     `Trunk mode kept the repository on its direct-delivery path; no pull request was created.\n\n` +
       guidance.workflow +
@@ -127,11 +144,10 @@ async function denyPrCheckoutWhenTrunk(
 
 function denyBranchChangesWhenTrunk(
   changes: GitBranchChange[],
-  defaultBranch: string
+  guidance: ReturnType<typeof trunkModeGuidance>
 ): SwizHookOutput | null {
   for (const change of changes) {
     const target = change.target ? `\n\nAttempted branch: \`${change.target}\`` : ""
-    const guidance = trunkModeGuidance(defaultBranch)
     return preToolUseDenyWithSystemMessage(
       `Trunk mode left branch state unchanged. No branch was created, copied, renamed, or reset.` +
         target +
@@ -179,7 +195,7 @@ async function selectTrunkModeDenial(
   projectState: string | null,
   runtime: TrunkModeBranchGateRuntime
 ): Promise<SwizHookOutput | null> {
-  const prCreate = denyPrCreateWhenTrunk(request.command, defaultBranch)
+  const prCreate = await denyPrCreateWhenTrunk(request.command, request.cwd, defaultBranch)
   if (prCreate) return prCreate
 
   return await denyPrCheckoutWhenTrunk(
@@ -221,7 +237,8 @@ async function evaluateGitBranchChanges(
       changes.push({ kind: "create", target: null })
     }
     if (changes.length > 0) {
-      return denyBranchChangesWhenTrunk(changes, await runtime.getDefaultBranch(cwd))
+      const guidance = await checkoutGuidance(cwd, request.cwd, await runtime.getDefaultBranch(cwd))
+      return denyBranchChangesWhenTrunk(changes, guidance)
     }
   }
   return null

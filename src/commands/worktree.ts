@@ -1,4 +1,4 @@
-import { readdir, realpath } from "node:fs/promises"
+import { realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import { getCollaborationModePolicy } from "../collaboration-policy.ts"
 import { getGitClient } from "../git/client.ts"
@@ -6,49 +6,17 @@ import { isPathInsideRoot } from "../session-edit-identity.ts"
 import { settingsStore } from "../settings.ts"
 import type { Command } from "../types.ts"
 import { getDefaultBranch } from "../utils/git-utils.ts"
+import {
+  checkCheckout,
+  gitAt,
+  listWorktrees,
+  removalProblem,
+  type Worktree,
+} from "../utils/git-worktree-state.ts"
 import { quotePosixShellArg } from "../utils/shell-patterns.ts"
-
-interface Worktree {
-  path: string
-  head: string
-  branch?: string
-  bare: boolean
-  prunable: boolean
-  locked: boolean
-}
 
 const usage =
   "swiz worktree list | swiz worktree mainline <path> [--apply] | swiz worktree remove <path> [--apply]"
-
-async function gitAt(path: string, ...args: string[]): Promise<string> {
-  const result = await getGitClient().run(["-C", path, ...args])
-  if (result.exitCode !== 0)
-    throw new Error(result.stderr.trim() || result.stdout.trim() || `Git failed in ${path}`)
-  return result.stdout
-}
-
-/** Git always reports the primary checkout first. NUL delimiters preserve unusual paths. */
-async function listWorktrees(cwd: string): Promise<Worktree[]> {
-  const raw = await gitAt(cwd, "worktree", "list", "--porcelain", "-z")
-  return raw
-    .split("\0\0")
-    .filter(Boolean)
-    .map((entry) => {
-      const fields = entry.split("\0")
-      const value = (prefix: string) =>
-        fields.find((f) => f.startsWith(prefix))?.slice(prefix.length)
-      const path = value("worktree ")
-      if (!path) throw new Error("Git did not report a worktree path.")
-      return {
-        path,
-        head: value("HEAD ") ?? "",
-        branch: value("branch refs/heads/"),
-        bare: fields.includes("bare"),
-        prunable: fields.some((f) => /^prunable(?: |$)/.test(f)),
-        locked: fields.some((f) => /^locked(?: |$)/.test(f)),
-      }
-    })
-}
 
 function describeWorktree(tree: Worktree, index: number): string {
   const label = tree.bare ? "bare" : (tree.branch ?? "detached")
@@ -62,36 +30,6 @@ function describeWorktree(tree: Worktree, index: number): string {
   ]
     .filter(Boolean)
     .join("  ")
-}
-
-const operationMarkers = new Set([
-  "MERGE_HEAD",
-  "CHERRY_PICK_HEAD",
-  "REVERT_HEAD",
-  "BISECT_LOG",
-  "rebase-merge",
-  "rebase-apply",
-  "sequencer",
-])
-
-async function checkCheckout(tree: Worktree, removing = false): Promise<string | null> {
-  const gitDir = await gitAt(tree.path, "rev-parse", "--absolute-git-dir")
-  const files = await readdir(gitDir.trimEnd())
-  if (files.some((file) => operationMarkers.has(file) || (removing && file.endsWith(".lock"))))
-    return `Finish the Git operation in progress in ${tree.path} first.`
-  const status = await gitAt(
-    tree.path,
-    "--no-optional-locks",
-    ...(removing ? ["--no-replace-objects", "-c", "core.fsmonitor=false"] : []),
-    "status",
-    "--porcelain",
-    "--untracked-files=all",
-    "--ignore-submodules=none"
-  )
-  if (status) return `Preserve uncommitted changes in ${tree.path} first.`
-  const head = await gitAt(tree.path, "rev-parse", "--verify", "HEAD")
-  if (head.trim() !== tree.head) return `HEAD changed in ${tree.path}. Preview again.`
-  return null
 }
 
 async function destinationBranch(primary: Worktree, source: Worktree): Promise<string> {
@@ -291,64 +229,6 @@ async function mainline(primary: Worktree, source: Worktree, apply: boolean): Pr
 
   const result = await applyIntegration(primary, source, branch, diverged)
   return [...summary, `${result} The linked worktree is intact.`, removalHint(source)].join("\n")
-}
-
-/** Removing a worktree also discards its private HEAD reflog. */
-async function unreferencedCommit(source: Worktree): Promise<string | null> {
-  const log = await gitAt(
-    source.path,
-    "--no-replace-objects",
-    "reflog",
-    "show",
-    "--no-show-signature",
-    "--format=%H",
-    "HEAD",
-    "--"
-  )
-  const tips = [...new Set(log.split("\n").filter((id) => id && id !== source.head))]
-  // Bound the argument list even for long-lived worktrees.
-  const batchSize = 256
-  for (let start = 0; start < tips.length; start += batchSize) {
-    const missing = await gitAt(
-      source.path,
-      "--no-replace-objects",
-      "rev-list",
-      "-1",
-      ...tips.slice(start, start + batchSize),
-      "--not",
-      "--all",
-      "--"
-    )
-    if (missing.trim()) return missing.trim()
-  }
-  return null
-}
-
-async function removalProblem(primary: Worktree, source: Worktree): Promise<string | null> {
-  if (source.locked) return `The linked checkout at ${source.path} is locked.`
-  const ancestry = await getGitClient().run([
-    "-C",
-    primary.path,
-    "--no-replace-objects",
-    "merge-base",
-    "--is-ancestor",
-    source.head,
-    primary.head,
-  ])
-  if (ancestry.exitCode === 1)
-    return `The linked checkout has unmerged commits. Preview them with swiz worktree mainline ${quotePosixShellArg(source.path)}.`
-  if (ancestry.exitCode !== 0)
-    throw new Error(`Could not verify the linked commit's ancestry. ${ancestry.stderr.trim()}`)
-
-  const missing = await unreferencedCommit(source)
-  if (missing)
-    return `Removal would discard the worktree reflog for unreferenced commit ${missing}. Preserve it on a branch or tag first.`
-
-  // Status and even unforced removal can miss tracked edits hidden by index flags.
-  const entries = await gitAt(source.path, "ls-files", "-v", "-z")
-  if (entries.split("\0").some((entry) => /^[a-zS] /.test(entry)))
-    return "Cannot verify local changes hidden by assume-unchanged or skip-worktree flags."
-  return checkCheckout(source, true)
 }
 
 async function selectCheckouts(cwd: string, target: string, removing: boolean) {

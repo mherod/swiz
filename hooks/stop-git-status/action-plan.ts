@@ -74,14 +74,6 @@ function pushSubStepsForPolicy(
   trunkMode: boolean,
   defaultBranch: string
 ): ActionPlanItem[] {
-  if (branch === "(detached)") {
-    return [
-      "You are in a detached HEAD state. Create a branch to save your work:",
-      "git switch -c <name>",
-      "git push origin <name>",
-    ]
-  }
-
   const onDefault = isDefaultBranch(branch, defaultBranch)
 
   if (trunkMode && onDefault) {
@@ -207,14 +199,11 @@ function buildPushSteps(p: PushStepParams): [string, ActionPlanItem[]] {
     onDefault &&
     !allowsDirectMainCollaborationWorkflow(collabMode)
 
-  const pushHeader =
-    branch === "(detached)"
-      ? "Save your work to a new branch:"
-      : mainBlocked
-        ? `Move commits off '${branch}' to a feature branch:`
-        : ahead > 0
-          ? `Push ${ahead} commit(s) to '${upstream}':`
-          : `Push your committed changes to '${upstream}':`
+  const pushHeader = mainBlocked
+    ? `Move commits off '${branch}' to a feature branch:`
+    : ahead > 0
+      ? `Push ${ahead} commit(s) to '${upstream}':`
+      : `Push your committed changes to '${upstream}':`
   const subSteps: ActionPlanItem[] = []
   if (skillExistsForHookPayload("push", hookPayload ?? {})) {
     subSteps.push("/push — Push to remote with collaboration guard")
@@ -223,9 +212,17 @@ function buildPushSteps(p: PushStepParams): [string, ActionPlanItem[]] {
   return [pushHeader, subSteps]
 }
 
-/**
- * Build complete git workflow action plan based on git state.
- */
+/** A detached checkout has no upstream and may be in the middle of a Git operation. */
+export function buildDetachedSteps(ownership: SessionFileOwnership): ActionPlanItem[] {
+  if (ownership.editedByOthers.length)
+    return [buildOwnershipHoldReason({ known: true, files: ownership.editedByOthers })]
+  return [
+    "Inspect detached HEAD with git status --short --branch and git branch -a --contains HEAD.",
+    "Finish any Git operation in place. Use /commit only for your own edits and preserve the resulting commit before moving HEAD.",
+  ]
+}
+
+/** Build the complete workflow for the current Git state. */
 export function buildGitWorkflowSections(opts: {
   summary: string
   hasUncommitted: boolean
@@ -257,6 +254,7 @@ export function buildGitWorkflowSections(opts: {
 
   if (!resolution.known) return [buildOwnershipHoldReason(resolution)]
   const ownership = resolution.ownership
+  if (branch === "(detached)") return buildDetachedSteps(ownership)
   const steps: ActionPlanItem[] = []
 
   if (hasUncommitted) {

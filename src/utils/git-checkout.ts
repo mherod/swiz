@@ -1,13 +1,14 @@
-import { stat } from "node:fs/promises"
+import { readdir } from "node:fs/promises"
 import { resolve } from "node:path"
 import { getGitClient } from "../git/client.ts"
 import { resolveGitPaths } from "../git-helpers.ts"
+import { worktreeOperation } from "./git-worktree-state.ts"
 import type { ParsedGitInvocationTokens } from "./shell-patterns.ts"
 
 export interface WorktreeHead {
   workTree: string
   commit: string | null
-  operation: "rebase" | "bisect" | null
+  operation: ReturnType<typeof worktreeOperation> | "patch application" | "Git operation"
 }
 
 /** Read the checkout's own HEAD without spawning Git or relying on a cached branch name. */
@@ -23,13 +24,14 @@ export async function readWorktreeHead(cwd: string): Promise<WorktreeHead | null
   if (head.startsWith("ref: ")) return { workTree: paths.workTree, commit: null, operation: null }
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(head)) return null
 
-  // Rebase and bisect can intentionally detach a linked checkout independently of the main one.
-  const [merge, apply, bisect] = await Promise.all(
-    ["rebase-merge", "rebase-apply", "BISECT_LOG"].map((marker) =>
-      stat(resolve(gitDir, marker)).catch(() => null)
-    )
+  // A linked checkout has its own operation state. git am shares the rebase-apply directory.
+  const files = await readdir(gitDir).catch(() => null)
+  let operation: WorktreeHead["operation"] = files ? worktreeOperation(files) : "Git operation"
+  if (
+    files?.includes("rebase-apply") &&
+    (await Bun.file(resolve(gitDir, "rebase-apply/applying")).exists())
   )
-  const operation = merge || apply ? "rebase" : bisect ? "bisect" : null
+    operation = "patch application"
   return { workTree: paths.workTree, commit: head, operation }
 }
 

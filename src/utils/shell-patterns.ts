@@ -750,9 +750,37 @@ function _hasWriteRedirect(segment: string): boolean {
   return unquoted.includes(">")
 }
 
-function _isReadOnlyGit({ subcommand, args }: ParsedGitInvocationTokens): boolean {
+/** Permit only complete listing forms. A bare positional can create a branch or tag. */
+function _isRefListing(subcommand: string, args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === "--list" || arg === "-l") continue
+    if (subcommand === "branch" && /^(?:-[arv]+|--(?:show-current|all|remotes))$/.test(arg))
+      continue
+    const filter = /^--(?:contains|points-at)(?:=(.+))?$/.exec(arg)
+    if (!filter) return false
+    const rev = filter[1] ?? args[++i]
+    if (!rev || !/^(?:HEAD|[a-f0-9]{4,64})$/i.test(rev)) return false
+  }
+  return true
+}
+
+function _isRecoveryInspection({ subcommand, args }: ParsedGitInvocationTokens): boolean {
+  if (subcommand === "branch" || subcommand === "tag") return _isRefListing(subcommand, args)
+  if (subcommand === "symbolic-ref")
+    return (
+      args.at(-1) === "HEAD" &&
+      args.slice(0, -1).every((arg) => ["-q", "--quiet", "--short"].includes(arg))
+    )
+  return subcommand === "reflog" && /^(?:show(?: HEAD)?|HEAD)?$/.test(args.join(" "))
+}
+
+function _isReadOnlyGit(git: ParsedGitInvocationTokens, segment: string): boolean {
+  const { subcommand, args } = git
   const listing = subcommand === "worktree" && args[0] === "list"
-  return (listing || READ_ONLY_GIT_SUBCOMMANDS.has(subcommand)) && !_hasLongFlag(args, "--output")
+  if (listing || READ_ONLY_GIT_SUBCOMMANDS.has(subcommand)) return !_hasLongFlag(args, "--output")
+  // A quoted redirect can be a literal ref name. Do not grant an exemption on stripped argv.
+  return !/[<>]/.test(segment) && _isRecoveryInspection(git)
 }
 
 function _isWorktreeInspection([command, action, path, ...rest]: string[]): boolean {
@@ -764,7 +792,7 @@ function _isWorktreeInspection([command, action, path, ...rest]: string[]): bool
 function _isReadOnlySegment(segment: string): boolean {
   if (_hasWriteRedirect(segment)) return false
   const git = parseGitInvocationTokens(segment)
-  if (git) return _isReadOnlyGit(git)
+  if (git) return _isReadOnlyGit(git, segment)
   const [command, ...args] = tokenizeShellSegment(segment)
   if (command === "swiz") return _isWorktreeInspection(args)
   if (command === "sed") {

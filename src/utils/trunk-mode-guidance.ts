@@ -48,7 +48,8 @@ export function trunkModeGuidance(
           `  git fetch origin <existing-PR-branch>:<existing-PR-branch>\n` +
           `  git worktree add <path> <existing-PR-branch>\n`
         : "") +
-      `Worktrees must stay on a branch; stop is blocked while a worktree HEAD is detached. ` +
+      `Worktrees must stay on a branch unless a clean detached linked checkout is verified as integrated and delivered on trunk. ` +
+      `Preserve detached commits with a local tag before switching. Preview integration with \`swiz worktree mainline <path>\`. ` +
       `Keep Git's dirty-checkout and ownership checks intact.`,
   }
 }

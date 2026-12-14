@@ -864,6 +864,16 @@ Swiz fast-forwards when possible. If both checkouts have new commits, the previe
 
 `swiz worktree mainline <path> --apply` rechecks the current commits and requires two clean checkouts, the primary checkout on the default branch, and a project policy that allows direct integration. Preserve local edits and finish pending Git operations first. Mainlining leaves the linked checkout and branch intact and never pushes.
 
+#### Recover a detached HEAD
+
+Run `git status --short --branch`, `git branch -a --contains HEAD`, and `git tag --points-at HEAD` in the affected checkout. These inspections and the worktree previews are available before task setup. During a rebase or bisect, finish that operation in place.
+
+A tag protects a commit. Save staged, unstaged and untracked edits separately and leave other sessions' files alone. The tool hooks suggest a local rescue tag for an unprotected commit and leave the decision to you.
+
+- **Primary checkout in trunk mode** — Once the work is preserved, switch to the existing default branch if it is free. Review and integrate the saved commits there.
+- **Linked checkout in trunk mode** — Preview `swiz worktree mainline .` from the linked root. After integration, use `/push` from the primary checkout if the project has a remote. The linked checkout can stay detached once Swiz verifies clean checkouts, the commit history, and delivery against the default branch's remote-tracking ref when applicable.
+- **Review required** — Confirm the target and base, attach the work to a feature branch, then open or update its PR.
+
 #### Remove a merged worktree
 
 From the primary checkout, preview cleanup and then apply it explicitly.
