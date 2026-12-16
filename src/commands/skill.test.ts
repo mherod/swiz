@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, onTestFinished, test } from "bun:test"
 import { existsSync } from "node:fs"
 import {
   chmod,
@@ -1286,6 +1286,21 @@ async function waitFor(check: () => Promise<boolean>, timeoutMs: number): Promis
   return await check()
 }
 
+function waitForSkillContents(paths: string[], expected: string) {
+  // Sync moves the previous directory aside before it installs the replacement.
+  const read = (path: string) =>
+    Bun.file(path)
+      .text()
+      .catch((error) => {
+        if (error.code === "ENOENT") return null
+        throw error
+      })
+  return waitFor(async () => {
+    const texts = await Promise.all(paths.map(read))
+    return texts.every((text) => text === expected)
+  }, 5000)
+}
+
 /** Start a watch with a short quiet window; stop() aborts it and returns the captured run. */
 function startSyncWatch(fakeHome: string, quietMs: number, args = ["--from", "gemini"]) {
   const controller = new AbortController()
@@ -1294,12 +1309,13 @@ function startSyncWatch(fakeHome: string, quietMs: number, args = ["--from", "ge
     watchSweepMs: 50,
     watchSignal: controller.signal,
   })
-  return {
-    stop: async () => {
-      controller.abort()
-      return await running
-    },
+  const stop = () => {
+    controller.abort()
+    return running
   }
+  // A failed poll or assertion must still release the in-process command's environment lock.
+  onTestFinished(stop)
+  return { stop }
 }
 
 const OLD_MTIME = "2026-01-01T00:00:00Z"
@@ -1314,7 +1330,7 @@ describe("swiz skill --sync-watch", () => {
     const targetPath = join(fakeHome, ".claude", "skills", skillName, "SKILL.md")
 
     const watch = startSyncWatch(fakeHome, 150)
-    const synced = await waitFor(() => Bun.file(targetPath).exists(), 5000)
+    const synced = await waitForSkillContents([targetPath], "ready\n")
     const { stdout, exitCode } = await watch.stop()
 
     expect(synced).toBe(true)
@@ -1377,10 +1393,7 @@ describe("swiz skill --sync-watch", () => {
     const watch = startSyncWatch(fakeHome, 150)
     await waitFor(() => Bun.file(targetPath).exists(), 5000)
     await writeFile(join(sourceDir, "SKILL.md"), "version two\n")
-    const propagated = await waitFor(
-      async () => (await Bun.file(targetPath).text()) === "version two\n",
-      5000
-    )
+    const propagated = await waitForSkillContents([targetPath], "version two\n")
     const { stdout } = await watch.stop()
 
     expect(propagated).toBe(true)
@@ -1403,10 +1416,7 @@ describe("swiz skill --sync-watch", () => {
     // Let the first pass settle and record its baselines.
     await Bun.sleep(500)
     await writeFile(paths[2]!, "version two\n")
-    const propagated = await waitFor(async () => {
-      const texts = await Promise.all(paths.map((path) => Bun.file(path).text()))
-      return texts.every((text) => text === "version two\n")
-    }, 5000)
+    const propagated = await waitForSkillContents(paths, "version two\n")
     const { stdout } = await watch.stop()
 
     expect(propagated).toBe(true)
@@ -1434,10 +1444,7 @@ describe("swiz skill --sync-watch", () => {
     await Bun.sleep(500)
     // Revert Claude's copy to HEAD, as a session cleaning up the change would.
     await writeFile(claudePath, "version one\n")
-    const reverted = await waitFor(async () => {
-      const texts = await Promise.all(paths.map((path) => Bun.file(path).text()))
-      return texts.every((text) => text === "version one\n")
-    }, 5000)
+    const reverted = await waitForSkillContents(paths, "version one\n")
     await Bun.sleep(600)
     const { stdout } = await watch.stop()
 
