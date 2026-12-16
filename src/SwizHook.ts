@@ -168,7 +168,7 @@ async function emitHookOutputIfNonEmpty(
       delete response.hookSpecificOutput
     }
   }
-  exitWithHookObject(response)
+  exitWithHookObject(response, hook.event)
 }
 
 /** Report unavailable hosted context without granting permission to the command. */

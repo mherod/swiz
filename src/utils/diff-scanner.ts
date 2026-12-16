@@ -66,6 +66,6 @@ export async function runDiffScanStopHook(opts: DiffScanStopHookOptions): Promis
   const data = await Bun.stdin.json()
   const out = await evaluateDiffScanStopHook(opts, data)
   if (hasNonEmptyHookOutput(out)) {
-    exitWithHookObject(out as HookOutput)
+    exitWithHookObject(out as HookOutput, "stop")
   }
 }

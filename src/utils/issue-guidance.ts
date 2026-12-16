@@ -93,7 +93,7 @@ export async function fileFollowUpIssue(
 ): Promise<number | null> {
   const r = await tryFileFollowUpIssue(options, blockReason)
   if (r.status === "blocked") {
-    exitWithHookObject(r.output)
+    exitWithHookObject(r.output, "stop")
   }
   return r.issueNum
 }

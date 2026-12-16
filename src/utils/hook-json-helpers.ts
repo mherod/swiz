@@ -36,7 +36,7 @@ export function extractHookSystemMessagePreview(
 ): string {
   const line =
     text
-      .split("\n")
+      .split(/\r\n?|\n|\u2028|\u2029/)
       .find((candidate) => candidate.trim().length > 0)
       ?.trim() ?? ""
   if (maxLen <= 0) return line

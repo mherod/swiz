@@ -2,6 +2,7 @@
 // Outputs polyglot JSON understood by Claude Code, Cursor, Gemini CLI, and Codex CLI.
 // hook-utils.ts re-exports this module so the ~183 existing importers stay unchanged.
 
+import { limitStopOutputInPlace } from "../dispatch/dispatch-wire.ts"
 import { rephraseHookMessage } from "../hook-message-rephrasing.ts"
 import { isInlineSwizHookRun, SwizHookExit } from "../inline-hook-context.ts"
 import { buildContextHookOutput } from "../SwizHook.ts"
@@ -131,11 +132,13 @@ export function buildDenyPostToolUseOutput(reason: string): HookOutput {
   })
 }
 
-export function exitWithHookObject(obj: HookOutput): never {
+export function exitWithHookObject(obj: HookOutput, eventName?: string): never {
   const safeObj = sanitizeHookOutputForCurrentAgent(obj)
   if (isInlineSwizHookRun()) {
     throw new SwizHookExit(safeObj)
   }
+  // Inline dispatch needs the full report for action selection and diagnostics.
+  if (eventName && /^(?:subagent)?stop$/i.test(eventName)) limitStopOutputInPlace(safeObj)
   process.stdout.write(`${JSON.stringify(safeObj)}\n`)
   process.exit(0)
 }
@@ -151,7 +154,7 @@ export function denyPostToolUse(reason: string): never {
  * so the dispatcher can record cooldowns and merge results with other hooks.
  */
 export function emitContext(eventName: string, context: string): never {
-  exitWithHookObject(buildContextHookOutput(eventName, context))
+  exitWithHookObject(buildContextHookOutput(eventName, context), eventName)
 }
 
 export function blockStopObj(reason: string): HookOutput {
@@ -171,7 +174,7 @@ export function blockStopObj(reason: string): HookOutput {
 
 /** Emit a stop block decision and exit. Appends ACTION_REQUIRED footer. */
 export function blockStop(reason: string): never {
-  exitWithHookObject(blockStopObj(reason))
+  exitWithHookObject(blockStopObj(reason), "stop")
 }
 
 function blockStopRawObj(reason: string) {
@@ -187,7 +190,7 @@ function blockStopRawObj(reason: string) {
 
 /** Emit a raw stop block (no footer appended — caller controls the full reason). */
 export function blockStopRaw(reason: string): never {
-  exitWithHookObject(blockStopRawObj(reason))
+  exitWithHookObject(blockStopRawObj(reason), "stop")
 }
 
 /** Inline SwizHook equivalent of {@link blockStopHumanRequired}. */
@@ -211,5 +214,5 @@ export function blockStopHumanRequiredObj(reason: string): HookOutput {
  * Appends a note to the reason explaining this.
  */
 export function blockStopHumanRequired(reason: string): never {
-  exitWithHookObject(blockStopHumanRequiredObj(reason))
+  exitWithHookObject(blockStopHumanRequiredObj(reason), "stop")
 }

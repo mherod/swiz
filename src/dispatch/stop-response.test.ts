@@ -1,9 +1,58 @@
 import { describe, expect, test } from "bun:test"
 import { stopHookOutputSchema } from "../schemas.ts"
+import { parseValidatedAgentDispatchWireJson } from "./dispatch-zod-surfaces.ts"
 import {
   DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT,
   normalizeStopDispatchResponseInPlace,
 } from "./stop-response.ts"
+
+describe("Stop output line limit", () => {
+  const lines = Array.from({ length: 25 }, (_, index) => `line ${index + 1}`)
+
+  test.each(["stop", "subagentStop"])("caps %s without changing the original report", (event) => {
+    const reason = lines.join("\r\n")
+    const input = { decision: "block", reason, stopReason: reason, systemMessage: reason }
+    const wire = parseValidatedAgentDispatchWireJson(input, event, event, "codex")
+    expect(wire.decision).toBe("block")
+    expect(wire.reason.split("\n")).toEqual([
+      ...lines.slice(0, 18),
+      "… 6 lines omitted …",
+      "line 25",
+    ])
+    expect(wire.stopReason).toBe(wire.reason)
+    expect(wire.systemMessage).toBe(wire.reason)
+    expect(input.reason).toBe(reason)
+  })
+
+  test("counts blank lines and preserves an exact 20-line advisory", () => {
+    const reason = lines.slice(0, 20).join("\r\n")
+    const input = { continue: true, reason, systemMessage: `${reason}\n` }
+    const wire = parseValidatedAgentDispatchWireJson(input, "stop", "Stop", "claude")
+    expect(wire.reason).toBe(reason)
+    expect(wire.systemMessage.split("\n")).toHaveLength(20)
+    expect(wire.decision).toBeUndefined()
+  })
+
+  test.each([
+    ["cursor", "stop", "followup_message"],
+    ["gemini", "AfterAgent", "reason"],
+    ["antigravity", "Stop", "reason"],
+  ] as const)("limits %s feedback after joining fields", (agent, event, field) => {
+    const reason = lines.slice(0, 15).join("\n")
+    const systemMessage = lines.slice(15).join("\n")
+    const input = { decision: "block", reason, systemMessage }
+    const wire = parseValidatedAgentDispatchWireJson(input, "stop", event, agent)
+    expect(wire[field].split("\n")).toHaveLength(20)
+    expect(wire[field]).toContain("lines omitted")
+  })
+
+  test("leaves other events alone", () => {
+    const reason = lines.join("\n")
+    const input = { decision: "block", reason }
+    const wire = parseValidatedAgentDispatchWireJson(input, "postToolUse", "PostToolUse", "claude")
+    expect(wire.reason).toBe(reason)
+  })
+})
 
 describe("normalizeStopDispatchResponseInPlace", () => {
   test("coerces empty object to a stopHookOutputSchema-valid envelope", () => {

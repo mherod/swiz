@@ -44,6 +44,7 @@ import {
   prepareDependencyGuidance,
 } from "../dispatch/dependency-guidance-fast-path.ts"
 import { dispatchToolUseId, ensureDispatchId } from "../dispatch/dispatch-id.ts"
+import { limitStopOutputInPlace } from "../dispatch/dispatch-wire.ts"
 import {
   flushIncomingDispatchCaptures,
   scheduleIncomingDispatchCapture,
@@ -431,6 +432,8 @@ async function dispatchPreparedRequest(prepared: PreparedDispatch): Promise<void
     mergeDependencyGuidance(daemonResponse.response, guidance),
     detectCurrentAgentFromHookPayload(payload)?.id
   )
+  // A long-running daemon may still be serving an older response format.
+  if (isStopLikeEvent(timing.canonicalEvent)) limitStopOutputInPlace(agentResponse)
   markDispatchResponseWritten()
   process.stdout.write(`${JSON.stringify(agentResponse)}\n`)
   const totalMs = Math.round(performance.now() - timing.t0)

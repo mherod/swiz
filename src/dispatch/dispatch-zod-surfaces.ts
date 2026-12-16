@@ -34,7 +34,7 @@ import {
 import { formatAntigravityHookOutput } from "./antigravity-output.ts"
 import { formatCodexHookOutput } from "./codex-output.ts"
 import { formatCursorHookOutput } from "./cursor-output.ts"
-import { stripInternalDispatchFields } from "./dispatch-wire.ts"
+import { limitStopOutputInPlace, stripInternalDispatchFields } from "./dispatch-wire.ts"
 import { formatGeminiHookOutput } from "./gemini-output.ts"
 import {
   formatPreSkillShellCommandWireOutput,
@@ -220,8 +220,20 @@ export function parseValidatedAgentDispatchWireJson(
   const agent = agentId
     ? sanitizeHookOutputForAgent(stripped, agentId)
     : sanitizeHookOutputForCurrentAgent(stripped)
-  const schema = isStopLikeDispatchEvent(canonicalEvent) ? stopHookOutputSchema : hookOutputSchema
+  const isStop = isStopLikeDispatchEvent(canonicalEvent)
+  const schema = isStop ? stopHookOutputSchema : hookOutputSchema
   const parsed = schema.parse(agent) as Record<string, any>
+  const output = formatAgentOutput(parsed, canonicalEvent, hookEventName, agentId)
+  if (isStop) limitStopOutputInPlace(output)
+  return output
+}
+
+function formatAgentOutput(
+  parsed: Record<string, any>,
+  canonicalEvent: string,
+  hookEventName: string,
+  agentId?: string | null
+): Record<string, any> {
   if (agentId === "codex") return formatCodexHookOutput(parsed, canonicalEvent, hookEventName)
   if (agentId === "cursor") return formatCursorHookOutput(parsed, canonicalEvent, hookEventName)
   if (agentId === "gemini") return formatGeminiHookOutput(parsed, canonicalEvent, hookEventName)
