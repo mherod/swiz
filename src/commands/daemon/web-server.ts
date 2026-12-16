@@ -1,5 +1,4 @@
 import { dirname, extname, join } from "node:path"
-import tailwindcss from "bun-plugin-tailwind"
 import { CappedMap } from "./cache/capped-map.ts"
 import { handleCacheRoutes } from "./cache-routes.ts"
 import { handleCiRoutes } from "./ci-routes.ts"
@@ -146,6 +145,9 @@ async function buildWebAsset(
     return { body: code, contentType }
   }
   if (extension === ".css") {
+    // The plugin initializes stdout on import. During CLI startup that can truncate
+    // console output on macOS pipes, including settings JSON and hook reports.
+    const { default: tailwindcss } = await import("bun-plugin-tailwind")
     const result = await Bun.build({ entrypoints: [filePath], plugins: [tailwindcss] })
     const output = result.outputs[0]
     if (output) {

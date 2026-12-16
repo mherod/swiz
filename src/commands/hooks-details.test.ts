@@ -95,3 +95,33 @@ test("a second process can read a local Codex report immediately after dispatch"
   expect(details.stdout).toContain("1 uncommitted file")
   expect(details.stdout).not.toContain("?? pending.ts")
 }, 35000)
+
+// PROCESS_CONTRACT_TEST: the shell creates a real pipe, unlike Bun.spawn's socket pair.
+test("piped CLI reports retain the final finding and complete settings JSON", async () => {
+  const home = await temp.create()
+  const id = crypto.randomUUID()
+  const text = `${"diagnostic line\n".repeat(400)}Run bun run check.`
+  const entry = {
+    ts: new Date().toISOString(),
+    event: "postToolUse",
+    hookEventName: "PostToolUse",
+    hook: "sample-hook",
+    status: "ok",
+    durationMs: 1,
+    exitCode: 0,
+    dispatchId: id,
+    stdoutSnippet: JSON.stringify({ additionalContext: text }),
+  }
+  await Bun.write(join(home, ".swiz/hook-logs.jsonl"), `${JSON.stringify(entry)}\n`)
+  const cli = [process.execPath, join(import.meta.dir, "../../index.ts")]
+  const env = neutralAgentEnv({ HOME: home, SWIZ_DIRECT: "1", AI_TEST_NO_BACKEND: "1" })
+  const pipe = (...args: string[]) =>
+    spawnWithTimeout(["sh", "-c", '"$@" | cat', "sh", ...cli, ...args], { cwd: home, env })
+  const details = await pipe("hooks", "--details", id)
+  expect(details.stderr).toBe("")
+  expect(details.stdout.length).toBe(text.length + "[sample-hook]\n\n".length)
+  expect(details.stdout.trimEnd()).toEndWith("Run bun run check.")
+  const settings = await pipe("settings", "show", "--project", "--json")
+  expect(settings.stderr).toBe("")
+  expect(JSON.parse(settings.stdout)).toHaveProperty("trunkMode")
+}, 15000)

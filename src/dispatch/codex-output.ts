@@ -173,7 +173,19 @@ function normalizePermissionRequestDecision(
 function boundedStopMessage(message: string): string {
   const limited = limitStopText(message)
   if (message.length <= STOP_MESSAGE_LIMIT && feedbackFits(limited)) return limited
-  return renderStopFinding("stop", message.replaceAll("\t", " "))
+  const summary = renderStopFinding("stop", message.replaceAll("\t", " "))
+  if (feedbackFits(summary)) return summary
+
+  // Full-width words can still wrap beyond the budget after the character limit.
+  // Shorten the cause at word boundaries, keeping the suggested command intact.
+  const [cause, action] = summary.split(/\r\n?|\n|\u2028|\u2029/, 2)
+  const words = (cause ?? "").split(/\s+/)
+  while (words.length > 1) {
+    words.pop()
+    const shorter = [`${words.join(" ")}…`, action].filter(Boolean).join("\n")
+    if (feedbackFits(shorter)) return shorter
+  }
+  return action && feedbackFits(action) ? action : "Review the full finding in the Swiz hook log."
 }
 
 /** Codex Desktop shows the entire response. Send the finding once, in its native field. */

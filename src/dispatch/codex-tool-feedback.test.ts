@@ -155,6 +155,22 @@ describe("Codex Desktop hook details", () => {
     expect(result.reason).toContain("Run bun run check.")
   })
 
+  test.each(["stop", "subagentStop"])("%s rechecks a wide summary after rendering", (event) => {
+    const words = `${"界".repeat(12)} `.repeat(70)
+    for (const reason of [words, `${words}\nRun bun run check.`]) {
+      const reply = parseValidatedAgentDispatchWireJson(
+        { decision: "block", reason },
+        event,
+        event,
+        "codex"
+      )
+      expect(reply.decision).toBe("block")
+      expect(reply.reason).toContain("界")
+      if (reason.includes("Run")) expect(reply.reason).toEndWith("Run bun run check.")
+      expect(feedbackFits(visible(reply))).toBe(true)
+    }
+  })
+
   test("limits daemon errors without leaking the unabridged report", async () => {
     const result = await formatDaemonResponse(
       { error: `Failed to load the manifest.\n${"detail\n".repeat(200)}` },
