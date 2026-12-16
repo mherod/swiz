@@ -545,6 +545,8 @@ export const bundledHookManifest: HookGroup[] = [
     event: "postToolUse",
     matcher: "Bash",
     hooks: [
+      // Hosts without a failure event report failed shells here. Keep both recovery
+      // hooks on both routes so a setup retry never takes priority over a Santa check.
       { hook: posttooluseSanta },
       { hook: posttooluseDependencySetup },
       { hook: posttoolusPrContext },

@@ -84,10 +84,16 @@ describe("Santa guidance", () => {
     expect(advice).not.toContain("/private/secret")
   })
 
-  test.each(["Secret Santa gift ideas", "fix biome lint", "pnpm install", "explain SIGKILL", ""])(
-    "ignores unrelated prompts: %s",
-    async (text) => expect(await prompt.run({ prompt: text })).toEqual({})
-  )
+  const otherPrompts = [
+    "Secret Santa gift ideas",
+    "fix biome lint",
+    "pnpm install",
+    "explain SIGKILL",
+    "",
+  ]
+  test.each(otherPrompts)("ignores unrelated prompts: %s", async (text) => {
+    expect(await prompt.run({ prompt: text })).toEqual({})
+  })
 
   test("keeps each tool's checks distinct without pinning a past workaround", async () => {
     const result = hookOutputSchema.parse(
@@ -175,37 +181,34 @@ describe("Santa guidance", () => {
     ["cursor", "Shell", "postToolUseFailure"],
     ["claude", "Bash", "PostToolUseFailure"],
   ] as const
-  test.each(agentEvents)(
-    "emits context only on the first %s failure",
-    async (agent, tool, event) => {
-      const failure = event.toLowerCase() === "posttoolusefailure"
-      const message = "Santa couldn't verify this app. /private/helper"
-      const input = {
-        _agent: agent,
-        hook_event_name: event,
-        tool_name: tool,
-        tool_input: agent === "codex" ? { cmd: "check private-argument" } : { command: "check" },
-        ...(agent === "cursor" ? { error_message: message } : {}),
-        ...(agent === "claude" ? { error: message } : {}),
-        ...(!failure ? { tool_response: { stderr: message } } : {}),
-      }
-      normalizeAgentHookPayload(input)
-      const output = hookOutputSchema.parse(await post.run(input))
-      expect(output.hookSpecificOutput?.hookEventName).toBe(
-        failure ? "PostToolUseFailure" : "PostToolUse"
-      )
-      const wire = parseValidatedAgentDispatchWireJson(
-        output,
-        failure ? "postToolUseFailure" : "postToolUse",
-        event,
-        agent
-      )
-      const advice =
-        agent === "cursor" ? wire.additional_context : wire.hookSpecificOutput?.additionalContext
-      expect(advice).toContain("/fix-santa")
-      expect(JSON.stringify(wire)).not.toMatch(/private|permissionDecision|updatedInput|"decision"/)
+  test.each(agentEvents)("advises on the first %s failure", async (agent, tool, event) => {
+    const failure = event.toLowerCase() === "posttoolusefailure"
+    const message = "Santa couldn't verify this app. /private/helper"
+    const input = {
+      _agent: agent,
+      hook_event_name: event,
+      tool_name: tool,
+      tool_input: agent === "codex" ? { cmd: "check private-argument" } : { command: "check" },
+      ...(agent === "cursor" ? { error_message: message } : {}),
+      ...(agent === "claude" ? { error: message } : {}),
+      ...(!failure ? { tool_response: { stderr: message } } : {}),
     }
-  )
+    normalizeAgentHookPayload(input)
+    const output = hookOutputSchema.parse(await post.run(input))
+    expect(output.hookSpecificOutput?.hookEventName).toBe(
+      failure ? "PostToolUseFailure" : "PostToolUse"
+    )
+    const wire = parseValidatedAgentDispatchWireJson(
+      output,
+      failure ? "postToolUseFailure" : "postToolUse",
+      event,
+      agent
+    )
+    const advice =
+      agent === "cursor" ? wire.additional_context : wire.hookSpecificOutput?.additionalContext
+    expect(advice).toContain("/fix-santa")
+    expect(JSON.stringify(wire)).not.toMatch(/private|permissionDecision|updatedInput|"decision"/)
+  })
 
   test("resolves policy before suggesting installs or retries", async () => {
     const input = shell(

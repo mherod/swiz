@@ -308,6 +308,8 @@ Git LFS diagnostics distinguish shared-cache filesystem denials, missing executa
 
 ### SessionStart (11)
 
+Swiz matches the session trigger first, then the host's native `source` field. A Codex startup receives the Santa reminder on a managed Mac. Resuming or compacting a session does not repeat it.
+
 | Hook | What it does |
 |------|-------------|
 | `sessionstart-self-heal.ts` | Detects manifest drift by hashing `src/manifest.ts` and comparing to a stored hash. Automatically runs `swiz install` if they differ, keeping agent configs in sync after `git pull`. After a **full** `swiz install --uninstall` or `swiz uninstall` (all agents), self-heal pauses until you run `swiz install` again so manifest drift cannot undo an intentional removal. |
