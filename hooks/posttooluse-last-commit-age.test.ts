@@ -22,6 +22,21 @@ function repositoryCapability(isRepo: boolean): RepositoryCapability {
 }
 
 describe("posttooluse-last-commit-age", () => {
+  test("Codex does not emit periodic commit ages or start a Git lookup", async () => {
+    const git = new MockGitClient()
+    const result = await withGitClient(git, () =>
+      evaluatePosttooluseLastCommitAge({
+        _agent: "codex",
+        cwd: "/repo",
+        tool_name: "Bash",
+        tool_input: { command: "git status" },
+        _repositoryCapability: repositoryCapability(true),
+      })
+    )
+    expect(result).toEqual({})
+    expect(git.calls).toHaveLength(0)
+  })
+
   test("emits the current HEAD commit age as PostToolUse context", async () => {
     const commitTimestampSeconds = (NOW_MS - (2 * 60 + 15) * 60_000) / 1000
     const git = new MockGitClient((args) =>

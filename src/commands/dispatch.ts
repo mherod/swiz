@@ -32,7 +32,7 @@ import {
   shouldCaptureIncomingPayloads,
   withLogBuffer,
 } from "../dispatch"
-import { writeResponse } from "../dispatch/cli-output.ts"
+import { formatDaemonResponse, writeResponse } from "../dispatch/cli-output.ts"
 import {
   daemonClientTimeoutMs,
   daemonDispatchPolicy,
@@ -44,7 +44,6 @@ import {
   prepareDependencyGuidance,
 } from "../dispatch/dependency-guidance-fast-path.ts"
 import { dispatchToolUseId, ensureDispatchId } from "../dispatch/dispatch-id.ts"
-import { finalizeStopWireOutput } from "../dispatch/dispatch-zod-surfaces.ts"
 import {
   flushIncomingDispatchCaptures,
   scheduleIncomingDispatchCapture,
@@ -59,7 +58,6 @@ import { swizDispatchLogPath } from "../temp-paths.ts"
 import { isSkillMdOnlyFileEditPayload } from "../tool-matchers.ts"
 import type { Command } from "../types.ts"
 import { messageFromUnknownError } from "../utils/hook-json-helpers.ts"
-import { sanitizeHookOutputForAgent } from "../utils/hook-output-agent-compat.ts"
 import { supportsHookSpecificOutput } from "../utils/hook-specific-output.ts"
 
 export { resetDaemonBackoff } from "../dispatch/daemon-client.ts"
@@ -429,15 +427,13 @@ async function dispatchPreparedRequest(prepared: PreparedDispatch): Promise<void
   }
   if (daemonResponse.kind !== "response") return
   const agentId = detectCurrentAgentFromHookPayload(payload)?.id
-  const agentResponse = sanitizeHookOutputForAgent(
+  const agentResponse = await formatDaemonResponse(
     mergeDependencyGuidance(daemonResponse.response, guidance),
+    timing.canonicalEvent,
+    timing.hookEventName,
     agentId
   )
-  writeResponse(
-    isStopLikeEvent(timing.canonicalEvent)
-      ? finalizeStopWireOutput(agentResponse, timing.canonicalEvent, timing.hookEventName, agentId)
-      : agentResponse
-  )
+  writeResponse(agentResponse)
   const totalMs = Math.round(performance.now() - timing.t0)
   log(`   ⏱ cli:total: ${totalMs}ms`)
   void appendCliTimingLog({ ...timing, totalMs, daemonMs, route: "daemon" })

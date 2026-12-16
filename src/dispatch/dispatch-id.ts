@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto"
 
+/** Only suggest a literal CLI argument, even if the caller supplied the request ID. */
+export function isHookDetailId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9_-]{7,63}$/i.test(value)
+}
+
 function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim() !== "" ? value : null
 }

@@ -24,6 +24,24 @@ describe("formatCoarseSessionAge", () => {
 describe("injectCoarseSessionAgeContext", () => {
   const nowMs = Date.parse("2026-08-08T12:00:00.000Z")
 
+  it.each(["preToolUse", "postToolUse"])("does not append session ages to Codex %s", (event) => {
+    const response = {
+      systemMessage: "Review the result.",
+      hookSpecificOutput: { additionalContext: "Check file ownership." },
+    }
+    const before = structuredClone(response)
+    injectCoarseSessionAgeContext(
+      response,
+      event,
+      { _agent: "codex" },
+      {
+        nowMs,
+        transcriptStartedAtMs: nowMs - 72 * MINUTE_MS,
+      }
+    )
+    expect(response).toEqual(before)
+  })
+
   it("appends the phase to existing tool context without exposing an exact stopwatch", () => {
     const response = {
       systemMessage: "Keep the change focused.",

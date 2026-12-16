@@ -14,6 +14,8 @@ import {
 import { pick } from "lodash-es"
 import { z } from "zod"
 import { renderStopFinding, STOP_MESSAGE_LIMIT } from "../stop-feedback.ts"
+import { feedbackFits, projectPostToolMessages } from "./codex-tool-feedback.ts"
+import { limitStopText } from "./dispatch-wire.ts"
 
 interface CodexOutputContract {
   eventName: string
@@ -168,6 +170,12 @@ function normalizePermissionRequestDecision(
   }
 }
 
+function boundedStopMessage(message: string): string {
+  const limited = limitStopText(message)
+  if (message.length <= STOP_MESSAGE_LIMIT && feedbackFits(limited)) return limited
+  return renderStopFinding("stop", message.replaceAll("\t", " "))
+}
+
 /** Codex Desktop shows the entire response. Send the finding once, in its native field. */
 function projectStopMessage(output: Record<string, any>, error?: string): void {
   if (error) output.systemMessage = error
@@ -180,8 +188,18 @@ function projectStopMessage(output: Record<string, any>, error?: string): void {
   delete output.stopReason
   delete output.systemMessage
   if (!message) return
-  // A single diagnostic line can wrap across many screens.
-  output[field] = message.length > STOP_MESSAGE_LIMIT ? renderStopFinding("stop", message) : message
+  output[field] = boundedStopMessage(message)
+}
+
+function projectEventOutput(
+  canonicalEvent: string,
+  response: Record<string, any>,
+  output: Record<string, any>
+): void {
+  if (canonicalEvent === "preToolUse") normalizePreToolDecision(response, output)
+  if (canonicalEvent === "postToolUse") projectPostToolMessages(output, response.error)
+  if (canonicalEvent === "permissionRequest") normalizePermissionRequestDecision(response, output)
+  if (["stop", "subagentStop"].includes(canonicalEvent)) projectStopMessage(output, response.error)
 }
 
 /** Project canonical Swiz output only at the wire boundary; never emit Zod's compatibility defaults. */
@@ -197,11 +215,7 @@ export function formatCodexHookOutput(
   if (output.decision === "approve") delete output.decision
   if (output.decision === "deny") output.decision = "block"
   copySpecificOutput(response, output, contract, canonicalEvent)
-  if (canonicalEvent === "preToolUse") normalizePreToolDecision(response, output)
-  if (canonicalEvent === "permissionRequest") normalizePermissionRequestDecision(response, output)
-  if (["stop", "subagentStop"].includes(canonicalEvent)) {
-    projectStopMessage(output, response.error)
-  }
+  projectEventOutput(canonicalEvent, response, output)
   if (!contract.fields.includes("reason") && response.reason && !output.systemMessage) {
     output.systemMessage = response.reason
   }

@@ -231,6 +231,9 @@ export function parseValidatedAgentDispatchWireJson(
     const failure = z
       .object({ error: z.string().min(1) })
       .parse(stripInternalDispatchFields(response))
+    if (agentId === "codex" && canonicalEvent === "postToolUse") {
+      return formatCodexHookOutput(failure, canonicalEvent, hookEventName)
+    }
     return isStop
       ? finalizeStopWireOutput(failure, canonicalEvent, hookEventName, agentId)
       : failure

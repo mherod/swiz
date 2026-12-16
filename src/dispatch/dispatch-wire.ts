@@ -13,10 +13,10 @@ export function stripInternalDispatchFields(response: Record<string, any>): Reco
   return omit(response, [...INTERNAL_DISPATCH_RESPONSE_KEYS])
 }
 
-const STOP_OUTPUT_LINES = 20
+export const STOP_OUTPUT_LINES = 20
 
 /** Keep the opening context and final instruction, counting the omission notice as a line. */
-function limitStopText(text: string): string {
+export function limitStopText(text: string): string {
   const lines = text.split(/\r\n?|\n|\u2028|\u2029/)
   if (lines.length <= STOP_OUTPUT_LINES) return text
   const head = lines.slice(0, STOP_OUTPUT_LINES - 2)

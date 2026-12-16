@@ -5,6 +5,7 @@ import { readStopFinding, type StopFinding, selectStopAction } from "../stop-act
 import { validateStopRewrite } from "../stop-feedback.ts"
 import { withStopFocus } from "../stop-focus.ts"
 import { mergeHookSpecificOutputClone } from "../utils/hook-specific-output.ts"
+import { codexToolFeedback, type ToolFinding } from "./codex-tool-feedback.ts"
 import { orderHookContexts } from "./context-order.ts"
 import { injectDeadlinePayloadContext } from "./deadline-context.ts"
 import { coerceDispatchAgentEnvelopeInPlace } from "./dispatch-zod-surfaces.ts"
@@ -201,6 +202,34 @@ function applyMergedContextToResponse(
   }
 }
 
+// Only record rendered advice, never tool input or updatedInput. Preserve the final
+// instruction as well as the first diagnostic when a report exceeds the log budget.
+function diagnosticText(text: string): string {
+  if (text.length <= 8192) return text
+  return `${text.slice(0, 6000)}\n… report text omitted …\n${text.slice(-2000)}`
+}
+
+function postToolDiagnostic(response: Record<string, any>, context: string | null): string {
+  const report: Record<string, string> = {}
+  for (const field of ["reason", "stopReason", "systemMessage"]) {
+    const value = response[field]
+    if (typeof value === "string" && value && value !== context)
+      report[field] = diagnosticText(value)
+  }
+  if (context) report.additionalContext = diagnosticText(context)
+  return JSON.stringify(report)
+}
+
+function collectPostToolAdvice(
+  response: Record<string, any>,
+  execution: HookExecution,
+  findings: ToolFinding[]
+): void {
+  const context = extractContext(response)
+  if (context) findings.push({ hook: execution.file, text: context })
+  execution.stdoutSnippet = postToolDiagnostic(response, context)
+}
+
 /** Process non-stop blocking hook results, collecting contexts from all hooks.
  *  May have been aborted early, but still collects contexts
  *  from any hooks that completed before abort.
@@ -210,17 +239,22 @@ export function processBlockingResults(
   results: Array<{ execution: HookExecution; parsed: Record<string, any> | null }>,
   executions: HookExecution[],
   finalResponse: HookOutput,
-  hookEventName: string
+  hookEventName: string,
+  codexPostTool?: { dispatchId?: string }
 ): void {
   const contexts: string[] = []
+  const findings: ToolFinding[] = []
   let firstBlockHandled = false
 
   for (const { execution, parsed: resp } of results) {
     executions.push(execution)
-    if (execution.status === "skipped" || execution.status === "aborted") continue
+    if (["skipped", "aborted"].includes(execution.status)) continue
+    if (!resp) {
+      log(`   ✓ ${execution.file} (no output)`)
+      continue
+    }
 
-    const blocked = resp ? isBlock(resp) : false
-    if (blocked) {
+    if (isBlock(resp)) {
       log(`   ✗ BLOCK from ${execution.file}`)
       execution.status = "block"
 
@@ -230,16 +264,15 @@ export function processBlockingResults(
         firstBlockHandled = true
       }
     } else {
-      log(`   ✓ ${execution.file} (${resp ? "ok" : "no output"})`)
+      log(`   ✓ ${execution.file} (ok)`)
     }
 
-    if (resp) {
-      const ctx = extractContext(resp)
-      if (ctx) contexts.push(ctx)
-    }
+    if (codexPostTool) collectPostToolAdvice(resp, execution, findings)
+    else contexts.push(extractContext(resp) ?? "")
   }
 
-  applyMergedContextToResponse(finalResponse, contexts, hookEventName)
+  if (codexPostTool) contexts.push(codexToolFeedback(findings, codexPostTool.dispatchId))
+  applyMergedContextToResponse(finalResponse, contexts.filter(Boolean), hookEventName)
 }
 
 function processSingleStopResult(
@@ -318,14 +351,18 @@ function isIgnoredMcpTool(payload: Record<string, any>): boolean {
   )
 }
 
-async function checkPostToolUseSkillSkip(
-  ctx: HookStrategyContext
-): Promise<{ shortCircuit?: Record<string, any>; updatedCtx?: HookStrategyContext }> {
+async function checkPostToolUseSkillSkip(ctx: HookStrategyContext): Promise<{
+  shortCircuit?: Record<string, any>
+  updatedCtx?: HookStrategyContext
+  codexPostTool?: { dispatchId?: string }
+}> {
   if (ctx.canonicalEvent !== "postToolUse") return {}
   let payload: Record<string, any> = {}
   try {
     payload = JSON.parse(ctx.enrichedPayloadStr)
   } catch {}
+  const codexPostTool =
+    ctx.agentId === "codex" ? { dispatchId: payload._swizDispatchId } : undefined
   const ignoredMcpTool = isIgnoredMcpTool(payload)
   if (ignoredMcpTool || (await shouldSkipPostToolUseHooks(payload, ctx.cwd))) {
     const sideEffectGroups = keepSideEffectPostToolGroups(ctx.filteredGroups)
@@ -351,9 +388,9 @@ async function checkPostToolUseSkillSkip(
       )
       return { shortCircuit: response }
     }
-    return { updatedCtx: { ...ctx, filteredGroups: sideEffectGroups } }
+    return { updatedCtx: { ...ctx, filteredGroups: sideEffectGroups }, codexPostTool }
   }
-  return {}
+  return { codexPostTool }
 }
 
 async function checkOnSessionStopShortCircuit(
@@ -405,7 +442,13 @@ export class BlockingStrategy implements HookExecutionStrategy {
           if (isStop) {
             processAggregatedStopResults(results, executions, finalResponse, ctx.hookEventName)
           } else {
-            processBlockingResults(results, executions, finalResponse, ctx.hookEventName)
+            processBlockingResults(
+              results,
+              executions,
+              finalResponse,
+              ctx.hookEventName,
+              postTool.codexPostTool
+            )
           }
 
           if (!isBlock(finalResponse)) {

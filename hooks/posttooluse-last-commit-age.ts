@@ -2,6 +2,7 @@
 
 // PostToolUse hook: Keep time since the last commit visible during active work.
 
+import { detectCurrentAgentFromHookPayload } from "../src/agent-paths.ts"
 import { formatDuration } from "../src/format-duration.ts"
 import { getHeadCommitAgeMs } from "../src/git-helpers.ts"
 import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
@@ -22,6 +23,7 @@ export async function evaluatePosttooluseLastCommitAge(
   input: ToolHookInput,
   nowMs = Date.now()
 ): Promise<SwizHookOutput> {
+  if (detectCurrentAgentFromHookPayload(input)?.id === "codex") return {}
   const cwd = input.cwd
   if (!cwd || !(await isGitRepoForHookPayload(input, cwd))) return {}
 

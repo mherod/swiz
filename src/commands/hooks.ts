@@ -2,7 +2,9 @@ import { orderBy } from "lodash-es"
 import { getAgentSettingsSearchPaths } from "../agent-paths.ts"
 import { AGENTS, type AgentDef } from "../agents.ts"
 import { CYAN as CYAN_H, DIM, RESET as RST } from "../ansi.ts"
+import { isHookDetailId } from "../dispatch/dispatch-id.ts"
 import { expandHomeVars } from "../home.ts"
+import { DEFAULT_HOOK_LOG_MAX_RECORDS, readHookLogs } from "../hook-log.ts"
 import { isInlineHookDef, manifest } from "../manifest.ts"
 import { loadAllPlugins, pluginResultsToJson } from "../plugins.ts"
 import { readProjectSettings, readSwizSettings, resolveProjectHooks } from "../settings.ts"
@@ -352,13 +354,49 @@ async function showSources(jsonOutput = false) {
   console.log()
 }
 
+function reportText(snippet: string): string {
+  try {
+    const report = JSON.parse(snippet)
+    const fields = [
+      report.reason,
+      report.stopReason,
+      report.additionalContext,
+      report.hookSpecificOutput?.additionalContext,
+      report.systemMessage,
+    ]
+    return [
+      ...new Set(
+        fields.filter((text): text is string => typeof text === "string" && !!text.trim())
+      ),
+    ].join("\n")
+  } catch {
+    return ""
+  }
+}
+
+/** Read the selected dispatch without re-running a hook or printing its input. */
+async function showHookDetails(id?: string): Promise<void> {
+  if (!isHookDetailId(id)) throw new Error("Usage: swiz hooks --details <dispatch-id>")
+  const entries = await readHookLogs(DEFAULT_HOOK_LOG_MAX_RECORDS)
+  const reports = entries
+    .filter((entry) => entry.dispatchId === id && entry.kind !== "dispatch")
+    .map((entry) => ({ hook: entry.hook, text: reportText(entry.stdoutSnippet ?? "") }))
+    .filter((report) => report.text)
+  if (!reports.length) throw new Error("No details for that dispatch in the recent hook log.")
+  for (const { hook, text } of reports) console.log(Bun.stripANSI(`[${hook}]\n${text}`))
+}
+
 // ─── Command ────────────────────────────────────────────────────────────────
 
 export const hooksCommand: Command = {
   name: "hooks",
   description: "Inspect agent hooks (Claude Code, Cursor, Gemini CLI)",
-  usage: "swiz hooks [--source] [--json] [event] [script-name]",
+  usage: "swiz hooks [--details <dispatch-id> | --source [--json] | [event] [script-name]]",
   options: [
+    {
+      flags: "--details <dispatch-id>",
+      description: "Read recent hook findings without running the hooks again",
+    },
     { flags: "(no args)", description: "List all hook events and their hook counts" },
     { flags: "--source", description: "Show origin (built-in / plugin) for every hook" },
     { flags: "--json", description: "Output plugin status as JSON (use with --source)" },
@@ -366,6 +404,7 @@ export const hooksCommand: Command = {
     { flags: "<event> <script>", description: "Print the source of a hook script by name" },
   ],
   async run(args) {
+    if (args[0] === "--details") return showHookDetails(args.length === 2 ? args[1] : undefined)
     const jsonOutput = args.includes("--json")
 
     if (args.includes("--source") || jsonOutput) {

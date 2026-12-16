@@ -10,6 +10,7 @@
 
 import { appendFile } from "node:fs/promises"
 import { detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
+import { didWriteDispatchResponse, formatDaemonResponse } from "../dispatch/cli-output.ts"
 import {
   daemonClientTimeoutMs,
   daemonDispatchPolicy,
@@ -36,7 +37,6 @@ import { identityHookApplies, unverifiedIdentityResponse } from "../github-hook-
 export { daemonClientTimeoutMs } from "../dispatch/daemon-client.ts"
 
 import { swizDispatchLogPath } from "../temp-paths.ts"
-import { sanitizeHookOutputForAgent } from "../utils/hook-output-agent-compat.ts"
 import { supportsHookSpecificOutput } from "../utils/hook-specific-output.ts"
 
 const STDIN_PAYLOAD_TIMEOUT_MS = 2_000
@@ -233,7 +233,6 @@ async function runLocalFallbackWithinBudget(
           ? "allowing fail-open after identity timeout\n"
           : "allowing without waiting further\n")
   )
-  const { didWriteDispatchResponse } = await import("../dispatch/cli-output.ts")
   if (!didWriteDispatchResponse()) {
     const response =
       identityFallback || !guidance
@@ -387,8 +386,10 @@ async function dispatchWithinBudget(
       timeoutMs,
     })
     if (result.kind === "response") {
-      const response = sanitizeHookOutputForAgent(
+      const response = await formatDaemonResponse(
         mergeDependencyGuidance(result.response, guidance),
+        canonicalEvent,
+        hookEventName,
         detectCurrentAgentFromHookPayload(payload)?.id
       )
       process.stdout.write(`${JSON.stringify(response)}\n`)

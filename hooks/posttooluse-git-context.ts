@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 
 // PostToolUse hook: Inject git status and swiz git settings/branch protection rules.
-// 1. Always injects a one-line git status summary (respecting a 60s cooldown).
+// 1. Codex groups tool feedback together, so only report problems that need attention there.
+//    Other agents receive a one-line git status summary (respecting a 60s cooldown).
 // 2. After git commands when the worktree is dirty, also injects prescriptive directives
 //    based on swiz settings and branch protection.
 //
@@ -9,6 +10,7 @@
 // executable as a standalone script for backwards compatibility and testing.
 
 import { z } from "zod"
+import { detectCurrentAgentFromHookPayload } from "../src/agent-paths.ts"
 import { promptObject } from "../src/ai-providers.ts"
 import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import {
@@ -24,12 +26,16 @@ import { containsConcurrentWorkGuidance } from "../src/utils/concurrent-work-gui
 import { detachedHeadToolContext } from "../src/utils/detached-head-context.ts"
 import { readWorktreeHead } from "../src/utils/git-checkout.ts"
 import {
+  branchRecoveryAdvice,
   buildBranchStateSystemMessage,
   buildGitContextLine,
+  CHECK_UPSTREAM,
+  type GitContextLineOptions,
   isDetachedBranch,
 } from "../src/utils/git-context-messages.ts"
 import {
   appendBranchProtectionFromStore,
+  type BranchProtectionSummary,
   buildGitRelevantSettingLines,
 } from "../src/utils/git-post-tool-directives.ts"
 import {
@@ -81,18 +87,11 @@ async function getGitStatus(
 }
 
 function shouldLoadDirectives(
-  input: ToolHookInput,
   gitStatus: GitStatusV2,
   excludedOnly: boolean,
-  isShellTool: (name: string) => boolean,
-  GIT_ANY_CMD_RE: RegExp
+  gitCommand: boolean
 ): boolean {
-  if (excludedOnly || gitStatus.total === 0 || isDetachedBranch(gitStatus.branch)) return false
-  const { tool_name } = input
-  if (!tool_name || !isShellTool(tool_name)) return false
-  const command = (input.tool_input as Record<string, any>)?.command as string | undefined
-  if (!command) return false
-  return GIT_ANY_CMD_RE.test(command)
+  return gitCommand && !excludedOnly && gitStatus.total > 0 && !isDetachedBranch(gitStatus.branch)
 }
 
 async function loadGitDirectives(
@@ -143,11 +142,80 @@ function needsDefaultBranch(effective: EffectiveSwizSettings): boolean {
   )
 }
 
+function branchWarning(
+  status: GitStatusV2,
+  policy: GitContextLineOptions,
+  localWork: boolean
+): string {
+  const recovery = branchRecoveryAdvice(status.branch, policy, localWork)
+  if (recovery) return recovery
+  if (status.upstreamGone) return CHECK_UPSTREAM
+  if (status.ahead && status.behind)
+    return "The branch has diverged. Reconcile the histories before pushing."
+  if (policy.sessionChangeCount === 0)
+    return `On branch ${status.branch}. Leave changes excluded from this session untouched.`
+  return ""
+}
+
+function codexGitMessage(
+  status: GitStatusV2,
+  policy: GitContextLineOptions,
+  peerFiles: number,
+  gitCommand: boolean
+): string {
+  if (peerFiles > 0) {
+    return "Another session owns changes in this checkout. Check file ownership before staging and leave peer files untouched."
+  }
+  if (isDetachedBranch(status.branch)) return buildGitContextLine(status, policy)
+  const localWork = (policy.sessionChangeCount ?? status.total) > 0 || status.ahead > 0
+  const warning = branchWarning(status, policy, localWork)
+  if (warning) return warning
+  if (!gitCommand || (!localWork && !status.behind)) return ""
+  return codexBranchSummary(status, policy)
+}
+
+function codexBranchSummary(status: GitStatusV2, policy: GitContextLineOptions): string {
+  const files = policy.sessionChangeCount ?? status.total
+  const facts = [`On branch ${status.branch}.`]
+  const upstream = status.upstream ?? "upstream"
+  if (files) facts.push(`${files} uncommitted file${files === 1 ? "" : "s"}.`)
+  if (status.ahead) facts.push(`${status.ahead} ahead of ${upstream}.`)
+  if (status.behind) facts.push(`${status.behind} behind ${upstream}.`)
+  if (policy.trunkMode) facts.push("Trunk mode is active.")
+  else if (policy.strictNoDirectMain || policy.collaborationMode === "team")
+    facts.push("A PR is required.")
+  return facts.join(" ")
+}
+
+/** Show the actionable counts without expanding every configured status-check name. */
+export function codexProtectionSummary(
+  protection: BranchProtectionSummary | null | undefined
+): string {
+  if (!protection) return ""
+  const reviews = protection.requiredReviews?.requiredApprovingReviewCount
+  const checks = protection.requiredStatusChecks?.contexts.length
+  const rules = []
+  if (reviews) rules.push(`${reviews} approval${reviews === 1 ? "" : "s"}`)
+  if (checks) rules.push(`${checks} status check${checks === 1 ? "" : "s"}`)
+  if (protection.requiredLinearHistory) rules.push("linear history")
+  return rules.length ? `Branch protection requires ${rules.join(", ")}.` : ""
+}
+
+async function withCachedProtection(cwd: string, branch: string, summary: string): Promise<string> {
+  const { getRepoSlug } = await import("../src/git-helpers.ts")
+  const slug = await getRepoSlug(cwd)
+  if (!slug) return summary
+  const { getIssueStore } = await import("../src/issue-store.ts")
+  const protection = getIssueStore().getBranchProtection<BranchProtectionSummary>(slug, branch)
+  return [summary, codexProtectionSummary(protection)].filter(Boolean).join(" ")
+}
+
 async function postToolGitMessages(
   cwd: string,
   effective: EffectiveSwizSettings,
   gitStatus: GitStatusV2,
-  input: ToolHookInput
+  input: ToolHookInput,
+  gitCommand: boolean
 ) {
   // The dedicated hook already explains this checkout. Keep file ownership without repeating advice.
   const detailed =
@@ -159,13 +227,59 @@ async function postToolGitMessages(
     defaultBranch:
       !detailed && needsDefaultBranch(effective) ? await getDefaultBranch(cwd) : undefined,
   }
+  if (detectCurrentAgentFromHookPayload(input)?.id === "codex") {
+    if (detailed) return { summary: "" }
+    const peers = ownership ? ownership.editedByOthers.length : 0
+    return { summary: codexGitMessage(gitStatus, policy, peers, gitCommand) }
+  }
+  return await detailedGitMessages(cwd, gitStatus, policy, ownership, detailed)
+}
+
+async function detailedGitMessages(
+  cwd: string,
+  gitStatus: GitStatusV2,
+  policy: EffectiveSwizSettings & { defaultBranch?: string; sessionChangeCount?: number },
+  ownership: Awaited<ReturnType<typeof resolveGitContextOwnership>>,
+  detailed: boolean
+) {
   let statusLine = detailed ? "" : await buildPostToolGitStatusLine(cwd, policy, gitStatus)
   if (ownership) statusLine = appendSessionFileOwnershipContext(statusLine, ownership).trim()
   return {
+    summary: undefined,
     statusLine,
     excludedOnly: policy.sessionChangeCount === 0,
     systemMsg: detailed ? "" : buildBranchStateSystemMessage(gitStatus, policy),
   }
+}
+
+async function renderGitMessages(
+  messages: Awaited<ReturnType<typeof postToolGitMessages>>,
+  cwd: string,
+  effective: EffectiveSwizSettings,
+  gitStatus: GitStatusV2,
+  gitCommand: boolean
+): Promise<SwizHookOutput> {
+  if (messages.summary !== undefined) {
+    if (!messages.summary) return {}
+    const text = gitCommand
+      ? await withCachedProtection(cwd, gitStatus.branch, messages.summary)
+      : messages.summary
+    return buildContextHookOutput("PostToolUse", text, { rephrase: false })
+  }
+  const { statusLine, systemMsg, excludedOnly } = messages
+  if (!statusLine) return {}
+  const { getRepoSlug } = await import("../src/git-helpers.ts")
+  const directives = shouldLoadDirectives(gitStatus, excludedOnly, gitCommand)
+    ? await loadGitDirectives(cwd, effective, gitStatus, getRepoSlug)
+    : []
+  const additionalContext = [statusLine, ...directives].join("\n")
+  const hasExplicitBranchPolicy = Boolean(effective.trunkMode || effective.strictNoDirectMain)
+  return buildSplitContextHookOutput("PostToolUse", additionalContext, systemMsg, {
+    rephrase:
+      !hasExplicitBranchPolicy &&
+      !isDetachedBranch(gitStatus.branch) &&
+      !containsConcurrentWorkGuidance(additionalContext),
+  })
 }
 
 const posttoolusGitContext: SwizHook = {
@@ -181,13 +295,11 @@ const posttoolusGitContext: SwizHook = {
 
     const [
       { isShellTool },
-      { getRepoSlug },
       { getGitStatusV2, GIT_ANY_CMD_RE },
       { getEffectiveSwizSettingsForToolHook },
       { fetchGitStatusFromDaemon },
     ] = await Promise.all([
       import("../src/tool-matchers.ts"),
-      import("../src/git-helpers.ts"),
       import("../src/utils/git-utils.ts"),
       import("../src/utils/hook-effective-settings.ts"),
       import("../src/utils/daemon-git-state.ts"),
@@ -210,27 +322,13 @@ const posttoolusGitContext: SwizHook = {
         rephrase: false,
       })
     }
-    const { statusLine, systemMsg, excludedOnly } = await postToolGitMessages(
-      cwd,
-      effective,
-      gitStatus,
-      input
-    )
-    if (!statusLine) return {}
-
-    let directives: string[] = []
-    if (shouldLoadDirectives(input, gitStatus, excludedOnly, isShellTool, GIT_ANY_CMD_RE)) {
-      directives = await loadGitDirectives(cwd, effective, gitStatus, getRepoSlug)
-    }
-
-    const additionalContext = [statusLine, ...directives].filter(Boolean).join("\n")
-    const hasExplicitBranchPolicy = Boolean(effective.trunkMode || effective.strictNoDirectMain)
-    return buildSplitContextHookOutput("PostToolUse", additionalContext, systemMsg, {
-      rephrase:
-        !hasExplicitBranchPolicy &&
-        !isDetachedBranch(gitStatus.branch) &&
-        !containsConcurrentWorkGuidance(additionalContext),
-    })
+    const command = input.tool_input?.command
+    const gitCommand =
+      isShellTool(input.tool_name ?? "") &&
+      typeof command === "string" &&
+      GIT_ANY_CMD_RE.test(command)
+    const messages = await postToolGitMessages(cwd, effective, gitStatus, input, gitCommand)
+    return await renderGitMessages(messages, cwd, effective, gitStatus, gitCommand)
   },
 }
 

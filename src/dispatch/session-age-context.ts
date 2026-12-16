@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises"
+import { detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
 
 const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
@@ -110,6 +111,7 @@ export function injectCoarseSessionAgeContext(
   options: SessionAgeOptions = {}
 ): void {
   if (!TOOL_CONTEXT_EVENTS.has(canonicalEvent)) return
+  if (detectCurrentAgentFromHookPayload(payload)?.id === "codex") return
   const context = existingToolContext(response)
   if (!context) return
 
