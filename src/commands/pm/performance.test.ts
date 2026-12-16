@@ -108,7 +108,8 @@ async function lifecycleProject(): Promise<void> {
       name: "app",
       dependencies: { leaf: "1.0.0" },
       pnpm: { onlyBuiltDependencies: ["leaf"] },
-      scripts: { prepare: `"${process.execPath}" prepare.cjs` },
+      // Make the script itself the child that runScript awaits on every shell.
+      scripts: { prepare: `exec "${process.execPath}" prepare.cjs` },
     })
   )
   await Bun.write(
@@ -382,19 +383,27 @@ it("cancels incremental lifecycle work without losing unrelated packages or reco
   await Bun.write(join(root, "packages/local/dist/index.js"), "second")
   await Bun.write(
     join(root, "prepare.cjs"),
-    "require('node:fs').writeFileSync('preparing', String(process.pid)); setInterval(() => {}, 1000)"
+    `const fs = require("node:fs")
+     fs.writeFileSync("preparing.tmp", String(process.pid))
+     fs.renameSync("preparing.tmp", "preparing")
+     setInterval(() => {}, 1000)`
   )
   const controller = new AbortController()
   const settled = pm(["--offline", "--frozen-lockfile"], controller.signal).catch((error) => error)
+  let pid: number
   try {
     for (let attempt = 0; attempt < 200 && !existsSync(join(root, "preparing")); attempt++)
       await Bun.sleep(10)
-    expect(existsSync(join(root, "preparing"))).toBe(true)
+    // Only a complete marker counts. Number("") is zero and kill(0, 0) probes our process group.
+    const marker = await Bun.file(join(root, "preparing")).text()
+    expect(marker).toMatch(/^[1-9]\d*$/)
+    pid = Number(marker)
+    expect(process.kill(pid, 0)).toBe(true)
   } finally {
     controller.abort(new Error("incremental install cancelled"))
+    await settled
   }
   expect(String(await settled)).toContain("incremental install cancelled")
-  const pid = Number(await Bun.file(join(root, "preparing")).text())
   expect(() => process.kill(pid, 0)).toThrow()
   expect(lstatSync(join(root, "node_modules/leaf/index.js")).ino).toBe(inode)
   expect(existsSync(join(root, "node_modules/.swiz-pm-state.json"))).toBe(false)
