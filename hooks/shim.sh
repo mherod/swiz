@@ -25,6 +25,7 @@ builtin unalias \
   _swiz_get_project_state _swiz_trunk_mode_enabled _swiz_guard \
   _swiz_trunk_mode_branch_change _swiz_trunk_mode_git_guard \
   _swiz_trunk_mode_has_review_checkout _swiz_trunk_mode_gh_guard \
+  _swiz_codex_disk_start _swiz_check_disk_step \
   _swiz_pm_guard _swiz_has_function _swiz_chain_existing _swiz_run_git _swiz_run_gh _swiz_native_gh \
   2>/dev/null || true
 
@@ -67,6 +68,32 @@ if ! _swiz_ensure_bun_path; then
   printf 'swiz hooks require bun to run. Install it:\n' >&2
   printf '  curl -fsSL https://bun.sh/install | bash\n\n' >&2
 fi
+
+# A running Codex thread can retain its original hook list after approval.
+# Only inspect direct command shells, not scripts or interactive sessions.
+_swiz_codex_disk_start() {
+  [[ $- != *i* && -n "${CODEX_THREAD_ID:-}" && -n "${CODEX_TOOL_CALL_ID:-}" ]] || return 0
+  local request="${ZSH_EXECUTION_STRING:-${BASH_EXECUTION_STRING:-}}"
+  [[ -n "$request" ]] || return 0
+  local parent
+  parent="$(command ps -p "$PPID" -o comm= 2>/dev/null)" || return 0
+  case "${parent##*/}" in
+    codex|codex-cli|codex-*) ;;
+    *) return 0 ;;
+  esac
+  _SWIZ_CODEX_DISK_CHECK="${_SWIZ_SHIM_SOURCE%/*}/../src/dispatch/codex-shell-disk.ts"
+  # Never evaluate the request or copy it into the probe's argv.
+  printf '%s' "$request" | command bun "$_SWIZ_CODEX_DISK_CHECK"
+}
+
+# A previous command in the same shell (such as lint before typecheck)
+# might have filled the volume. Check again before the next wrapped launch.
+_swiz_check_disk_step() {
+  [[ -n "${_SWIZ_CODEX_DISK_CHECK:-}" ]] || return 0
+  command bun "$_SWIZ_CODEX_DISK_CHECK" "$@"
+}
+
+_swiz_codex_disk_start || exit 1
 
 # ── Project convention detection ──────────────────────────────────────────────
 # Prefer an explicit packageManager declaration, then walk up from CWD for
@@ -616,7 +643,15 @@ emacs() {
 # one, it passes through. If not, you're told what this project uses.
 
 _swiz_pm_guard() {
+  _swiz_check_disk_step "$@" || return 0
   local invoked="$1"; shift
+
+  # Match the global cache operations accepted by isPackageCacheMaintenance.
+  # They leave the project's dependencies and lockfile alone.
+  case "$invoked:${1:-}:${2:-}" in
+    pnpm:store:prune|pnpm:cache:prune|pnpm:cache:delete|npm:cache:clean|npm:cache:verify|yarn:cache:clean) return 1 ;;
+    bun:pm:cache) [[ "${3:-}" == "rm" ]] && return 1 ;;
+  esac
 
   if [[ "$invoked" == "bun" && -f "$_SWIZ_BUN_POLICY" ]]; then
     local policy_reason
@@ -654,6 +689,7 @@ npm() {
 }
 
 npx() {
+  _swiz_check_disk_step "npx" "$@" || return 1
   local runner
   runner="$(_swiz_detect_runner "$@")"
   [[ "$runner" == "npx" ]] && { command npx "$@"; return $?; }
@@ -707,6 +743,7 @@ _swiz_is_codex_plugin_hook() {
 }
 
 node() {
+  _swiz_check_disk_step "node" "$@" || return 1
   # Codex runs its installed hook scripts from the user's workspace directory.
   if _swiz_is_codex_plugin_hook "$@"; then
     command node "$@"
@@ -722,6 +759,7 @@ node() {
 }
 
 ts-node() {
+  _swiz_check_disk_step "ts-node" "$@" || return 1
   local rt
   rt="$(_swiz_detect_runtime)"
   [[ "$rt" == "node" ]] && { command ts-node "$@"; return $?; }
@@ -846,6 +884,7 @@ _swiz_chain_existing gh
 # existing wrapper (e.g. .shell_common) or directly to `command git`.
 
 git() {
+  _swiz_check_disk_step "git" "$@" || return 1
   [[ -n "${SWIZ_BYPASS:-}" ]] && { command git "$@"; return $?; }
 
   # Strip --trailer arguments (AI tools inject these to sign commits)

@@ -1,0 +1,119 @@
+import { expect, test } from "bun:test"
+import { chmod } from "node:fs/promises"
+import { join, resolve } from "node:path"
+import { MIN_FREE_DISK_BYTES } from "../utils/disk-space.ts"
+import { spawnWithTimeout } from "../utils/process-utils.ts"
+import { quotePosixShellArg } from "../utils/shell-patterns.ts"
+import { neutralAgentEnv, useTempDir } from "../utils/test-utils.ts"
+
+const tmp = useTempDir("swiz-codex-shell-")
+const shim = resolve(import.meta.dir, "../../hooks/shim.sh")
+
+async function executable(dir: string, name: string, body: string) {
+  const path = join(dir, name)
+  await Bun.write(path, `#!/bin/sh\n${body}\n`)
+  await chmod(path, 0o755)
+}
+
+// PROCESS_CONTRACT_TEST: run the real startup files before the shell executes
+// the first command. No installed project tool, Git remote or model is used.
+async function shellProbe(shell: string) {
+  const cwd = await tmp.create()
+  await Bun.write(join(cwd, "pnpm-lock.yaml"), "lockfileVersion: 9.0\n")
+  const startup = join(cwd, ".zshenv")
+  const preload = join(cwd, "disk.ts")
+  await Bun.write(startup, `source ${quotePosixShellArg(shim)}\n`)
+  await Bun.write(
+    preload,
+    `
+    import { spyOn } from "bun:test"
+    import * as fs from "node:fs/promises"
+    const low = process.env.LOW_AT
+    const available = ${MIN_FREE_DISK_BYTES}
+    spyOn(fs,"statfs").mockImplementation(async dir=>({
+      bsize:1, bavail:available - Number(low === "initial" || Bun.argv.includes(low) || dir.endsWith("/small"))
+    }))
+  `
+  )
+  await executable(cwd, "ps", 'echo "/fixture/${PARENT_NAME:-codex}"')
+  await executable(
+    cwd,
+    "bun",
+    `case "$1" in
+    */codex-shell-disk.ts) exec ${quotePosixShellArg(process.execPath)} --preload ${quotePosixShellArg(preload)} "$@" ;;
+    *) exec ${quotePosixShellArg(process.execPath)} "$@" ;;
+  esac`
+  )
+  for (const tool of ["pnpm", "git", "tsc", "npm", "yarn"])
+    await executable(cwd, tool, 'echo "ran $*"')
+  return async (command: string, low = "initial", extra: Record<string, string | undefined> = {}) =>
+    await spawnWithTimeout([shell, "-c", command], {
+      cwd,
+      timeoutMs: 10000,
+      env: neutralAgentEnv({
+        HOME: cwd,
+        ZDOTDIR: cwd,
+        BASH_ENV: startup,
+        PATH: `${cwd}:${process.env.PATH}`,
+        CODEX_THREAD_ID: "swiz-shell-test",
+        CODEX_TOOL_CALL_ID: "swiz-launch",
+        LOW_AT: low,
+        SWIZ_CAPTURE_INCOMING: "0",
+        SWIZ_NO_DAEMON: "1",
+        AI_TEST_NO_BACKEND: "1",
+        ...extra,
+      }),
+    })
+}
+
+for (const shell of [Bun.which("bash"), Bun.which("zsh")]) {
+  if (!shell) continue
+  test(`${shell} blocks complete Codex launches and rechecks a chained typecheck`, async () => {
+    const run = await shellProbe(shell)
+    for (const command of [
+      "printf already-started && command tsc",
+      "git push origin main",
+      "pnpm run custom",
+      "pnpm cache prune && pnpm build",
+    ]) {
+      const result = await run(command)
+      expect(result.exitCode, result.stderr).not.toBe(0)
+      expect(result.stdout).toBe("")
+      expect(result.stderr).toContain("5 GiB")
+    }
+    const chain = await run("pnpm lint && pnpm typecheck", "typecheck")
+    expect(chain.exitCode, chain.stderr).not.toBe(0)
+    expect(chain.stdout.trim()).toBe("ran lint")
+    expect(chain.stderr).toContain("typecheck")
+    const differentVolume = await run("pnpm --dir small build", "healthy")
+    expect(differentVolume.exitCode).not.toBe(0)
+    expect(differentVolume.stdout).toBe("")
+  }, 30000)
+
+  test(`${shell} preserves recovery commands, the exact boundary and non-Codex shells`, async () => {
+    const run = await shellProbe(shell)
+    for (const command of [
+      "df -k .",
+      "pnpm store prune",
+      "pnpm cache prune --yes",
+      "npm cache verify --offline",
+      "yarn cache clean",
+    ]) {
+      const result = await run(command)
+      expect(result.exitCode, result.stderr).toBe(0)
+    }
+    const incompatible = await run("npm install", "healthy")
+    expect(incompatible.exitCode).not.toBe(0)
+    expect(incompatible.stdout).toBe("")
+    const healthy = await run("pnpm run custom", "healthy")
+    expect(healthy.stdout.trim()).toBe("ran run custom")
+    for (const extra of [
+      { PARENT_NAME: "other" },
+      { CODEX_THREAD_ID: "" },
+      { CODEX_TOOL_CALL_ID: "" },
+    ]) {
+      const outside = await run("pnpm run custom", "initial", extra)
+      expect(outside.stdout.trim()).toBe("ran run custom")
+    }
+  }, 30000)
+}

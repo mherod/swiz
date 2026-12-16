@@ -15,6 +15,7 @@
 
 import { basename, resolve } from "node:path"
 import { formatActionPlan } from "../src/action-plan.ts"
+import { detectCurrentAgentFromHookPayload } from "../src/agent-paths.ts"
 import { extractExecutableSubcommands, normalizeCommand } from "../src/command-utils.ts"
 import { resolveSpawnCwd } from "../src/cwd.ts"
 import {
@@ -24,7 +25,7 @@ import {
   type SwizToolHook,
 } from "../src/SwizHook.ts"
 import type { ToolHookInput } from "../src/schemas.ts"
-import { commandDirectories, isDiskRecoveryCommand } from "../src/utils/disk-recovery.ts"
+import { firstLowDiskTarget } from "../src/utils/disk-recovery.ts"
 import {
   type FreeDiskBytesReader,
   formatFreeSpace,
@@ -1008,13 +1009,19 @@ function buildDenyMessage(
   ].join("\n\n")
 }
 
-async function worktreeInspection(dir: string): Promise<string[]> {
+async function worktreeInspection(dir: string, concise: boolean): Promise<string[]> {
   const { worktreeReliefTargets } = await import("../src/utils/worktree-disk-relief.ts")
   const paths = (await worktreeReliefTargets(dir))
     .filter((path) => !/[\r\n`]/.test(path))
-    .slice(0, 4)
+    .slice(0, concise ? 1 : 4)
   if (!paths.length) return []
+  if (concise && paths[0]!.length > 140)
+    return ["Review ignored worktree caches with `git worktree list` and `du -sh PATH`."]
   const inspection = `du -sh ${paths.map(quotePosixShellArg).join(" ")}`
+  if (concise)
+    return [
+      `Measure an ignored worktree output with \`${inspection}\`. Check for active jobs before cleanup.`,
+    ]
   return [
     `Measure ignored worktree outputs with \`${inspection}\`. Check for active jobs before considering cleanup.`,
   ]
@@ -1024,7 +1031,8 @@ async function worktreeInspection(dir: string): Promise<string[]> {
 async function denyLaunch(
   command: string | null,
   freeBytes: number | null,
-  dir: string
+  dir: string,
+  concise: boolean
 ): Promise<SwizHookOutput> {
   if (freeBytes === null || !Number.isFinite(freeBytes)) {
     return preToolUseDeny(
@@ -1032,7 +1040,17 @@ async function denyLaunch(
     )
   }
   const match = command ? findDiskHeavyCommand(command) : null
-  const review = await worktreeInspection(dir).catch(() => [])
+  const review = await worktreeInspection(dir, concise).catch(() => [])
+  if (concise) {
+    const target = match?.category ?? "command"
+    return preToolUseDeny(
+      [
+        `Low disk space. Blocked ${target} with ${formatFreeSpace(freeBytes)} free. The minimum is ${MIN_FREE_DISK_LABEL}.`,
+        ...review,
+        "Check the volume with `df -h`, free space and retry.",
+      ].join("\n")
+    )
+  }
   return preToolUseDeny(buildDenyMessage(match, freeBytes, review))
 }
 
@@ -1042,14 +1060,15 @@ export async function evaluateLowDiskSpace(
   readFreeBytes: FreeDiskBytesReader = getFreeDiskBytes
 ): Promise<SwizHookOutput> {
   for (const { command, workdir } of shellExecutions(input)) {
-    if (command && isDiskRecoveryCommand(command)) continue
     const cwd = resolve(resolveSpawnCwd(input.cwd), workdir ?? ".")
-    for (const dir of commandDirectories(command, cwd)) {
-      const free = await readFreeBytes(dir).catch(() => null)
-      if (free === null || !Number.isFinite(free) || free < MIN_FREE_DISK_BYTES) {
-        return await denyLaunch(command, free, dir)
-      }
-    }
+    const target = await firstLowDiskTarget(command, cwd, readFreeBytes)
+    if (target)
+      return await denyLaunch(
+        command,
+        target.free,
+        target.dir,
+        detectCurrentAgentFromHookPayload(input)?.id === "codex"
+      )
   }
   return {}
 }

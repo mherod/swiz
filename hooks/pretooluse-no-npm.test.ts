@@ -21,6 +21,23 @@ function runHook(command: string, opts: { toolName?: string; cwd?: string } = {}
 }
 
 describe("pretooluse-no-npm (pnpm project)", () => {
+  test.each([
+    "npm cache verify --offline",
+    "npm cache clean --force",
+    "bun pm cache rm",
+    "yarn cache clean",
+  ])("keeps global recovery available for %s", async (command) => {
+    expect((await runHook(command)).stdout).toBe("")
+  })
+  test.each([
+    "npm cache verify && npm install",
+    "npm cache clean $(npm test)",
+    "npm cache add lodash",
+    "bun run cache clean",
+  ])("maintains project policy for %s", async (command) => {
+    expect((await runHook(command)).decision).toBe("deny")
+  })
+
   describe("npm commands are blocked", () => {
     test("npm install is denied", async () => {
       const result = await runHook("npm install")

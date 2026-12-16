@@ -1,4 +1,6 @@
 import { basename, resolve } from "node:path"
+import { isHookDetailId } from "../dispatch/dispatch-id.ts"
+import { type FreeDiskBytesReader, getFreeDiskBytes, MIN_FREE_DISK_BYTES } from "./disk-space.ts"
 import {
   isReadOnlyInspectionCommand,
   splitShellSegments,
@@ -39,12 +41,25 @@ const INSPECTION = new Set([
   "lsof",
 ])
 const CLEANUP = new Set(["trash", "rmdir", "unlink", "rm"])
-const RECOVERY_VERBS = [
+const PACKAGE_CACHE_VERBS = [
   "pnpm store prune",
   "pnpm cache delete",
+  "pnpm cache prune",
+  "npm cache verify",
   "npm cache clean",
   "bun pm cache rm",
   "yarn cache clean",
+]
+
+/** Global caches do not manage the dependencies of the project in the cwd. */
+export function isPackageCacheMaintenance(tokens: string[]): boolean {
+  return PACKAGE_CACHE_VERBS.some((prefix) =>
+    prefix.split(" ").every((word, i) => tokens[i] === word)
+  )
+}
+
+const RECOVERY_VERBS = [
+  ...PACKAGE_CACHE_VERBS,
   "mo clean",
   "brew cleanup",
   "cargo clean",
@@ -81,7 +96,17 @@ const QUERY_TOOLS = new Set([
 ])
 const CHECK_ONLY = new Set(["-v", "-V", "--version", "-h", "--help"])
 
+function isDetailLookup(tokens: string[]): boolean {
+  return (
+    tokens.length === 4 &&
+    tokens[1] === "hooks" &&
+    tokens[2] === "--details" &&
+    isHookDetailId(tokens[3])
+  )
+}
+
 function isRecoveryVerb(bin: string, tokens: string[]): boolean {
+  if (bin === "swiz" && isDetailLookup(tokens)) return true
   if (bin === "command") return ["-v", "-V"].includes(tokens[1] ?? "")
   if (bin === "sysctl") return tokens.length === 2 && tokens[1] === "vm.swapusage"
   if (tokens.length === 2 && QUERY_TOOLS.has(bin) && CHECK_ONLY.has(tokens[1]!)) return true
@@ -202,4 +227,18 @@ export function commandDirectories(command: string | null, cwd: string, depth = 
     }
   }
   return paths
+}
+
+/** The shell shim and the native hook must check the same cwd and nested volumes. */
+export async function firstLowDiskTarget(
+  command: string | null,
+  cwd: string,
+  readFreeBytes: FreeDiskBytesReader = getFreeDiskBytes
+): Promise<{ dir: string; free: number | null } | null> {
+  if (command && isDiskRecoveryCommand(command)) return null
+  for (const dir of commandDirectories(command, cwd)) {
+    const free = await readFreeBytes(dir).catch(() => null)
+    if (free === null || !Number.isFinite(free) || free < MIN_FREE_DISK_BYTES) return { dir, free }
+  }
+  return null
 }

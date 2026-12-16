@@ -21,6 +21,7 @@ import {
 import type { ShellHookInput } from "../src/schemas.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
 import { evaluateBunCommandPolicy } from "../src/utils/bun-command-policy.ts"
+import { isPackageCacheMaintenance } from "../src/utils/disk-recovery.ts"
 import { detectPackageManagerDetails, type PackageManager } from "../src/utils/package-detection.ts"
 import { splitShellSegments, tokenizeShellSegment } from "../src/utils/shell-patterns.ts"
 import { isConfiguredSkillPath, resolveCanonical } from "./sandbox-path-utils.ts"
@@ -284,7 +285,9 @@ async function evaluate(input: ShellHookInput): Promise<SwizHookOutput> {
   if (!isShellTool(input.tool_name ?? "")) return {}
 
   const command: string = input.tool_input?.command ?? ""
-  const invocations = parseInvocations(command)
+  const invocations = parseInvocations(command).filter(
+    ({ invoked, args }) => !isPackageCacheMaintenance([invoked, ...args])
+  )
   if (invocations.length === 0) return {}
 
   const { cwd } = resolveShellCwd(input)
