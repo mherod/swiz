@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { useTempDir } from "../utils/test-utils.ts"
 
@@ -18,6 +19,39 @@ const MCP_INITIALIZE_REQUEST = `${JSON.stringify({
 })}\n`
 
 describe("index.ts invocation guard", () => {
+  test("piped hook invocation verifies the linked executable when the host supplies _", async () => {
+    const cwd = await tmp.create()
+    const linked = join(cwd, "swiz")
+    await symlink(INDEX_PATH, linked)
+    const proc = Bun.spawn([linked, "dispatch", "--agent", "codex", "preToolUse", "PreToolUse"], {
+      cwd,
+      stdin: new Blob([
+        JSON.stringify({ cwd, tool_name: "Bash", tool_input: { command: "df -h" } }),
+      ]),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: {
+        ...process.env,
+        PATH: `${cwd}:${process.env.PATH}`,
+        HOME: cwd,
+        _: "/host/app",
+        TMPDIR: cwd,
+        SWIZ_CAPTURE_INCOMING: "0",
+        AI_TEST_NO_BACKEND: "1",
+        SWIZ_NO_DAEMON: "1",
+        SWIZ_DIRECT: undefined,
+      },
+    })
+    const [stdout, stderr] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ])
+    await proc.exited
+    expect(stderr).not.toContain("globally linked command")
+    expect(proc.exitCode).toBe(0)
+    expect(JSON.parse(stdout || "{}").decision).not.toBe("block")
+  })
+
   test("direct invocation without SWIZ_DIRECT is blocked", async () => {
     const cwd = await tmp.create()
     const proc = Bun.spawn(["bun", "run", INDEX_PATH, "help"], {

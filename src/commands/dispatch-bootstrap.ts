@@ -28,6 +28,7 @@ import {
   shouldCaptureIncomingPayloads,
 } from "../dispatch/incoming-capture.ts"
 import { tryInstallRegistryFastPath } from "../dispatch/install-registry-fast-path.ts"
+import { tryLowDiskSpaceFastPath } from "../dispatch/low-disk-space-fast-path.ts"
 import { normalizeAgentHookPayload } from "../dispatch/payload-normalize.ts"
 import { formatRecoveryOutput } from "../dispatch/recovery-output.ts"
 import { identityHookApplies, unverifiedIdentityResponse } from "../github-hook-identity.ts"
@@ -430,9 +431,11 @@ export async function runThinDispatch(
     payload = await preparePayload(rawPayloadStr, canonicalEvent, hookEventName)
     enrichDispatchPayload(payload, parsedArgs.agentId, processStartedAt)
 
-    const registryBlock = await tryInstallRegistryFastPath(canonicalEvent, hookEventName, payload)
-    if (registryBlock) {
-      process.stdout.write(`${JSON.stringify(registryBlock)}\n`)
+    const block =
+      (await tryLowDiskSpaceFastPath(canonicalEvent, hookEventName, payload)) ??
+      (await tryInstallRegistryFastPath(canonicalEvent, hookEventName, payload))
+    if (block) {
+      process.stdout.write(`${JSON.stringify(block)}\n`)
       return
     }
 

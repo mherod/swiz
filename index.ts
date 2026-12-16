@@ -18,7 +18,27 @@ const isSwizBinary =
 // A stdio MCP server is only useful with piped stdout, which keeps this
 // exception narrower than ordinary direct checkout invocations.
 const isMcpStdioServer = process.argv[2] === "mcp" && process.stdout.isTTY !== true
-if (!isSwizBinary && !isMcpStdioServer && !process.env.SWIZ_DIRECT) {
+
+// A host can spawn the linked command directly, leaving _ set to its parent.
+// Verify the entry file against PATH before accepting such a hook dispatch.
+async function isLinkedHookDispatch(): Promise<boolean> {
+  if (process.argv[2] !== "dispatch" || process.stdin.isTTY || process.stdout.isTTY) return false
+  const linked = Bun.which("swiz")
+  if (!linked) return false
+  try {
+    const [exe, entry] = await Promise.all([Bun.file(linked).stat(), Bun.file(Bun.main).stat()])
+    return exe.dev === entry.dev && exe.ino === entry.ino
+  } catch {
+    return false
+  }
+}
+
+if (
+  !isSwizBinary &&
+  !isMcpStdioServer &&
+  !process.env.SWIZ_DIRECT &&
+  !(await isLinkedHookDispatch())
+) {
   process.stderr.write(
     "Error: swiz must be invoked via the globally linked command.\n" +
       "\n" +

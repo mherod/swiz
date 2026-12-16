@@ -46,6 +46,14 @@ describe("pretooluse-low-disk-space", () => {
       ["pnpm check-types", "typecheck"],
       ["pnpm check:types", "typecheck"],
       ["pnpm check", "lint"],
+      ["pnpm exec lint-staged --concurrent false", "lint"],
+      ["pnpm recursive --filter web run ci:build:production", "build"],
+      ["pnpm r --parallel run api:type-check:ci", "typecheck"],
+      ["pnpm run --if-present check:types:ci", "typecheck"],
+      ["pnpm -r exec tsc --checkers 1", "typecheck"],
+      ["pnpm lint:eslint:fix", "lint"],
+      ["pnpm --filter=@org/web link ../lib", "link"],
+      ["pnpm run packages:link:local", "link"],
     ]
 
     test.each(cases)("detects %s as %s", (command, expectedCategory) => {
@@ -63,6 +71,10 @@ describe("pretooluse-low-disk-space", () => {
       ["npm run lint", "lint"],
       ["npm --prefix apps/web run build", "build"],
       ["npm -w web run dev", "dev"],
+      ["npm link ./local", "link"],
+      ["npm ln --global", "link"],
+      ["npm run link", "link"],
+      ["npm run web:bundle:prod", "build"],
       ["npm exec -- tsc --noEmit", "typecheck"],
       ["npm exec -c 'eslint .'", "lint"],
       // yarn
@@ -74,6 +86,8 @@ describe("pretooluse-low-disk-space", () => {
       ["yarn workspace @app/web dev", "dev"],
       ["yarn workspaces run build", "build"],
       ["yarn workspaces foreach -A run lint", "lint"],
+      ["yarn workspaces foreach -A -p -j 4 run build", "build"],
+      ["yarn workspace @app/web link ../lib", "link"],
       ["yarn dlx next build", "build"],
       // bun
       ["bun dev", "dev"],
@@ -85,6 +99,11 @@ describe("pretooluse-low-disk-space", () => {
       ["bun run lint:eslint", "lint"],
       ["bun --cwd apps/web run build", "build"],
       ["bun x tsc --noEmit", "typecheck"],
+      ["bun link", "link"],
+      ["bun run --preload ./env.ts scripts/typecheck.ts", "typecheck"],
+      ["bunx --bun tsc --build", "typecheck"],
+      ["npx --prefix apps/web tsc --noEmit", "typecheck"],
+      ["npx --yes @typescript/native-preview@latest --noEmit", "typecheck"],
       // npx / pnpx / bunx / pnpm exec / pnpm dlx
       ["npx tsc --noEmit", "typecheck"],
       ["npx --yes eslint .", "lint"],
@@ -95,6 +114,11 @@ describe("pretooluse-low-disk-space", () => {
       ["pnpm dlx oxlint", "lint"],
       // corepack / node --run / deno
       ["corepack pnpm build", "build"],
+      ["corepack pnpm@10.4.1 run build", "build"],
+      ["node --max-old-space-size=4096 ./scripts/lint-eslint.mjs", "lint"],
+      ["tsx scripts/compile.ts", "build"],
+      ["./scripts/build.sh", "build"],
+      ["bash ./scripts/typecheck.sh", "typecheck"],
       ["node --run build", "build"],
       ["node --run=typecheck", "typecheck"],
       ["deno task dev", "dev"],
@@ -119,6 +143,8 @@ describe("pretooluse-low-disk-space", () => {
       ["npx turbo build", "build"],
       ["nx build web", "build"],
       ["nx run web:dev", "dev"],
+      ["nx run web:build:production", "build"],
+      ["pnpm exec turbo run test web#typecheck --filter=web", "typecheck"],
       ["nx run-many --target=typecheck", "typecheck"],
       ["nx run-many -t lint", "lint"],
       ["nx affected --targets=build,test", "build"],
@@ -177,6 +203,20 @@ describe("pretooluse-low-disk-space", () => {
       ["cargo clippy", "lint"],
       ["go build ./...", "build"],
       ["go vet ./...", "lint"],
+      ["cargo +nightly build --release", "build"],
+      ["swift build -c release", "build"],
+      ["xcrun --sdk macosx swiftc -typecheck Sources/App.swift", "typecheck"],
+      ["xcodebuild -scheme App clean build", "build"],
+      ["xcodebuild -scheme App archive", "build"],
+      ["cmake --build out --parallel", "build"],
+      ["./gradlew clean :app:assembleDebug", "build"],
+      ["gradle :app:lintRelease", "lint"],
+      ["./gradlew :app:linkReleaseFrameworkIosArm64", "link"],
+      ["clang++ -c app.cpp", "build"],
+      ["/usr/bin/ld -o app app.o", "link"],
+      ["ld.lld -o app app.o", "link"],
+      ["wasm-ld --no-entry mod.o", "link"],
+      ["./node_modules/.bin/tsc.cmd -p tsconfig.json", "typecheck"],
       // Direct paths & node_modules entrypoints
       ["./node_modules/.bin/tsc --noEmit", "typecheck"],
       ["node_modules/.bin/eslint .", "lint"],
@@ -200,6 +240,16 @@ describe("pretooluse-low-disk-space", () => {
       ["NODE_ENV=production pnpm build", "build"],
       ["CI=true TURBO_FORCE=1 pnpm lint", "lint"],
       ["env NODE_ENV=production pnpm dev", "dev"],
+      ["cross-env CI=true pnpm lint", "lint"],
+      ['cross-env-shell CI=true "pnpm build && pnpm lint"', "build"],
+      [
+        "export TURBO_CONCURRENCY=2; set -o pipefail; pnpm lint && pnpm typecheck 2>&1 | tail -45",
+        "lint",
+      ],
+      [
+        "pnpm --filter=docs-web specs:check && pnpm --filter=docs-web openapi:check && pnpm --filter=docs-web build",
+        "build",
+      ],
       ['env -S "pnpm build"', "build"],
       ["command pnpm typecheck", "typecheck"],
       ["exec pnpm build", "build"],
@@ -211,6 +261,12 @@ describe("pretooluse-low-disk-space", () => {
       ["dotenvx run -- pnpm build", "build"],
       ['sh -c "pnpm build"', "build"],
       ["bash -lc 'tsc --noEmit'", "typecheck"],
+      ["bash -o pipefail -c 'pnpm typecheck | tail'", "typecheck"],
+      ["pwsh -Command 'pnpm run build'", "build"],
+      [`bun -e 'Bun.spawn(["pnpm","build"])'`, "build"],
+      [`node --eval 'require("child_process").execSync("pnpm typecheck")'`, "typecheck"],
+      [`python3 -c 'subprocess.run(["npm","link"])'`, "link"],
+      [`bun - <<'EOF'\nBun.spawnSync(["pnpm","exec","lint-staged"])\nEOF`, "lint"],
       ['zsh -c "eslint ."', "lint"],
       ['eval "pnpm dev"', "dev"],
       ["echo starting && pnpm build", "build"],
@@ -266,6 +322,26 @@ describe("pretooluse-low-disk-space", () => {
       "which eslint",
       "make clean",
       "make check",
+      "link source target",
+      "ln -s dir newdir",
+      "npm unlink old-package",
+      "pnpm why lint-staged",
+      "pnpm run blink",
+      "pnpm run linting-notes",
+      "bun run ./build-tools/check-disk-space.ts",
+      "node scripts/report.js build",
+      "echo './scripts/build.sh'",
+      "xcrun --find swiftc",
+      "swift build --show-bin-path",
+      "xcodebuild -list",
+      "xcodebuild -scheme App -showBuildSettings",
+      "xcodebuild clean",
+      "./gradlew tasks --all",
+      "gradle clean -x build",
+      "ld --version",
+      "npm link --help",
+      `bun -e 'console.log("pnpm build")'`,
+      `cat <<'EOF'\nBun.spawnSync(["pnpm","build"])\nEOF`,
     ]
 
     test.each(allowed)("allows %s", (command) => {
@@ -287,12 +363,13 @@ describe("pretooluse-low-disk-space", () => {
     })
   })
 
-  describe("evaluateLowDiskSpace — threshold and fail-open behavior", () => {
+  describe("evaluateLowDiskSpace — minimum and recovery access", () => {
     test.each([
       "pnpm dev",
       "pnpm build",
       "pnpm typecheck",
       "pnpm lint",
+      "pnpm link",
     ])("denies %s when only 2 GiB is available", async (command) => {
       const result = await evaluateLowDiskSpace(shellInput(command), () =>
         Promise.resolve(LOW_DISK_BYTES)
@@ -352,16 +429,58 @@ describe("pretooluse-low-disk-space", () => {
       expect(result).toEqual({})
     })
 
-    test("fails open when disk space cannot be determined", async () => {
+    test("requires a valid disk measurement before starting a typecheck", async () => {
       const result = await evaluateLowDiskSpace(shellInput("pnpm typecheck"), () =>
         Promise.resolve(null)
       )
-      expect(result).toEqual({})
+      expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
+    })
+
+    test.each([
+      "pnpm run ci",
+      "bash scripts/verify.sh",
+      "git commit -m work",
+      "make all",
+      "echo 'pnpm build' | sh",
+      'pnpm run "$TARGET"',
+      'sh -c "$COMMAND"',
+      "df -h && pnpm run verify",
+      'echo "$(tsc)"',
+      "build-tool --help",
+      "node -e 'cp.spawn(task, args)'",
+      "git push origin main",
+    ])("does not assume an indirect launch is safe below the floor: %s", async (command) => {
+      const low = await evaluateLowDiskSpace(shellInput(command), () =>
+        Promise.resolve(LOW_DISK_BYTES)
+      )
+      expect(low).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
+      const enough = await evaluateLowDiskSpace(shellInput(command), () =>
+        Promise.resolve(REQUIRED_DISK_BYTES)
+      )
+      expect(enough).toEqual({})
+    })
+
+    test.each([
+      "cd /volume && bun run build",
+      "pnpm --dir=/volume build",
+    ])("checks target volume for %s", async (command) => {
+      const result = await evaluateLowDiskSpace(shellInput(command), (dir) =>
+        Promise.resolve(dir === "/volume" ? LOW_DISK_BYTES : REQUIRED_DISK_BYTES)
+      )
+      expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
     })
 
     test.each([
       "pnpm store prune",
       "mo clean --dry-run",
+      "df -h . && du -sh dist",
+      "git status --short",
+      "bun pm cache rm",
+      "trash .next",
+      "echo '$(tsc)'",
+      "printf '%s' 'pnpm build'",
+      "command -v tsc",
+      "pnpm --version",
     ])("does not query disk space for %s", async (command) => {
       let called = false
       const result = await evaluateLowDiskSpace(shellInput(command), () => {
@@ -380,6 +499,34 @@ describe("pretooluse-low-disk-space", () => {
       })
       expect(result).toEqual({})
       expect(called).toBe(false)
+    })
+
+    test.each([
+      "exec",
+      "functions.exec",
+    ])("checks each literal %s invocation on its volume", async (tool_name) => {
+      const calls: string[] = []
+      const result = await evaluateLowDiskSpace(
+        {
+          tool_name,
+          cwd: "/workspace",
+          tool_input: {
+            code: [
+              'const example = "pnpm build"',
+              'await tools.exec_command({ cmd: "pnpm lint", workdir: "app" })',
+              'await tools.exec_command({ cmd: "pnpm exec lint-staged", workdir: "/volume/ui" })',
+            ].join("\n"),
+          },
+        },
+        (dir) => {
+          calls.push(dir)
+          return Promise.resolve(
+            dir === "/volume/ui" ? REQUIRED_DISK_BYTES - 1 : REQUIRED_DISK_BYTES
+          )
+        }
+      )
+      expect(calls).toEqual(["/workspace/app", "/volume/ui"])
+      expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
     })
 
     test("enforces across cross-agent shell tool aliases", async () => {

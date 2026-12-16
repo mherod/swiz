@@ -650,17 +650,29 @@ function _codexExecArgumentStart(tokens: string[], index: number): number | null
   return tokens[next] === "(" && tokens[next + 1] === "{" ? next + 2 : null
 }
 
-/** Literal tool calls in Codex orchestration; strings and comments remain opaque. */
-export function extractCodexToolCalls(code: string): string[] {
-  const tokens = (code.match(CODEX_CODE_TOKEN_RE) ?? []).filter(
+function tokenizeCodexCode(code: string): string[] {
+  return (code.match(CODEX_CODE_TOKEN_RE) ?? []).filter(
     (token) => !token.startsWith("//") && !token.startsWith("/*")
   )
-  const names: string[] = []
-  for (let index = 0; index < tokens.length; index++) {
-    const name = _codexToolCallName(tokens, index)
-    if (name !== null) names.push(name)
+}
+
+/** Identify tool calls without treating a string literal or comment as executable code. */
+export function codexToolCallSites(code: string): {
+  tokens: string[]
+  calls: Array<{ name: string; argument: number }>
+} {
+  const tokens = tokenizeCodexCode(code)
+  const calls: Array<{ name: string; argument: number }> = []
+  for (let i = 0; i < tokens.length; i++) {
+    const name = _codexToolCallName(tokens, i)
+    if (name !== null) calls.push({ name, argument: i + (tokens[i + 1] === "." ? 4 : 5) })
   }
-  return names
+  return { tokens, calls }
+}
+
+/** Literal tool calls in Codex orchestration; strings and comments remain opaque. */
+export function extractCodexToolCalls(code: string): string[] {
+  return codexToolCallSites(code).calls.map(({ name }) => name)
 }
 
 function _codexToolCallName(tokens: string[], index: number): string | null {
@@ -712,9 +724,7 @@ function _codexCommandFields(tokens: string[], start: number): CodexExecCommand[
  * This inspects literal values and does not evaluate computed JavaScript expressions.
  */
 export function extractCodexExecInvocations(code: string): CodexExecCommand[] {
-  const tokens = (code.match(CODEX_CODE_TOKEN_RE) ?? []).filter(
-    (token) => !token.startsWith("//") && !token.startsWith("/*")
-  )
+  const tokens = tokenizeCodexCode(code)
   const commands: CodexExecCommand[] = []
   for (let index = 0; index < tokens.length; index++) {
     const start = _codexExecArgumentStart(tokens, index)

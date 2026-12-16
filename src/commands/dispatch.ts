@@ -50,6 +50,7 @@ import {
   scheduleIncomingDispatchCapture,
 } from "../dispatch/incoming-capture.ts"
 import { tryInstallRegistryFastPath } from "../dispatch/install-registry-fast-path.ts"
+import { tryLowDiskSpaceFastPath } from "../dispatch/low-disk-space-fast-path.ts"
 import { formatRecoveryOutput } from "../dispatch/recovery-output.ts"
 import { appendHookLog, type HookLogEntry } from "../hook-log.ts"
 import { manifest } from "../manifest.ts"
@@ -342,13 +343,12 @@ async function handleFastDispatchPaths(
   timing: DispatchTiming,
   payload: Record<string, any>
 ): Promise<boolean> {
-  const registryBlock = await tryInstallRegistryFastPath(
-    timing.canonicalEvent,
-    timing.hookEventName,
-    payload
-  )
-  if (registryBlock) {
-    writeResponse(registryBlock)
+  const { canonicalEvent, hookEventName } = timing
+  const block =
+    (await tryLowDiskSpaceFastPath(canonicalEvent, hookEventName, payload)) ??
+    (await tryInstallRegistryFastPath(canonicalEvent, hookEventName, payload))
+  if (block) {
+    writeResponse(block)
     return true
   }
   return false

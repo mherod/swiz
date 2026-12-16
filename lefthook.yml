@@ -11,7 +11,7 @@ pre-commit:
     lint:
       priority: 1
       glob: "*.{ts,tsx,js,jsx,mjs,cjs,json}"
-      run: bunx lint-staged --no-stash --no-hide-partially-staged && bun run lint
+      run: bun scripts/check-disk-space.ts && bunx lint-staged --no-stash --no-hide-partially-staged && bun scripts/check-disk-space.ts && bun run lint
       stage_fixed: true
       skip:
         - merge
@@ -19,7 +19,7 @@ pre-commit:
     typecheck:
       priority: 2
       glob: "*.ts"
-      run: bun run typecheck
+      run: bun scripts/check-disk-space.ts && bun run typecheck
       skip:
         - merge
         - rebase

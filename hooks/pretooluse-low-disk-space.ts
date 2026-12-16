@@ -1,51 +1,55 @@
 #!/usr/bin/env bun
 
 /**
- * PreToolUse hook: Block disk-heavy dev, build, typecheck, and lint commands
+ * PreToolUse hook: Block disk-heavy dev, build, link, typecheck, and lint commands
  * when the filesystem has less than the shared free-space minimum.
  *
- * Covers `pnpm dev`, `pnpm build`, `pnpm typecheck`, `pnpm lint`, and common
+ * Covers `pnpm dev`, `pnpm build`, `pnpm link`, `pnpm typecheck`, `pnpm lint`, and common
  * equivalents (other package managers, monorepo orchestrators, task runners,
  * direct compilers/bundlers/linters, `node_modules/.bin` paths, command
- * wrappers, nested shells, and command substitutions) so agents cannot bypass
- * the check via escape hatches.
+ * wrappers, nested shells, command substitutions and literal Codex tool calls).
  *
- * Dual-mode: exports a SwizShellHook for inline dispatch and remains
+ * Dual-mode: exports a SwizToolHook for inline dispatch and remains
  * executable as a standalone script for backwards compatibility and testing.
  */
 
-import { statfs } from "node:fs/promises"
-import { basename } from "node:path"
+import { basename, resolve } from "node:path"
 import { formatActionPlan } from "../src/action-plan.ts"
 import { extractExecutableSubcommands, normalizeCommand } from "../src/command-utils.ts"
-import { resolveShellCwd } from "../src/cwd.ts"
+import { resolveSpawnCwd } from "../src/cwd.ts"
 import {
   preToolUseDeny,
   runSwizHookAsMain,
   type SwizHookOutput,
-  type SwizShellHook,
+  type SwizToolHook,
 } from "../src/SwizHook.ts"
-import type { ShellHookInput } from "../src/schemas.ts"
-import { isShellTool } from "../src/tool-matchers.ts"
+import type { ToolHookInput } from "../src/schemas.ts"
+import { commandDirectories, isDiskRecoveryCommand } from "../src/utils/disk-recovery.ts"
 import {
+  type FreeDiskBytesReader,
   formatFreeSpace,
+  getFreeDiskBytes,
   MIN_FREE_DISK_BYTES,
   MIN_FREE_DISK_LABEL,
   MIN_FREE_DISK_SPACE,
 } from "../src/utils/disk-space.ts"
+import { extractInlineShellCommands } from "../src/utils/inline-shell-commands.ts"
+import { shellExecutions } from "../src/utils/shell-execution.ts"
 import { type ShellHeredoc, splitHeredocBodies } from "../src/utils/shell-heredocs.ts"
-import { splitShellSegments, tokenizeShellSegment } from "../src/utils/shell-patterns.ts"
+import {
+  quotePosixShellArg,
+  splitShellSegments,
+  tokenizeShellSegment,
+} from "../src/utils/shell-patterns.ts"
 
-export { MIN_FREE_DISK_BYTES }
+export { type FreeDiskBytesReader, getFreeDiskBytes, MIN_FREE_DISK_BYTES }
 
-export type DiskHeavyCategory = "dev" | "build" | "typecheck" | "lint"
+export type DiskHeavyCategory = "dev" | "build" | "link" | "typecheck" | "lint"
 
 export interface MatchedDiskHeavyCommand {
   category: DiskHeavyCategory
   invocation: string
 }
-
-export type FreeDiskBytesReader = (dir: string) => Promise<number | null>
 
 const MAX_RECURSION_DEPTH = 6
 const SHELL_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/
@@ -64,7 +68,17 @@ const SHELL_KEYWORDS = new Set([
   "while",
   "until",
 ])
-const SHELL_EXECUTABLES = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
+const SHELL_EXECUTABLES = new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "dash",
+  "ksh",
+  "fish",
+  "pwsh",
+  "powershell",
+])
+const INLINE_RUNTIMES = new Set(["bun", "node", "deno", "python", "python3", "tsx", "ts-node"])
 
 const WRAPPER_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
   env: new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]),
@@ -80,6 +94,7 @@ const WRAPPER_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
   watch: new Set(["-n", "--interval", "-d", "--differences"]),
   dotenv: new Set(["-e", "-v", "-p", "-c"]),
   dotenvx: new Set(["-f", "--env-file", "-fk", "--env-keys-file", "-e", "--env"]),
+  xcrun: new Set(["--sdk", "-sdk", "--toolchain", "-toolchain"]),
   xargs: new Set(["-I", "-J", "-L", "-n", "-P", "-s", "-d", "-E", "--max-args", "--max-procs"]),
 }
 
@@ -89,6 +104,8 @@ const SIMPLE_WRAPPERS = new Set([
   "chronic",
   "command",
   "corepack",
+  "cross-env",
+  "cross-env-shell",
   "doas",
   "dotenv",
   "dotenvx",
@@ -139,8 +156,18 @@ const PM_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
     "--package",
   ]),
   yarn: new Set(["--cwd", "--mode", "--registry", "-p", "--package"]),
+  foreach: new Set(["-j", "--jobs", "--from", "--include", "--exclude"]),
   bun: new Set(["--cwd", "--filter", "-F", "--config", "-c", "--env-file", "--preload", "-r"]),
-  npx: new Set(["-p", "--package", "--registry", "--cache", "--userconfig"]),
+  npx: new Set([
+    "-p",
+    "--package",
+    "--registry",
+    "--cache",
+    "--userconfig",
+    "--prefix",
+    "-w",
+    "--workspace",
+  ]),
   pnpx: new Set(["-p", "--package", "--registry", "--cache", "--userconfig"]),
   bunx: new Set(["-p", "--package"]),
   turbo: new Set([
@@ -190,6 +217,10 @@ const PM_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
   just: new Set(["-f", "--justfile", "-d", "--working-directory", "--set"]),
   task: new Set(["-t", "--taskfile", "-d", "--dir", "-o", "--output"]),
   node: new Set(["-r", "--require", "--import", "--loader", "--conditions", "-C", "--env-file"]),
+  swift: new Set(["--package-path", "--scratch-path", "--configuration", "-c"]),
+  cargo: new Set(["--config", "-Z", "-C"]),
+  biome: new Set(["--config-path", "--colors", "--reporter"]),
+  gradle: new Set(["-p", "--project-dir", "-x", "--exclude-task", "-g", "--gradle-user-home"]),
 }
 
 const ALWAYS_TYPECHECK_TOOLS = new Set([
@@ -200,6 +231,7 @@ const ALWAYS_TYPECHECK_TOOLS = new Set([
   "pyright",
   "basedpyright",
   "mypy",
+  "tsc-files",
 ])
 
 const ALWAYS_LINT_TOOLS = new Set([
@@ -209,6 +241,23 @@ const ALWAYS_LINT_TOOLS = new Set([
   "stylelint",
   "tslint",
   "golangci-lint",
+  "lint-staged",
+  "swiftlint",
+  "clippy-driver",
+])
+
+const LINK_TOOLS = new Set([
+  "ld",
+  "ld64",
+  "ld.lld",
+  "ld.gold",
+  "ld.bfd",
+  "lld",
+  "lld-link",
+  "ld64.lld",
+  "wasm-ld",
+  "rust-lld",
+  "mold",
 ])
 
 const ALWAYS_BUILD_TOOLS = new Set([
@@ -224,6 +273,16 @@ const ALWAYS_BUILD_TOOLS = new Set([
   "swc",
   "babel",
   "build-storybook",
+  "clang",
+  "clang++",
+  "cc",
+  "c++",
+  "gcc",
+  "g++",
+  "javac",
+  "kotlinc",
+  "rustc",
+  "ninja",
 ])
 
 const ALWAYS_DEV_TOOLS = new Set(["webpack-dev-server", "start-storybook", "turbopack"])
@@ -252,6 +311,11 @@ const SUBCOMMAND_TOOL_RULES: Record<string, Readonly<Record<string, DiskHeavyCat
   nest: { start: "dev", build: "build" },
   biome: { check: "lint", lint: "lint", ci: "lint" },
   ruff: { check: "lint" },
+  ty: { check: "typecheck" },
+  swift: { build: "build", run: "build" },
+  bazel: { build: "build" },
+  bazelisk: { build: "build" },
+  zig: { build: "build", "build-exe": "build", "build-lib": "build", "build-obj": "build" },
   cargo: { build: "build", b: "build", check: "typecheck", c: "typecheck", clippy: "lint" },
   go: { build: "build", vet: "lint" },
   dotnet: { build: "build" },
@@ -268,12 +332,14 @@ const PACKAGE_TO_BINARY: Readonly<Record<string, string>> = {
 }
 
 const DEV_SCRIPT_RE = /^(?:dev(?:[:_-].+)?|.+[:_-]dev|serve(?:[:_-].+)?|develop(?:[:_-].+)?)$/
-const BUILD_SCRIPT_RE = /^(?:build(?:[:_-].+)?|.+[:_-]build|compile(?:[:_-].+)?)$/
+// Match whole task components, including namespaced and configured targets.
+const BUILD_SCRIPT_RE = /(?:^|[:._-])(?:build|compile|bundle)(?:$|[:._-])/
 const TYPECHECK_SCRIPT_RE =
-  /^(?:type[-_]?check(?:[:_-].+)?|.+[:_-]type[-_]?check|check[:_-]types?|types?[:_-]check|ts[:_-]check|check[:_-]ts|tsc(?:[:_-].+)?)$/
-const LINT_SCRIPT_RE = /^(?:lint(?:[:_-].+)?|.+[:_-]lint|eslint|oxlint|biome)$/
+  /(?:^|[:._-])(?:(?:types?|ts)[:._-]?check|check[:._-]?(?:types?|ts)|tsc|tsgo)(?:$|[:._-])/
+const LINT_SCRIPT_RE = /(?:^|[:._-])(?:lint|eslint|oxlint|stylelint|biome)(?:$|[:._-])/
+const LINK_SCRIPT_RE = /(?:^|[:._-])link(?:$|[:._-])/
 
-/** Classify a package script or task target name into one of the four guarded categories. */
+/** Classify a package script or task target name into a guarded category. */
 export function classifyScriptName(
   rawName: string,
   opts: { allowBareCheck?: boolean } = {}
@@ -284,6 +350,7 @@ export function classifyScriptName(
   if (LINT_SCRIPT_RE.test(name)) return "lint"
   if (opts.allowBareCheck && name === "check") return "lint"
   if (BUILD_SCRIPT_RE.test(name)) return "build"
+  if (LINK_SCRIPT_RE.test(name)) return "link"
   if (DEV_SCRIPT_RE.test(name)) return "dev"
   return null
 }
@@ -298,18 +365,14 @@ function stripRedirections(tokens: string[]): string[] {
   return kept
 }
 
-function stripOuterGrouping(tokens: string[]): string[] {
-  const cleaned = tokens.map((t) => t)
+function commandTokens(segment: string): string[] {
+  // Strip closing shell groups before tokenizing so quoted interpreter code
+  // keeps its trailing parentheses and braces.
+  const cleaned = stripRedirections(tokenizeShellSegment(segment.trimEnd().replace(/[)}]+$/, "")))
   while (cleaned.length > 0 && SHELL_KEYWORDS.has(cleaned[0]!)) cleaned.shift()
   if (cleaned.length > 0) {
     cleaned[0] = cleaned[0]!.replace(/^[({]+/, "")
     if (!cleaned[0]) cleaned.shift()
-  }
-  while (cleaned.length > 0) {
-    const last = cleaned.length - 1
-    cleaned[last] = cleaned[last]!.replace(/[)}]+$/, "")
-    if (!cleaned[last]) cleaned.pop()
-    else break
   }
   return cleaned
 }
@@ -338,9 +401,12 @@ function shellCommandFlagBody(tokens: string[], start: number): string | null {
   for (let i = start; i < tokens.length; i++) {
     const token = tokens[i]!
     if (token === "--") break
-    if (token === "--command") return tokens[i + 1] ?? null
+    if (/^[-+]o$/.test(token)) {
+      i++
+      continue
+    }
+    if (/^--?command$/i.test(token) || /^-[^-]*c/.test(token)) return tokens[i + 1] ?? null
     if (token.startsWith("--command=")) return token.slice("--command=".length) || null
-    if (/^-[^-]*c/.test(token)) return tokens[i + 1] ?? null
     if (!token.startsWith("-")) break
   }
   return null
@@ -358,13 +424,10 @@ function extractCallOptionBody(tokens: string[], start: number): string | null {
 }
 
 function normalizePackageBinary(spec: string): string {
-  const trimmed = spec.trim()
-  const withoutVersion = trimmed.startsWith("@")
-    ? trimmed.replace(/^(@[^/]+\/[^@]+)@.+$/, "$1")
-    : trimmed.replace(/@.+$/, "")
+  const withoutVersion = spec.trim().replace(/([^/])@[^/]+$/, "$1")
   const mapped = PACKAGE_TO_BINARY[withoutVersion.toLowerCase()]
   if (mapped) return mapped
-  const base = basename(withoutVersion).replace(/\.(?:[cm]?js|ts|cmd|ps1)$/i, "")
+  const base = basename(withoutVersion).replace(/\.(?:[cm]?js|ts|cmd|ps1|exe)$/i, "")
   return base.toLowerCase()
 }
 
@@ -393,11 +456,32 @@ function isCommandLookup(tokens: string[], start: number): boolean {
   return flags.some((f) => /^-[p]*[vV]/.test(f))
 }
 
+type WrapperResult = { nextIndex: number; nestedBody?: string; abort?: boolean }
+
+function unwrapWrapperArgs(tokens: string[], index: number, execName: string): WrapperResult {
+  let next = skipOptions(tokens, index + 1, WRAPPER_VALUE_FLAGS[execName])
+  if (
+    execName === "xcrun" &&
+    tokens.slice(index + 1, next).some((arg) => /^--?(?:f|find)$/.test(arg))
+  ) {
+    return { nextIndex: next, abort: true }
+  }
+  if (execName === "cross-env-shell") {
+    while (tokens[next] && SHELL_ASSIGNMENT_RE.test(tokens[next]!)) next++
+    return { nextIndex: next, nestedBody: tokens.slice(next).join(" ") }
+  }
+  if (execName === "timeout" || execName === "gtimeout") next++
+  if (execName === "dotenvx" && tokens[next] === "run") {
+    next = skipOptions(tokens, next + 1, WRAPPER_VALUE_FLAGS.dotenvx)
+  }
+  return { nextIndex: next }
+}
+
 function unwrapSingleWrapper(
   tokens: string[],
   index: number,
   execName: string
-): { nextIndex: number; nestedBody?: string; abort?: boolean } | null {
+): WrapperResult | null {
   if (!SIMPLE_WRAPPERS.has(execName)) return null
   if (execName === "command" && isCommandLookup(tokens, index + 1)) {
     return { nextIndex: tokens.length, abort: true }
@@ -406,12 +490,7 @@ function unwrapSingleWrapper(
     const splitBody = extractEnvSplitString(tokens, index + 1)
     if (splitBody !== null) return { nextIndex: tokens.length, nestedBody: splitBody }
   }
-  let next = skipOptions(tokens, index + 1, WRAPPER_VALUE_FLAGS[execName])
-  if (execName === "timeout" || execName === "gtimeout") next++
-  if (execName === "dotenvx" && tokens[next] === "run") {
-    next = skipOptions(tokens, next + 1, WRAPPER_VALUE_FLAGS.dotenvx)
-  }
-  return { nextIndex: next }
+  return unwrapWrapperArgs(tokens, index, execName)
 }
 
 function unwrapLeadingPrefixes(
@@ -444,13 +523,25 @@ function classifyWranglerArgs(args: string[], posIdx: number): DiskHeavyCategory
   return null
 }
 
-function classifyGradleArg(first: string | undefined): DiskHeavyCategory | null {
-  if (!first) return null
-  if (/^(?:build|assemble|compile)/i.test(first)) return "build"
-  return first === "lint" || first === "check" ? "lint" : null
+function classifyGradleArgs(args: string[]): DiskHeavyCategory | null {
+  for (let i = 0; i < args.length; i++) {
+    i = skipOptions(args, i, PM_VALUE_FLAGS.gradle)
+    const task = args[i]?.split(":").at(-1) ?? ""
+    if (/^(?:build|assemble|compile|bundle|package)/i.test(task)) return "build"
+    if (/^(?:lint|check$)/i.test(task)) return "lint"
+    if (/^link/i.test(task)) return "link"
+  }
+  return null
 }
 
-const VITE_LIKE_CLASSIFIERS: Readonly<
+function classifyXcodeBuild(args: string[]): DiskHeavyCategory | null {
+  if (args.some((a) => /^-(?:list|version|help|show\w+|dry-run|checkFirstLaunchStatus)$/.test(a)))
+    return null
+  if (args.some((a) => /^(?:build|archive|analyze|test|install)(?:-|$)/.test(a))) return "build"
+  return args.includes("clean") ? null : "build"
+}
+
+const TOOL_CLASSIFIERS: Readonly<
   Record<string, (args: string[], posIdx: number) => DiskHeavyCategory | null>
 > = {
   vite: (args, posIdx) => (args[posIdx]?.toLowerCase() === "build" ? "build" : "dev"),
@@ -460,29 +551,34 @@ const VITE_LIKE_CLASSIFIERS: Readonly<
     return first === "serve" || first === "dev" ? "dev" : "build"
   },
   wrangler: classifyWranglerArgs,
-  gradle: (args, posIdx) => classifyGradleArg(args[posIdx]?.toLowerCase()),
-  gradlew: (args, posIdx) => classifyGradleArg(args[posIdx]?.toLowerCase()),
+  gradle: classifyGradleArgs,
+  gradlew: classifyGradleArgs,
+  xcodebuild: classifyXcodeBuild,
+  cmake: (args) => (args.includes("--build") ? "build" : null),
+  swiftc: (args) => (args.includes("-typecheck") ? "typecheck" : "build"),
+  swift: (args, posIdx) =>
+    args.includes("--show-bin-path")
+      ? null
+      : (SUBCOMMAND_TOOL_RULES.swift?.[args[posIdx] ?? ""] ?? null),
 }
 
-function classifyViteLike(cmd: string, args: string[]): DiskHeavyCategory | null {
-  const classifier = VITE_LIKE_CLASSIFIERS[cmd]
-  return classifier ? classifier(args, skipOptions(args, 0)) : null
+function classifyToolArgs(cmd: string, args: string[]): DiskHeavyCategory | null {
+  const start = cmd === "cargo" && args[0]?.startsWith("+") ? 1 : 0
+  const idx = skipOptions(args, start, PM_VALUE_FLAGS[cmd])
+  const classifier = TOOL_CLASSIFIERS[cmd]
+  if (classifier) return classifier(args, idx)
+  return SUBCOMMAND_TOOL_RULES[cmd]?.[args[idx]?.toLowerCase() ?? ""] ?? null
 }
 
 function classifyDirectTool(cmd: string, args: string[]): DiskHeavyCategory | null {
   if (isHelpOrVersionQuery(args, true)) return null
   if (ALWAYS_TYPECHECK_TOOLS.has(cmd)) return "typecheck"
   if (ALWAYS_LINT_TOOLS.has(cmd)) return "lint"
+  if (LINK_TOOLS.has(cmd)) return "link"
   if (ALWAYS_BUILD_TOOLS.has(cmd)) return "build"
   if (ALWAYS_DEV_TOOLS.has(cmd)) return "dev"
 
-  const subRule = SUBCOMMAND_TOOL_RULES[cmd]
-  if (subRule) {
-    const subIdx = skipOptions(args, 0)
-    const sub = args[subIdx]?.toLowerCase() ?? ""
-    return subRule[sub] ?? null
-  }
-  return classifyViteLike(cmd, args)
+  return classifyToolArgs(cmd, args)
 }
 
 function classifyTurboArgs(args: string[]): DiskHeavyCategory | null {
@@ -508,7 +604,7 @@ function classifyTurboArgs(args: string[]): DiskHeavyCategory | null {
 
 function classifyNxTargetList(rawTargets: string): DiskHeavyCategory | null {
   for (const part of rawTargets.split(",")) {
-    const target = part.includes(":") ? part.slice(part.lastIndexOf(":") + 1) : part
+    const target = part.includes(":") ? part.split(":")[1]! : part
     const category = classifyScriptName(target, { allowBareCheck: true })
     if (category) return category
   }
@@ -623,10 +719,18 @@ function classifyYarnTokens(args: string[], depth: number): MatchedDiskHeavyComm
   } else if (first === "workspaces") {
     idx++
     if (args[idx]?.toLowerCase() === "foreach") {
-      idx = skipOptions(args, idx + 1, PM_VALUE_FLAGS.yarn)
+      idx = skipOptions(args, idx + 1, PM_VALUE_FLAGS.foreach)
     }
   }
   return classifyPmSubcommand("yarn", args.slice(idx), depth)
+}
+
+function classifyScriptPath(script: string, args: string[]): MatchedDiskHeavyCommand | null {
+  if (isHelpOrVersionQuery(args, true)) return null
+  const name = basename(script)
+  if (!/\.(?:[cm]?[jt]sx?|sh|bash|zsh|py)$/i.test(name)) return null
+  const category = classifyScriptName(name.slice(0, name.lastIndexOf(".")))
+  return category ? { category, invocation: script } : null
 }
 
 function classifyNodeTokens(args: string[], depth: number): MatchedDiskHeavyCommand | null {
@@ -647,7 +751,7 @@ function classifyNodeTokens(args: string[], depth: number): MatchedDiskHeavyComm
   const scriptPath = args[scriptIdx]
   if (!scriptPath) return null
   const tool = nodeModulesBinaryName(scriptPath)
-  if (!tool) return null
+  if (!tool) return classifyScriptPath(scriptPath, args.slice(scriptIdx + 1))
   return classifyCommandTokens([tool, ...args.slice(scriptIdx + 1)], depth + 1)
 }
 
@@ -680,6 +784,7 @@ function classifyPmRunTarget(
   const nodeModTool = nodeModulesBinaryName(target)
   if (nodeModTool) return classifyCommandTokens([nodeModTool, ...rest], depth + 1)
 
+  if (target.includes("/")) return classifyScriptPath(target, rest)
   const scriptCategory = classifyScriptName(target, { allowBareCheck: true })
   if (scriptCategory) return { category: scriptCategory, invocation: `${pm} ${target}` }
 
@@ -705,23 +810,26 @@ function isPmExecSubcommand(pm: "pnpm" | "npm" | "yarn" | "bun", subLower: strin
   )
 }
 
+function pmCommandIndex(pm: string, args: string[]): number {
+  const idx = skipOptions(args, 0, PM_VALUE_FLAGS[pm])
+  if (pm === "pnpm" && (args[idx] === "recursive" || args[idx] === "r")) {
+    return skipOptions(args, idx + 1, PM_VALUE_FLAGS.pnpm)
+  }
+  return idx
+}
+
 function classifyPmSubcommand(
   pm: "pnpm" | "npm" | "yarn" | "bun",
   args: string[],
   depth: number
 ): MatchedDiskHeavyCommand | null {
   if (isHelpOrVersionQuery(args, true)) return null
-  const idx = skipOptions(args, 0, PM_VALUE_FLAGS[pm])
+  const idx = pmCommandIndex(pm, args)
   const sub = args[idx]
   if (!sub) return null
   const subLower = sub.toLowerCase()
   const afterSub = args.slice(idx + 1)
 
-  if (pm === "bun" && subLower === "build") {
-    return isHelpOrVersionQuery(afterSub, false)
-      ? null
-      : { category: "build", invocation: "bun build" }
-  }
   if (isPmRunSubcommand(pm, subLower)) {
     const scriptIdx = skipOptions(afterSub, 0, PM_VALUE_FLAGS[pm])
     const script = afterSub[scriptIdx]
@@ -730,7 +838,11 @@ function classifyPmSubcommand(
   if (isPmExecSubcommand(pm, subLower)) {
     return classifyRunnerTokens(afterSub, PM_VALUE_FLAGS[pm]!, depth)
   }
-  if (pm === "npm") return null
+  if (pm === "npm") {
+    return subLower === "link" || subLower === "ln"
+      ? { category: "link", invocation: `npm ${sub}` }
+      : null
+  }
   return classifyPmRunTarget(pm, sub, afterSub, depth)
 }
 
@@ -746,6 +858,10 @@ const SPECIAL_COMMAND_CLASSIFIERS: Readonly<Record<string, SpecialCommandClassif
   pnpx: (args, depth) => classifyRunnerTokens(args, PM_VALUE_FLAGS.pnpx!, depth),
   bunx: (args, depth) => classifyRunnerTokens(args, PM_VALUE_FLAGS.bunx!, depth),
   node: (args, depth) => classifyNodeTokens(args, depth),
+  tsx: classifyNodeTokens,
+  "ts-node": classifyNodeTokens,
+  python: classifyNodeTokens,
+  python3: classifyNodeTokens,
   deno: (args) => classifyDenoTokens(args),
 }
 
@@ -757,7 +873,31 @@ function classifyDirectOrOrchestrator(
   const orchestrator = classifyOrchestrator(cmd, args)
   if (orchestrator) return { category: orchestrator, invocation: remaining.slice(0, 3).join(" ") }
   const direct = classifyDirectTool(cmd, args)
-  return direct ? { category: direct, invocation: remaining.slice(0, 2).join(" ") } : null
+  return direct
+    ? { category: direct, invocation: remaining.slice(0, 2).join(" ") }
+    : classifyScriptPath(remaining[0]!, args)
+}
+
+function inspectInlineCode(code: string, depth: number): MatchedDiskHeavyCommand | null {
+  for (const child of extractInlineShellCommands(code)) {
+    const hit = findDiskHeavyCommand(child, depth + 1)
+    if (hit) return hit
+  }
+  return null
+}
+
+function inspectInterpreter(cmd: string, remaining: string[], depth: number) {
+  if (SHELL_EXECUTABLES.has(cmd)) {
+    const body = shellCommandFlagBody(remaining, 1)
+    if (body) return findDiskHeavyCommand(body, depth + 1)
+    const scriptIdx = skipOptions(remaining, 1)
+    return classifyScriptPath(remaining[scriptIdx] ?? "", remaining.slice(scriptIdx + 1))
+  }
+  const flags = cmd.startsWith("python") ? ["-c"] : ["-e", "--eval", "-p", "--print"]
+  const index = remaining.findIndex((token) => flags.includes(token))
+  if (index > 0) return inspectInlineCode(remaining[index + 1] ?? "", depth)
+  const literal = remaining.find((token) => token.startsWith("--eval="))
+  return literal ? inspectInlineCode(literal.slice(7), depth) : null
 }
 
 function classifyCommandTokens(tokens: string[], depth: number): MatchedDiskHeavyCommand | null {
@@ -772,10 +912,13 @@ function classifyCommandTokens(tokens: string[], depth: number): MatchedDiskHeav
   const remaining = unwrapped.remaining
   if (remaining.length === 0) return null
 
-  const cmd = basename(remaining[0]!).toLowerCase()
-  if (SHELL_EXECUTABLES.has(cmd)) {
-    const body = shellCommandFlagBody(remaining, 1)
-    return body ? findDiskHeavyCommand(body, depth + 1) : null
+  const cmd = basename(remaining[0]!)
+    .toLowerCase()
+    .replace(/\.(?:cmd|exe|ps1)$/, "")
+    .replace(/^(pnpm|yarn|npm|bun)@.+$/, "$1")
+  if (SHELL_EXECUTABLES.has(cmd) || INLINE_RUNTIMES.has(cmd)) {
+    const match = inspectInterpreter(cmd, remaining, depth)
+    if (match) return match
   }
   const special = SPECIAL_COMMAND_CLASSIFIERS[cmd]
   if (special) return special(remaining.slice(1), depth)
@@ -783,20 +926,22 @@ function classifyCommandTokens(tokens: string[], depth: number): MatchedDiskHeav
   return classifyDirectOrOrchestrator(cmd, remaining)
 }
 
-function heredocFeedsShell(header: string): boolean {
+function heredocFeeds(header: string, executables: Set<string>): boolean {
   return splitShellSegments(header).some((segment) => {
-    const tokens = stripOuterGrouping(
-      stripRedirections(tokenizeShellSegment(normalizeCommand(segment)))
-    )
+    const tokens = commandTokens(normalizeCommand(segment))
     const unwrapped = unwrapLeadingPrefixes(tokens)
     const first = unwrapped?.remaining[0]
-    return first !== undefined && SHELL_EXECUTABLES.has(basename(first).toLowerCase())
+    return first !== undefined && executables.has(basename(first).toLowerCase())
   })
 }
 
 function inspectHeredoc(heredoc: ShellHeredoc, depth: number): MatchedDiskHeavyCommand | null {
-  if (heredocFeedsShell(heredoc.header)) {
+  if (heredocFeeds(heredoc.header, SHELL_EXECUTABLES)) {
     return findDiskHeavyCommand(heredoc.body, depth + 1)
+  }
+  if (heredocFeeds(heredoc.header, INLINE_RUNTIMES)) {
+    const inline = inspectInlineCode(heredoc.body, depth)
+    if (inline) return inline
   }
   if (heredoc.quoted) return null
   for (const match of heredoc.body.matchAll(HEREDOC_SUBCOMMAND_RE)) {
@@ -809,7 +954,7 @@ function inspectHeredoc(heredoc: ShellHeredoc, depth: number): MatchedDiskHeavyC
 }
 
 /**
- * Inspect a shell command string and return the first matched dev/build/typecheck/lint
+ * Inspect a shell command string and return the first matched dev/build/link/typecheck/lint
  * invocation (including common equivalents and wrapper/subshell forms), or null.
  */
 export function findDiskHeavyCommand(command: string, depth = 0): MatchedDiskHeavyCommand | null {
@@ -829,35 +974,26 @@ export function findDiskHeavyCommand(command: string, depth = 0): MatchedDiskHea
 
   for (const segment of splitShellSegments(normalized)) {
     const collapsed = segment.replace(PATH_PREFIX_SUB_RE, "/sub")
-    const tokens = stripOuterGrouping(stripRedirections(tokenizeShellSegment(collapsed)))
+    const tokens = commandTokens(collapsed)
     const hit = classifyCommandTokens(tokens, depth)
     if (hit) return hit
   }
   return null
 }
 
-/** Read available bytes on the filesystem containing `dir` (falls back to cwd and `/`). */
-export async function getFreeDiskBytes(dir: string): Promise<number | null> {
-  for (const target of [dir, process.cwd(), "/"]) {
-    if (!target) continue
-    try {
-      const stats = await statfs(target)
-      const available = Number(stats.bavail) * Number(stats.bsize)
-      if (Number.isFinite(available) && available >= 0) return available
-    } catch {
-      // Path may not exist yet; try next candidate.
-    }
-  }
-  return null
-}
-
-function buildDenyMessage(match: MatchedDiskHeavyCommand, freeBytes: number): string {
+function buildDenyMessage(
+  match: MatchedDiskHeavyCommand | null,
+  freeBytes: number,
+  review: string[]
+): string {
   return [
-    `**Low disk space: \`${match.invocation}\` (${match.category}) blocked.**`,
-    `Available free disk space is ${formatFreeSpace(freeBytes)}, which is below the ${MIN_FREE_DISK_LABEL} minimum required to run dev, build, typecheck, or lint commands safely.`,
-    "Do not try to work around this check with an alternative package manager, task runner, or direct binary (e.g. `npm`, `yarn`, `bun`, `npx`, `turbo`, `nx`, `tsc`, `eslint`, `biome`, `next`, `vite`).",
+    match
+      ? `**Low disk space: \`${match.invocation}\` (${match.category}) blocked.**`
+      : "**Low disk space. Swiz cannot verify that this launch is lightweight.**",
+    `Available free disk space is ${formatFreeSpace(freeBytes)}, which is below the ${MIN_FREE_DISK_LABEL} minimum required to run dev, build, link, typecheck, or lint commands safely.`,
     formatActionPlan([
       "Check available disk space (`df -h`) and size cleanup candidates on the affected filesystem (`du -sh PATH`).",
+      ...review,
       "Review generated `.next`, `dist`, and `.turbo/cache` directories and the npm cache at `~/.npm/_npx`. For pnpm or Bun caches, use `pnpm store prune` or `bun pm cache rm` as appropriate.",
       ...(process.platform === "darwin"
         ? [
@@ -865,37 +1001,67 @@ function buildDenyMessage(match: MatchedDiskHeavyCommand, freeBytes: number): st
           ]
         : []),
       `Free up space on the affected filesystem until ${MIN_FREE_DISK_SPACE} is available, or ask the user to review cleanup candidates.`,
-      `Re-run \`${match.invocation}\` once at least ${MIN_FREE_DISK_SPACE} is free.`,
+      match
+        ? `Re-run \`${match.invocation}\` once at least ${MIN_FREE_DISK_SPACE} is free.`
+        : `Retry the command once at least ${MIN_FREE_DISK_SPACE} is free.`,
     ]),
   ].join("\n\n")
 }
 
-/** Evaluate the low-disk-space PreToolUse gate with an injectable disk-space reader. */
-export async function evaluateLowDiskSpace(
-  input: ShellHookInput,
-  readFreeBytes: FreeDiskBytesReader = getFreeDiskBytes
-): Promise<SwizHookOutput> {
-  if (!isShellTool(input.tool_name ?? "")) return {}
-
-  const command = typeof input.tool_input?.command === "string" ? input.tool_input.command : ""
-  const match = findDiskHeavyCommand(command)
-  if (!match) return {}
-
-  const { cwd } = resolveShellCwd(input)
-  const freeBytes = await readFreeBytes(cwd)
-  if (freeBytes === null || freeBytes >= MIN_FREE_DISK_BYTES) return {}
-
-  return preToolUseDeny(buildDenyMessage(match, freeBytes))
+async function worktreeInspection(dir: string): Promise<string[]> {
+  const { worktreeReliefTargets } = await import("../src/utils/worktree-disk-relief.ts")
+  const paths = (await worktreeReliefTargets(dir))
+    .filter((path) => !/[\r\n`]/.test(path))
+    .slice(0, 4)
+  if (!paths.length) return []
+  const inspection = `du -sh ${paths.map(quotePosixShellArg).join(" ")}`
+  return [
+    `Measure ignored worktree outputs with \`${inspection}\`. Check for active jobs before considering cleanup.`,
+  ]
 }
 
-const pretooluseLowDiskSpace: SwizShellHook = {
+/** Classify the command only on a failed preflight. Unknown launches must also stop. */
+async function denyLaunch(
+  command: string | null,
+  freeBytes: number | null,
+  dir: string
+): Promise<SwizHookOutput> {
+  if (freeBytes === null || !Number.isFinite(freeBytes)) {
+    return preToolUseDeny(
+      `Swiz could not verify the ${MIN_FREE_DISK_LABEL} minimum. Check the target volume with \`df -h\` before retrying.`
+    )
+  }
+  const match = command ? findDiskHeavyCommand(command) : null
+  const review = await worktreeInspection(dir).catch(() => [])
+  return preToolUseDeny(buildDenyMessage(match, freeBytes, review))
+}
+
+/** The same policy runs before transport and when the hook runs in the daemon. */
+export async function evaluateLowDiskSpace(
+  input: ToolHookInput,
+  readFreeBytes: FreeDiskBytesReader = getFreeDiskBytes
+): Promise<SwizHookOutput> {
+  for (const { command, workdir } of shellExecutions(input)) {
+    if (command && isDiskRecoveryCommand(command)) continue
+    const cwd = resolve(resolveSpawnCwd(input.cwd), workdir ?? ".")
+    for (const dir of commandDirectories(command, cwd)) {
+      const free = await readFreeBytes(dir).catch(() => null)
+      if (free === null || !Number.isFinite(free) || free < MIN_FREE_DISK_BYTES) {
+        return await denyLaunch(command, free, dir)
+      }
+    }
+  }
+  return {}
+}
+
+const pretooluseLowDiskSpace: SwizToolHook = {
   name: "pretooluse-low-disk-space",
   event: "preToolUse",
-  matcher: "Bash",
+  matcher: "Bash|exec|functions.exec",
   timeout: 5,
 
   async run(input) {
-    return await evaluateLowDiskSpace(input as ShellHookInput)
+    return await evaluateLowDiskSpace(input)
   },
 }
 

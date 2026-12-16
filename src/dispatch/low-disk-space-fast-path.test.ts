@@ -1,0 +1,209 @@
+import { expect, test } from "bun:test"
+import { join } from "node:path"
+import { MIN_FREE_DISK_BYTES } from "../utils/disk-space.ts"
+import { spawnWithTimeout } from "../utils/process-utils.ts"
+import { neutralAgentEnv, useTempDir } from "../utils/test-utils.ts"
+
+// PROCESS_CONTRACT_TEST: exercise native denials before either CLI calls the daemon.
+const tmp = useTempDir("swiz-disk-fast-path-")
+const indexPath = join(import.meta.dir, "../../index.ts")
+const dispatchPath = join(import.meta.dir, "../commands/dispatch.ts")
+const hookPath = join(import.meta.dir, "../../hooks/pretooluse-low-disk-space.ts")
+
+const scenarios = [
+  { name: "thin dispatch", deny: true },
+  { name: "full dispatch", deny: true, full: true },
+  {
+    name: "injected skill command",
+    agent: "claude",
+    event: "preSkillShellCommand",
+    tool: "PowerShell",
+    input: { command: "bun run build", workdir: "target" },
+    deny: true,
+  },
+  { name: "Codex permission", event: "permissionRequest", deny: true },
+  {
+    name: "Claude monitor permission",
+    agent: "claude",
+    event: "permissionRequest",
+    tool: "Monitor",
+    input: { command: "bun run build", workdir: "target" },
+    deny: true,
+  },
+  {
+    name: "Cursor shell alias",
+    agent: "cursor",
+    alias: "beforeShellExecution",
+    tool: "Shell",
+    input: { command: "bun run typecheck", workdir: "target" },
+    deny: true,
+  },
+  {
+    name: "code mode checks the nested workdir",
+    deny: true,
+    tool: "functions.exec",
+    input: { code: 'await tools.exec_command({ cmd: "bun run build", workdir: "target" })' },
+  },
+  {
+    name: "package manager selects a different volume",
+    tool: "Bash",
+    input: { command: "bun --cwd target run build" },
+    deny: true,
+  },
+  {
+    name: "command-bearing MCP tool",
+    tool: "mcp__fixture__runner",
+    input: { CommandLine: "bun run build", Cwd: "target" },
+    deny: true,
+  },
+  {
+    name: "terminal input",
+    tool: "functions.write_stdin",
+    input: { chars: "bun run typecheck\n" },
+    sessionLow: true,
+    deny: true,
+  },
+  {
+    name: "direct argv",
+    deny: true,
+    input: { command: ["bun", "run", "build"], workdir: "target" },
+  },
+  {
+    name: "shell argv",
+    deny: true,
+    input: { command: ["/bin/zsh", "-lc", "df -h && bun run typecheck"], workdir: "target" },
+  },
+  {
+    name: "literal argv",
+    input: { command: ["printf", "$(bun run typecheck)"], workdir: "target" },
+  },
+  { name: "exactly at minimum", free: MIN_FREE_DISK_BYTES },
+  { name: "disk recovery", input: { cmd: "df -h && du -sh dist", workdir: "target" } },
+  { name: "project disable", disabled: true },
+  { name: "disabled permission guard", event: "permissionRequest", disabled: true },
+  { name: "evaluator failure", failure: true, deny: true },
+  { name: "disabled guard on evaluator failure", failure: true, disabled: true },
+  { name: "empty shell input", input: {} },
+  { name: "task creation", tool: "TaskCreate", input: {}, sessionLow: true },
+  { name: "task updates", tool: "TaskUpdate", input: {}, sessionLow: true },
+  { name: "completed command", event: "postToolUse" },
+]
+
+function assertDenial(response: Record<string, any>, event: string, failure = false) {
+  const specific = response.hookSpecificOutput
+  const reason = failure ? "could not verify" : "Low disk space"
+  if (event === "PermissionRequest") {
+    expect(specific.hookEventName).toBe(event)
+    expect(specific.decision.behavior).toBe("deny")
+    expect(specific.decision.message).toContain("5 GiB")
+    expect(specific.decision.message).toContain(reason)
+    expect(specific.permissionDecision).toBeUndefined()
+  } else if (event === "beforeShellExecution") {
+    expect(response.permission).toBe("deny")
+    expect(response.agent_message).toContain("5 GiB")
+    expect(response.agent_message).toContain(reason)
+  } else {
+    if (event === "PreToolUse") expect(response.decision).toBe("block")
+    expect(specific.hookEventName).toBe(event)
+    expect(specific.permissionDecision).toBe("deny")
+    expect(specific.permissionDecisionReason).toContain("5 GiB")
+    expect(specific.permissionDecisionReason).toContain(reason)
+    expect(specific.permissionDecisionReason).not.toContain("could not complete")
+  }
+}
+
+async function fixture(scenario: (typeof scenarios)[number]) {
+  const cwd = await tmp.create()
+  const preload = join(cwd, "disk.ts")
+  const free = scenario.free ?? MIN_FREE_DISK_BYTES - 1
+  // By default only the tool's target is low. Test that the session volume cannot mask it.
+  const sessionFree = scenario.sessionLow ? free : MIN_FREE_DISK_BYTES
+  await Bun.write(
+    preload,
+    `import { spyOn } from "bun:test"
+     import * as fs from "node:fs/promises"
+     spyOn(fs, "statfs").mockImplementation(async dir => ({
+       bavail: dir === ${JSON.stringify(join(cwd, "target"))} ? ${free} : ${sessionFree},
+       bsize: 1,
+     }))
+     if (${!!scenario.failure}) {
+       const hook = await import(${JSON.stringify(hookPath)})
+       spyOn(hook, "evaluateLowDiskSpace").mockRejectedValue(new Error("simulated failure"))
+     }`
+  )
+  if (scenario.disabled) {
+    await Bun.write(
+      join(cwd, ".swiz/config.json"),
+      JSON.stringify({ disabledHooks: ["pretooluse-low-disk-space.ts"] })
+    )
+  }
+  const full = join(cwd, "full.ts")
+  if (scenario.full) {
+    await Bun.write(
+      full,
+      `import { dispatchCommand } from ${JSON.stringify(dispatchPath)}
+       await dispatchCommand.run(process.argv.slice(2))`
+    )
+  }
+  return { cwd, preload, entry: scenario.full ? [full] : [indexPath, "dispatch"] }
+}
+
+test.each(scenarios)("low disk preflight — $name", async (scenario) => {
+  const { cwd, preload, entry } = await fixture(scenario)
+  let requests = 0
+  const canonical = scenario.event ?? "preToolUse"
+  const event = scenario.alias ?? canonical[0]!.toUpperCase() + canonical.slice(1)
+  const skill = canonical === "preSkillShellCommand"
+  const server = Bun.serve({
+    port: 0,
+    fetch() {
+      requests++
+      return Response.json({
+        systemMessage: "daemon reached",
+        ...(skill ? { hookSpecificOutput: { hookEventName: event } } : {}),
+      })
+    },
+  })
+  try {
+    const agent = scenario.agent ?? "codex"
+    const result = await spawnWithTimeout(
+      ["bun", "--preload", preload, ...entry, "--agent", agent, canonical, event],
+      {
+        cwd,
+        timeoutMs: 15_000,
+        env: neutralAgentEnv({
+          HOME: cwd,
+          TMPDIR: cwd,
+          SWIZ_DIRECT: "1",
+          SWIZ_NO_DAEMON: "",
+          SWIZ_DAEMON_PORT: String(server.port),
+          SWIZ_CAPTURE_INCOMING: "0",
+          AI_TEST_NO_BACKEND: "1",
+        }),
+        stdin: JSON.stringify({
+          cwd,
+          session_id: crypto.randomUUID(),
+          agent_id: "test-subagent",
+          hook_event_name: event,
+          tool_use_id: crypto.randomUUID(),
+          ...(skill
+            ? { command_name: "fixture", command_source: "skill", invoked_by: "user" }
+            : {}),
+          tool_name: scenario.tool ?? "functions.exec_command",
+          tool_input: scenario.input ?? { cmd: "bun run typecheck", workdir: "target" },
+        }),
+      }
+    )
+    expect(result.exitCode, result.stderr).toBe(0)
+    const response = JSON.parse(result.stdout)
+    if (scenario.deny) {
+      expect(requests).toBe(0)
+      assertDenial(response, event, scenario.failure)
+    } else {
+      expect(requests).toBe(1)
+      expect(response.systemMessage).toBe("daemon reached")
+    }
+  } finally {
+    await server.stop(true)
+  }
+}, 20_000)

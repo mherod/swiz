@@ -1,0 +1,205 @@
+import { basename, resolve } from "node:path"
+import {
+  isReadOnlyInspectionCommand,
+  splitShellSegments,
+  tokenizeShellSegment,
+} from "./shell-patterns.ts"
+
+// When free space is low we need positive evidence of a lightweight operation.
+// In particular, an arbitrary package script, interpreter, Git hook or custom
+// executable can start a build without any recognizable task names in its argv.
+const INSPECTION = new Set([
+  "df",
+  "du",
+  "pwd",
+  "date",
+  "whoami",
+  "id",
+  "uname",
+  "uptime",
+  "free",
+  "vm_stat",
+  "stat",
+  "file",
+  "readlink",
+  "realpath",
+  "which",
+  "type",
+  "echo",
+  "printf",
+  "true",
+  "false",
+  "test",
+  "[",
+  "wc",
+  "cut",
+  "uniq",
+  "tr",
+  "ps",
+  "lsof",
+])
+const CLEANUP = new Set(["trash", "rmdir", "unlink", "rm"])
+const RECOVERY_VERBS = [
+  "pnpm store prune",
+  "pnpm cache delete",
+  "npm cache clean",
+  "bun pm cache rm",
+  "yarn cache clean",
+  "mo clean",
+  "brew cleanup",
+  "cargo clean",
+  "go clean",
+  "pip cache purge",
+  "pip3 cache purge",
+  "uv cache clean",
+  "uv cache prune",
+  "docker system df",
+  "docker system prune",
+  "docker image prune",
+  "docker builder prune",
+  "docker buildx prune",
+  "docker container prune",
+  "docker volume prune",
+  "podman system prune",
+  "xcrun simctl delete unavailable",
+  "tmutil listlocalsnapshots",
+  "tmutil thinlocalsnapshots",
+  "diskutil info",
+  "git worktree prune",
+]
+const QUERY_TOOLS = new Set([
+  "bun",
+  "node",
+  "pnpm",
+  "npm",
+  "yarn",
+  "tsc",
+  "eslint",
+  "biome",
+  "git",
+  "swiz",
+])
+const CHECK_ONLY = new Set(["-v", "-V", "--version", "-h", "--help"])
+
+function isRecoveryVerb(bin: string, tokens: string[]): boolean {
+  if (bin === "command") return ["-v", "-V"].includes(tokens[1] ?? "")
+  if (bin === "sysctl") return tokens.length === 2 && tokens[1] === "vm.swapusage"
+  if (tokens.length === 2 && QUERY_TOOLS.has(bin) && CHECK_ONLY.has(tokens[1]!)) return true
+  return RECOVERY_VERBS.some((prefix) => prefix.split(" ").every((word, i) => tokens[i] === word))
+}
+
+function inspectionAllowed(bin: string, tokens: string[], segment: string): boolean {
+  if (bin === "sort") return tokens.slice(1).every((arg) => /^-[hnrbuVf]+$/.test(arg))
+  if (bin === "sed") return tokens[1] === "-n" && /^\d+(?:,\d+)?p$/.test(tokens[2] ?? "")
+  if (["bat", "less", "more"].includes(bin)) return false
+  const executionOption = /^(-c|--config-env|--exec-path|--ext-diff|--textconv)/
+  if (bin === "git" && tokens.some((arg) => executionOption.test(arg))) return false
+  return isReadOnlyInspectionCommand(segment)
+}
+
+const SHELL = new Set(["sh", "bash", "zsh", "dash", "ksh"])
+
+function lightweightSegment(segment: string, depth: number): boolean {
+  const tokens = tokenizeShellSegment(segment)
+  const name = tokens[0]
+  if (!name) return true
+  const bin = basename(name)
+  if (bin !== name && !/^\/(?:usr\/(?:local\/)?|opt\/homebrew\/)?s?bin\/[^/]+$/.test(name))
+    return false
+  if (SHELL.has(bin)) return isRecoveryShell(tokens, depth)
+  if (INSPECTION.has(bin) || CLEANUP.has(bin)) return true
+  tokens[0] = bin
+  return inspectionAllowed(bin, tokens, segment) || isRecoveryVerb(bin, tokens)
+}
+
+function isRecoveryShell(tokens: string[], depth: number): boolean {
+  if (tokens.length !== 3 || !/^-(?:l?c|cl)$/.test(tokens[1]!)) return false
+  return isDiskRecoveryCommand(tokens[2]!, depth + 1)
+}
+
+// Ignore literal data in single quotes, but substitutions still execute inside double quotes.
+function mayExpand(command: string): boolean {
+  let quote = ""
+  for (let i = 0; i < command.length; i++) {
+    const char = command[i]!
+    if (char === quote) quote = ""
+    else if (quote === "'") continue
+    else if (char === "\\") i++
+    else if (!quote && (char === "'" || char === '"')) quote = char
+    else if ("$`<>".includes(char)) return true
+  }
+  return !!quote
+}
+
+export function isDiskRecoveryCommand(command: string, depth = 0): boolean {
+  if (depth > 6) return false
+  const normalized = command
+    .replace(/\$(?:HOME|TMPDIR|\{HOME\}|\{TMPDIR\})(?=\/)/g, "/home")
+    .replace(/[ \t]+2>(?:\/dev\/null|&1)(?=\s|$)/g, " ")
+  if (mayExpand(normalized)) return false
+  const segments = splitShellSegments(normalized)
+  return segments.length > 0 && segments.every((segment) => lightweightSegment(segment, depth))
+}
+
+const DIRECTORY_FLAGS = new Set([
+  "-C",
+  "--dir",
+  "--cwd",
+  "--prefix",
+  "--project-dir",
+  "--package-path",
+  "--workdir",
+])
+const DIRECTORY_TOOLS = new Set([
+  "pnpm",
+  "npm",
+  "yarn",
+  "bun",
+  "npx",
+  "git",
+  "make",
+  "swift",
+  "gradle",
+  "gradlew",
+  "turbo",
+  "env",
+])
+
+function addDirectoryFlags(tokens: string[], cwd: string, paths: Set<string>): void {
+  if (!tokens.some((t) => DIRECTORY_TOOLS.has(basename(t)))) return
+  for (const [i, arg] of tokens.entries()) {
+    if (arg === "--") break
+    if (arg.startsWith("-C") && arg.length > 2) paths.add(resolve(cwd, arg.slice(2)))
+    const [flag, value] = arg.split("=", 2)
+    if (!DIRECTORY_FLAGS.has(flag!)) continue
+    const dir = value ?? tokens[i + 1]
+    if (dir) paths.add(resolve(cwd, dir))
+  }
+}
+
+function nestedShellBody(tokens: string[]): string | undefined {
+  const shell = tokens.findIndex((token) => SHELL.has(basename(token)))
+  if (shell < 0) return undefined
+  const flag = tokens.findIndex((arg, i) => i > shell && /^-[^-]*c/.test(arg))
+  return flag > 0 ? tokens[flag + 1] : undefined
+}
+
+/** Also check literal directory changes. A nested project may live on another filesystem. */
+export function commandDirectories(command: string | null, cwd: string, depth = 0): Set<string> {
+  const paths = new Set([cwd])
+  if (!command || depth > 6) return paths
+  let current = cwd
+  for (const part of splitShellSegments(command)) {
+    const tokens = tokenizeShellSegment(part)
+    if (["cd", "pushd"].includes(tokens[0]!) && tokens[1]) {
+      current = resolve(current, tokens.at(-1)!)
+      paths.add(current)
+    }
+    addDirectoryFlags(tokens, current, paths)
+    const body = nestedShellBody(tokens)
+    if (body) {
+      for (const dir of commandDirectories(body, current, depth + 1)) paths.add(dir)
+    }
+  }
+  return paths
+}

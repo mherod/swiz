@@ -325,7 +325,7 @@ export const bundledHookManifest: HookGroup[] = [
   {
     event: "preToolUse",
     matcher: "Bash|exec|functions.exec",
-    hooks: [{ hook: pretooluseTrunkModeWorktreeCreation }],
+    hooks: [{ hook: pretooluseLowDiskSpace }, { hook: pretooluseTrunkModeWorktreeCreation }],
   },
   {
     event: "preToolUse",
@@ -438,7 +438,6 @@ export const bundledHookManifest: HookGroup[] = [
       { hook: pretooluseNoNpm },
       { hook: pretooluseInstallRegistry },
       { hook: pretooluseDependencySetup },
-      { hook: pretooluseLowDiskSpace },
       { hook: pretooluseNoGitChecks },
       { hook: pretooluseNoHomePaths },
       { hook: pretooluseBunTestConcurrent },
