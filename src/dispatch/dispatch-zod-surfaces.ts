@@ -205,6 +205,19 @@ function parsePreSkillWireOutput(response: Record<string, any>): Record<string, 
   return hookOutputSchema.parse(sanitizeHookOutputForAgent(formatted, "claude"))
 }
 
+/** Recheck Stop messages that bypass normal formatting, including older daemon responses. */
+export function finalizeStopWireOutput(
+  response: Record<string, any>,
+  canonicalEvent: string,
+  hookEventName: string,
+  agentId?: string | null
+): Record<string, any> {
+  const output =
+    agentId === "codex" ? formatCodexHookOutput(response, canonicalEvent, hookEventName) : response
+  limitStopOutputInPlace(output)
+  return output
+}
+
 /** Agent-visible JSON for HTTP/stdout — strip internals then parse to enforce schema. */
 export function parseValidatedAgentDispatchWireJson(
   response: Record<string, any>,
@@ -213,14 +226,19 @@ export function parseValidatedAgentDispatchWireJson(
   agentId?: string | null
 ): Record<string, any> {
   if (canonicalEvent === "preSkillShellCommand") return parsePreSkillWireOutput(response)
+  const isStop = isStopLikeDispatchEvent(canonicalEvent)
   if (typeof response.error === "string" && response.error.length > 0) {
-    return z.object({ error: z.string().min(1) }).parse(stripInternalDispatchFields(response))
+    const failure = z
+      .object({ error: z.string().min(1) })
+      .parse(stripInternalDispatchFields(response))
+    return isStop
+      ? finalizeStopWireOutput(failure, canonicalEvent, hookEventName, agentId)
+      : failure
   }
   const stripped = stripInternalDispatchFields(response)
   const agent = agentId
     ? sanitizeHookOutputForAgent(stripped, agentId)
     : sanitizeHookOutputForCurrentAgent(stripped)
-  const isStop = isStopLikeDispatchEvent(canonicalEvent)
   const schema = isStop ? stopHookOutputSchema : hookOutputSchema
   const parsed = schema.parse(agent) as Record<string, any>
   const output = formatAgentOutput(parsed, canonicalEvent, hookEventName, agentId)

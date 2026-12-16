@@ -77,6 +77,35 @@ function expectNativeAdvice(agent: string, output: Record<string, any>, text: st
 }
 
 describe("native dispatch recovery", () => {
+  test("Codex Stop details contain one short finding even with a verbose daemon", async () => {
+    const reason = `Build failed.\nRun bun run build.\n${"diagnostic ".repeat(1000)}`
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        Response.json({
+          decision: "block",
+          reason,
+          stopReason: reason,
+          systemMessage: reason,
+          hookExecutions: [{ stdout: reason }],
+          _stopActions: [{ instruction: reason }],
+        }),
+    })
+    try {
+      const { output, stderr } = await run("codex", "Stop", {
+        canonicalEvent: "stop",
+        payload: JSON.stringify({ session_id: crypto.randomUUID() }),
+        env: { SWIZ_NO_DAEMON: "", SWIZ_DAEMON_PORT: String(server.port) },
+      })
+      expect(stderr).toBe("")
+      expect(JSON.stringify(output).length).toBeLessThan(400)
+      expect(output).toEqual({ decision: "block", reason: "Build failed.\nRun bun run build." })
+    } finally {
+      await server.stop(true)
+    }
+  })
+
   for (const [agent, event] of agents) {
     test(`${agent} formats thin-entry malformed input recovery`, async () => {
       const { output, stderr } = await run(agent, event)

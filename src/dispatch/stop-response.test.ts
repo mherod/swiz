@@ -19,9 +19,50 @@ describe("Stop output line limit", () => {
       "… 6 lines omitted …",
       "line 25",
     ])
-    expect(wire.stopReason).toBe(wire.reason)
-    expect(wire.systemMessage).toBe(wire.reason)
+    expect(wire.stopReason).toBeUndefined()
+    expect(wire.systemMessage).toBeUndefined()
     expect(input.reason).toBe(reason)
+  })
+
+  test("Codex keeps wide lines short and preserves the next action", () => {
+    const reason = `Build failed in app.ts. ${"details ".repeat(500)}\nRun bun run build.`
+    const wire = parseValidatedAgentDispatchWireJson(
+      { decision: "block", reason, systemMessage: reason, stopReason: reason },
+      "stop",
+      "Stop",
+      "codex"
+    )
+    expect(wire.reason).toStartWith("Build failed in app.ts.")
+    expect(wire.reason).toEndWith("Run bun run build.")
+    expect(wire.reason.length).toBeLessThanOrEqual(300)
+    expect(Object.keys(wire).sort()).toEqual(["decision", "reason"])
+  })
+
+  test("Codex keeps advisories separate from a forced stop", () => {
+    const warning = "Review task 2."
+    const input = { reason: warning, stopReason: warning, systemMessage: warning }
+    const wire = (value: boolean) =>
+      parseValidatedAgentDispatchWireJson({ ...input, continue: value }, "stop", "Stop", "codex")
+    expect(wire(true)).toEqual({ continue: true, systemMessage: warning })
+    expect(wire(false)).toEqual({ continue: false, stopReason: warning })
+  })
+
+  test("a clean Codex Stop does not create a new UI warning", () => {
+    const input = {}
+    normalizeStopDispatchResponseInPlace(input, "Stop")
+    expect(parseValidatedAgentDispatchWireJson(input, "stop", "Stop", "codex")).toEqual({
+      continue: true,
+      reason: DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT,
+    })
+  })
+
+  test("Stop dispatch errors respect the same limit", () => {
+    const input = { error: lines.join("\n") }
+    const wire = (agent: string) =>
+      parseValidatedAgentDispatchWireJson(input, "stop", "Stop", agent)
+    expect(wire("codex").systemMessage.split("\n")).toHaveLength(20)
+    expect(wire("claude").error.split("\n")).toHaveLength(20)
+    expect(input.error).toBe(lines.join("\n"))
   })
 
   test("counts blank lines and preserves an exact 20-line advisory", () => {

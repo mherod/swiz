@@ -32,6 +32,7 @@ export function limitStopOutputInPlace(output: Record<string, any>): void {
     "systemMessage",
     "additionalContext",
     "followup_message",
+    "error",
   ]) {
     if (typeof output[key] === "string") output[key] = limitStopText(output[key])
   }

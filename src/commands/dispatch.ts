@@ -44,7 +44,7 @@ import {
   prepareDependencyGuidance,
 } from "../dispatch/dependency-guidance-fast-path.ts"
 import { dispatchToolUseId, ensureDispatchId } from "../dispatch/dispatch-id.ts"
-import { limitStopOutputInPlace } from "../dispatch/dispatch-wire.ts"
+import { finalizeStopWireOutput } from "../dispatch/dispatch-zod-surfaces.ts"
 import {
   flushIncomingDispatchCaptures,
   scheduleIncomingDispatchCapture,
@@ -428,14 +428,16 @@ async function dispatchPreparedRequest(prepared: PreparedDispatch): Promise<void
     return
   }
   if (daemonResponse.kind !== "response") return
+  const agentId = detectCurrentAgentFromHookPayload(payload)?.id
   const agentResponse = sanitizeHookOutputForAgent(
     mergeDependencyGuidance(daemonResponse.response, guidance),
-    detectCurrentAgentFromHookPayload(payload)?.id
+    agentId
   )
-  // A long-running daemon may still be serving an older response format.
-  if (isStopLikeEvent(timing.canonicalEvent)) limitStopOutputInPlace(agentResponse)
-  markDispatchResponseWritten()
-  process.stdout.write(`${JSON.stringify(agentResponse)}\n`)
+  writeResponse(
+    isStopLikeEvent(timing.canonicalEvent)
+      ? finalizeStopWireOutput(agentResponse, timing.canonicalEvent, timing.hookEventName, agentId)
+      : agentResponse
+  )
   const totalMs = Math.round(performance.now() - timing.t0)
   log(`   ⏱ cli:total: ${totalMs}ms`)
   void appendCliTimingLog({ ...timing, totalMs, daemonMs, route: "daemon" })
@@ -605,9 +607,10 @@ async function handleDispatchCommandFailure(args: string[], err: unknown): Promi
     context.hookEventName,
     err
   )
+  const summary = isStopLikeEvent(context.canonicalEvent) ? compactStopMessage(message) : message
   stderrLog(
     "dispatch command fail-open reporting",
-    `Dispatch failed for ${context.scope}: ${message}. ` +
+    `Dispatch failed for ${context.scope}: ${summary}. ` +
       `Falling back to ${daemonDispatchPolicy(context.canonicalEvent).timeoutFallback === "block" ? "block" : "allow"} and capturing details in ${logPath}`
   )
   await writeDispatchFailureResponse(context, err, logPath)

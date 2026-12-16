@@ -13,6 +13,7 @@ import {
 } from "agent-hook-schemas/codex"
 import { pick } from "lodash-es"
 import { z } from "zod"
+import { renderStopFinding, STOP_MESSAGE_LIMIT } from "../stop-feedback.ts"
 
 interface CodexOutputContract {
   eventName: string
@@ -167,6 +168,22 @@ function normalizePermissionRequestDecision(
   }
 }
 
+/** Codex Desktop shows the entire response. Send the finding once, in its native field. */
+function projectStopMessage(output: Record<string, any>, error?: string): void {
+  if (error) output.systemMessage = error
+  // A successful check without an advisory should not raise a new UI notification.
+  let field = "reason"
+  if (output.continue === false) field = "stopReason"
+  else if (output.decision !== "block" && output.systemMessage) field = "systemMessage"
+  const message = output[field] || output.reason || output.stopReason || output.systemMessage
+  delete output.reason
+  delete output.stopReason
+  delete output.systemMessage
+  if (!message) return
+  // A single diagnostic line can wrap across many screens.
+  output[field] = message.length > STOP_MESSAGE_LIMIT ? renderStopFinding("stop", message) : message
+}
+
 /** Project canonical Swiz output only at the wire boundary; never emit Zod's compatibility defaults. */
 export function formatCodexHookOutput(
   response: Record<string, any>,
@@ -182,6 +199,9 @@ export function formatCodexHookOutput(
   copySpecificOutput(response, output, contract, canonicalEvent)
   if (canonicalEvent === "preToolUse") normalizePreToolDecision(response, output)
   if (canonicalEvent === "permissionRequest") normalizePermissionRequestDecision(response, output)
+  if (["stop", "subagentStop"].includes(canonicalEvent)) {
+    projectStopMessage(output, response.error)
+  }
   if (!contract.fields.includes("reason") && response.reason && !output.systemMessage) {
     output.systemMessage = response.reason
   }
