@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { runBashHook } from "../src/utils/test-utils.ts"
+import { chmodSync } from "node:fs"
+import { join } from "node:path"
+import { spawnWithTimeout } from "../src/utils/process-utils.ts"
+import { runBashHook, useTempDir } from "../src/utils/test-utils.ts"
 import {
   classifyScriptName,
   type DiskHeavyCategory,
@@ -9,7 +12,8 @@ import {
 
 const HOOK = "hooks/pretooluse-low-disk-space.ts"
 const LOW_DISK_BYTES = 2 * 1024 ** 3
-const REQUIRED_DISK_BYTES = 3 * 1024 ** 3
+const REQUIRED_DISK_BYTES = 5 * 1024 ** 3
+const temp = useTempDir("swiz-disk-space-")
 
 function shellInput(command: string, toolName = "Bash") {
   return {
@@ -296,9 +300,9 @@ describe("pretooluse-low-disk-space", () => {
       const hso = "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined
       expect(hso?.permissionDecision).toBe("deny")
       expect(hso?.permissionDecisionReason).toContain("2048 MiB (2.00 GiB)")
-      expect(hso?.permissionDecisionReason).toContain("3 GiB (3072 MiB) minimum")
+      expect(hso?.permissionDecisionReason).toContain("5 GiB (5120 MiB) minimum")
       expect(hso?.permissionDecisionReason).toContain(
-        `Re-run \`${command}\` once at least 3 GiB is free.`
+        `Re-run \`${command}\` once at least 5 GiB is free.`
       )
     })
 
@@ -325,22 +329,23 @@ describe("pretooluse-low-disk-space", () => {
       }
     })
 
-    test("denies at 1 byte below 3 GiB", async () => {
+    test("denies at 1 byte below 5 GiB", async () => {
       const result = await evaluateLowDiskSpace(shellInput("pnpm dev"), () =>
         Promise.resolve(REQUIRED_DISK_BYTES - 1)
       )
       const hso = "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined
       expect(hso?.permissionDecision).toBe("deny")
+      expect(hso?.permissionDecisionReason).toContain("5119 MiB (4.99 GiB)")
     })
 
-    test("allows at exactly 3 GiB free space", async () => {
+    test("allows at exactly 5 GiB free space", async () => {
       const result = await evaluateLowDiskSpace(shellInput("pnpm build"), () =>
         Promise.resolve(REQUIRED_DISK_BYTES)
       )
       expect(result).toEqual({})
     })
 
-    test("allows when free space exceeds 3 GiB", async () => {
+    test("allows when free space exceeds 5 GiB", async () => {
       const result = await evaluateLowDiskSpace(shellInput("pnpm lint"), () =>
         Promise.resolve(REQUIRED_DISK_BYTES + 1)
       )
@@ -395,6 +400,24 @@ describe("pretooluse-low-disk-space", () => {
   })
 
   describe("standalone script contract", () => {
+    test("the disk preflight enforces the same 5 GiB minimum", async () => {
+      const cwd = await temp.create()
+      const df = join(cwd, "df")
+      await Bun.write(df, '#!/bin/sh\necho header\necho "disk 9999999 0 $AVAILABLE_KIB 0% /"\n')
+      chmodSync(df, 0o755)
+      const script = join(import.meta.dir, "../scripts/check-disk-space.ts")
+      for (const offset of [-1, 0, 1]) {
+        const available = REQUIRED_DISK_BYTES / 1024 + offset
+        const result = await spawnWithTimeout([process.execPath, script], {
+          cwd,
+          env: { ...process.env, PATH: cwd, AVAILABLE_KIB: String(available) },
+        })
+        expect(result.exitCode).toBe(offset < 0 ? 1 : 0)
+        if (offset < 0) expect(result.stderr).toContain("5 GiB (5120 MiB)")
+        else expect(result.stderr).toBe("")
+      }
+    })
+
     test("exits cleanly with no output for unrelated commands", async () => {
       const result = await runBashHook(HOOK, "df -h")
       expect(result.decision).toBeUndefined()

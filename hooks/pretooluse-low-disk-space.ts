@@ -2,7 +2,7 @@
 
 /**
  * PreToolUse hook: Block disk-heavy dev, build, typecheck, and lint commands
- * when the filesystem has less than 3 GiB of free space.
+ * when the filesystem has less than the shared free-space minimum.
  *
  * Covers `pnpm dev`, `pnpm build`, `pnpm typecheck`, `pnpm lint`, and common
  * equivalents (other package managers, monorepo orchestrators, task runners,
@@ -27,16 +27,16 @@ import {
 } from "../src/SwizHook.ts"
 import type { ShellHookInput } from "../src/schemas.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
+import {
+  formatFreeSpace,
+  MIN_FREE_DISK_BYTES,
+  MIN_FREE_DISK_LABEL,
+  MIN_FREE_DISK_SPACE,
+} from "../src/utils/disk-space.ts"
 import { type ShellHeredoc, splitHeredocBodies } from "../src/utils/shell-heredocs.ts"
 import { splitShellSegments, tokenizeShellSegment } from "../src/utils/shell-patterns.ts"
 
-const BYTES_PER_MIB = 1024 * 1024
-const BYTES_PER_GIB = 1024 * BYTES_PER_MIB
-const MIN_FREE_DISK_GIB = 3
-const MIN_FREE_DISK_SPACE = `${MIN_FREE_DISK_GIB} GiB`
-
-/** Minimum free disk space required before running dev/build/typecheck/lint commands. */
-export const MIN_FREE_DISK_BYTES = MIN_FREE_DISK_GIB * BYTES_PER_GIB
+export { MIN_FREE_DISK_BYTES }
 
 export type DiskHeavyCategory = "dev" | "build" | "typecheck" | "lint"
 
@@ -851,15 +851,10 @@ export async function getFreeDiskBytes(dir: string): Promise<number | null> {
   return null
 }
 
-function formatFreeSpace(bytes: number): string {
-  const mib = Math.floor(bytes / BYTES_PER_MIB)
-  return `${mib} MiB (${(bytes / BYTES_PER_GIB).toFixed(2)} GiB)`
-}
-
 function buildDenyMessage(match: MatchedDiskHeavyCommand, freeBytes: number): string {
   return [
     `**Low disk space: \`${match.invocation}\` (${match.category}) blocked.**`,
-    `Available free disk space is ${formatFreeSpace(freeBytes)}, which is below the ${MIN_FREE_DISK_SPACE} (${MIN_FREE_DISK_BYTES / BYTES_PER_MIB} MiB) minimum required to run dev, build, typecheck, or lint commands safely.`,
+    `Available free disk space is ${formatFreeSpace(freeBytes)}, which is below the ${MIN_FREE_DISK_LABEL} minimum required to run dev, build, typecheck, or lint commands safely.`,
     "Do not try to work around this check with an alternative package manager, task runner, or direct binary (e.g. `npm`, `yarn`, `bun`, `npx`, `turbo`, `nx`, `tsc`, `eslint`, `biome`, `next`, `vite`).",
     formatActionPlan([
       "Check available disk space (`df -h`) and size cleanup candidates on the affected filesystem (`du -sh PATH`).",
