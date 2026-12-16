@@ -71,6 +71,7 @@ async function runHook(
       cwd,
       env: neutralAgentEnvOverrides({
         PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        GH_CONFIG_DIR: fakeBin,
         AI_TEST_NO_BACKEND: "1",
         SWIZ_NO_DAEMON: "1",
       }),
