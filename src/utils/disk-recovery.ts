@@ -96,7 +96,10 @@ const QUERY_TOOLS = new Set([
 ])
 const CHECK_ONLY = new Set(["-v", "-V", "--version", "-h", "--help"])
 
-function isDetailLookup(tokens: string[]): boolean {
+function isSwizInspection(tokens: string[]): boolean {
+  if (tokens[1] === "settings" && tokens[2] === "show") {
+    return tokens.slice(3).every((arg) => ["--project", "--global", "--json"].includes(arg))
+  }
   return (
     tokens.length === 4 &&
     tokens[1] === "hooks" &&
@@ -106,19 +109,29 @@ function isDetailLookup(tokens: string[]): boolean {
 }
 
 function isRecoveryVerb(bin: string, tokens: string[]): boolean {
-  if (bin === "swiz" && isDetailLookup(tokens)) return true
+  if (bin === "swiz" && isSwizInspection(tokens)) return true
   if (bin === "command") return ["-v", "-V"].includes(tokens[1] ?? "")
   if (bin === "sysctl") return tokens.length === 2 && tokens[1] === "vm.swapusage"
   if (tokens.length === 2 && QUERY_TOOLS.has(bin) && CHECK_ONLY.has(tokens[1]!)) return true
   return RECOVERY_VERBS.some((prefix) => prefix.split(" ").every((word, i) => tokens[i] === word))
 }
 
+function printsLineRange(tokens: string[]): boolean {
+  const ranges = (tokens[2] ?? "").split(";")
+  return (
+    tokens[1] === "-n" &&
+    ranges.every((range) => /^\d+(?:,\d+)?p$/.test(range.trim())) &&
+    tokens.slice(3).every((arg) => !arg.startsWith("-"))
+  )
+}
+
 function inspectionAllowed(bin: string, tokens: string[], segment: string): boolean {
   if (bin === "sort") return tokens.slice(1).every((arg) => /^-[hnrbuVf]+$/.test(arg))
-  if (bin === "sed") return tokens[1] === "-n" && /^\d+(?:,\d+)?p$/.test(tokens[2] ?? "")
+  if (bin === "sed") return printsLineRange(tokens)
   if (["bat", "less", "more"].includes(bin)) return false
   const executionOption = /^(-c|--config-env|--exec-path|--ext-diff|--textconv)/
-  if (bin === "git" && tokens.some((arg) => executionOption.test(arg))) return false
+  const git = bin === "git" || (bin === "command" && tokens[1] === "git")
+  if (git && tokens.some((arg) => executionOption.test(arg))) return false
   return isReadOnlyInspectionCommand(segment)
 }
 
@@ -142,6 +155,12 @@ function isRecoveryShell(tokens: string[], depth: number): boolean {
   return isDiskRecoveryCommand(tokens[2]!, depth + 1)
 }
 
+function isExpansion(char: string, quote: string, next?: string): boolean {
+  // In a quoted search pattern a final dollar sign is a literal end anchor.
+  if (char === "$") return quote !== '"' || next !== '"'
+  return "`<>".includes(char)
+}
+
 // Ignore literal data in single quotes, but substitutions still execute inside double quotes.
 function mayExpand(command: string): boolean {
   let quote = ""
@@ -151,7 +170,7 @@ function mayExpand(command: string): boolean {
     else if (quote === "'") continue
     else if (char === "\\") i++
     else if (!quote && (char === "'" || char === '"')) quote = char
-    else if ("$`<>".includes(char)) return true
+    else if (isExpansion(char, quote, command[i + 1])) return true
   }
   return !!quote
 }
@@ -160,7 +179,7 @@ export function isDiskRecoveryCommand(command: string, depth = 0): boolean {
   if (depth > 6) return false
   const normalized = command
     .replace(/\$(?:HOME|TMPDIR|\{HOME\}|\{TMPDIR\})(?=\/)/g, "/home")
-    .replace(/[ \t]+2>(?:\/dev\/null|&1)(?=\s|$)/g, " ")
+    .replace(/[ \t]+2>(?:\/dev\/null|&1)(?=[\s;|&]|$)/g, " ")
   if (mayExpand(normalized)) return false
   const segments = splitShellSegments(normalized)
   return segments.length > 0 && segments.every((segment) => lightweightSegment(segment, depth))

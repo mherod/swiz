@@ -1,3 +1,4 @@
+import { stderrLog } from "../debug.ts"
 import { firstLowDiskTarget } from "../utils/disk-recovery.ts"
 import { MIN_FREE_DISK_SPACE } from "../utils/disk-space.ts"
 import { quotePosixShellArg } from "../utils/shell-patterns.ts"
@@ -32,13 +33,14 @@ async function checkLaunch(): Promise<void> {
     step ? "codexShellStep" : "codexShell"
   )
   if (!denial) return
-  console.error(denial.reason)
+  stderrLog("Codex shell launch denied by the disk guard", denial.reason)
   process.exitCode = 1
 }
 
 if (import.meta.main) {
   void checkLaunch().catch(() => {
-    console.error(
+    stderrLog(
+      "Codex shell disk preflight failed",
       `Swiz could not verify the ${MIN_FREE_DISK_SPACE} free disk minimum. Check the volume with df -h.`
     )
     process.exitCode = 1

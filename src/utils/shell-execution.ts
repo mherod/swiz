@@ -24,6 +24,8 @@ const COMMAND_FIELDS = [
   "CommandLine",
   "command_line",
   "executable",
+  "program",
+  "script",
 ] as const
 const SHELL_ALIAS =
   /^(?:bash|shell|powershell|pwsh|terminal|(?:run|execute)_(?:terminal_)?(?:cmd|command|shell|script)|shell_command|exec_command)$/i
@@ -61,18 +63,35 @@ export function mayExecuteShell(payload: Payload): boolean {
   )
 }
 
-function indirectToolAccess(tokens: string[]): boolean {
+function templateMayExecute(token: string): boolean {
+  if (!token.startsWith("`")) return false
+  const start = token.indexOf("${")
+  return (
+    start >= 0 &&
+    /\b(?:tools|exec_command|write_stdin|eval|Function|load)\b/.test(token.slice(start))
+  )
+}
+
+function indirectToolAccess(tokens: string[], directCalls: number): boolean {
+  // A tools reference without a parsed call can escape through destructuring,
+  // an alias, an optional chain or a computed property. Do not guess its target.
+  if (tokens.filter((token) => token === "tools").length > directCalls) return true
   return tokens.some((token, i) => {
     if (["eval", "Function", "load"].includes(token) && tokens[i + 1] === "(") return true
-    if (token === "tools" && tokens[i + 1] === "[" && !/^["'`]/.test(tokens[i + 2] ?? ""))
-      return true
-    return token === "exec_command" && tokens[i + 1] !== "("
+    if (token === "tools" && tokens[i + 1] === "[") {
+      const key = tokens[i + 2]
+      return literal(key) === null || !!key?.includes("\\")
+    }
+    // The tokenizer keeps a template together. Its interpolations still run.
+    if (templateMayExecute(token)) return true
+    return ["exec_command", "write_stdin"].includes(token) && tokens[i + 1] !== "("
   })
 }
 
 function literal(token: string | undefined): string | null {
   if (!token) return null
-  if (token.startsWith("`")) return token.includes("${") ? null : token.slice(1, -1)
+  if (token.startsWith("`"))
+    return token.includes("${") || token.includes("\\") ? null : token.slice(1, -1)
   if (!/^['"]/.test(token)) return null
   try {
     return Bun.JSON5.parse(token) as string
@@ -117,7 +136,7 @@ function codeInvocations(code: string): ShellExecution[] {
     if (toolName(nested) === "write_stdin") commands.push(...terminalInput(input.chars))
     else commands.push(...launches(input))
   }
-  if (indirectToolAccess(tokens)) commands.push({ command: null })
+  if (indirectToolAccess(tokens, calls.length)) commands.push({ command: null })
   return commands
 }
 
@@ -140,14 +159,25 @@ function commandWithArgs(raw: unknown, args: unknown): string | null {
   return argvCommand([raw, ...args])
 }
 
+function isStandardShell(shell: unknown): boolean {
+  return (
+    typeof shell === "string" &&
+    /^(?:\/(?:usr\/(?:local\/)?|opt\/homebrew\/)?bin\/)?(?:sh|bash|dash|zsh|ksh|fish|pwsh|powershell)$/.test(
+      shell
+    )
+  )
+}
+
 function executionFields(input: Payload): ShellExecution[] {
   const dir =
     input.workdir ?? input.cwd ?? input.Cwd ?? input.working_directory ?? input.workingDirectory
   const workdir = typeof dir === "string" ? dir : undefined
-  const values = [...COMMAND_FIELDS, "script"].filter((field) => Object.hasOwn(input, field))
+  const values = COMMAND_FIELDS.filter((field) => Object.hasOwn(input, field))
   const commands = new Set(
     values.map((field) => commandWithArgs(input[field], input.args ?? input.arguments))
   )
+  // A caller-selected executable runs even when the command text only says df.
+  if (Object.hasOwn(input, "shell") && !isStandardShell(input.shell)) commands.add(null)
   return Array.from(commands, (command) => ({ command, workdir }))
 }
 
