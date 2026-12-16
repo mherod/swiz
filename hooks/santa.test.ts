@@ -19,6 +19,20 @@ function shell(tool_response: JsonLike, command = "run-tool"): PostToolHookInput
   return { tool_name: "Bash", tool_input: { command }, tool_response }
 }
 
+function expectLocalOnly(advice: string | undefined | null) {
+  expect(advice).toContain("No approval prompts, outreach, drafts or submissions")
+  expect(advice).not.toMatch(
+    /Open…|Request Access|Workshop|santa-feedback|security team|for escalation|request the same|user-led approval|leave approval requests|offer a redacted draft/i
+  )
+}
+
+function expectApprovedVersion(advice: string | undefined | null) {
+  expectLocalOnly(advice)
+  expect(advice).toContain("already approved")
+  expect(advice).toContain("project pins and wrappers")
+  expect(advice).toContain("local blocker")
+}
+
 describe("Santa guidance", () => {
   test("registers both outcome paths and stays active during skills", () => {
     for (const [event, hook] of [
@@ -39,6 +53,7 @@ describe("Santa guidance", () => {
     expect(hasSanta()).toBe(process.platform === "darwin" && Bun.which("santactl") !== null)
     if (!hasSanta()) return expect(output).toEqual({})
     expect(output.hookSpecificOutput?.additionalContext).toContain("Exit 137 alone")
+    expectApprovedVersion(output.hookSpecificOutput?.additionalContext)
     expect(output.hookSpecificOutput?.hookEventName).toBe("SessionStart")
   })
 
@@ -70,6 +85,10 @@ describe("Santa guidance", () => {
     "I got a Santa alert for a helper",
     "/fix-santa tool",
     "$fix-santa tool",
+    "Let's use /fix-santa to investigate Lefthook",
+    "Can you use $fix-santa?",
+    "Run `/fix-santa` on the installed tool.",
+    "Please run /fix-santa.",
   ]
   test.each(reports)("routes reports without echoing private details: %s", async (report) => {
     const output = hookOutputSchema.parse(await prompt.run({ prompt: `${report} /private/secret` }))
@@ -80,7 +99,10 @@ describe("Santa guidance", () => {
     expect(advice).toContain("codesign --verify --strict")
     expect(advice).toContain("santactl fileinfo --key Rule")
     expect(advice).toContain("Expected Decision is a prediction")
-    expect(advice).toContain("approval requests and messages to the user")
+    expectApprovedVersion(advice)
+    expect(advice).toContain("PATH")
+    expect(advice).toContain("offline")
+    expect(advice).toContain("by hash")
     expect(advice).not.toContain("/private/secret")
   })
 
@@ -89,6 +111,10 @@ describe("Santa guidance", () => {
     "fix biome lint",
     "pnpm install",
     "explain SIGKILL",
+    "read /Users/dev/skills/fix-santa/SKILL.md",
+    "edit /fix-santa-notes",
+    "read /fix-santa.md",
+    "https://example.org/fix-santa",
     "",
   ]
   test.each(otherPrompts)("ignores unrelated prompts: %s", async (text) => {
@@ -103,7 +129,21 @@ describe("Santa guidance", () => {
     expect(result.systemMessage).toContain("cached pnpm pin")
     expect(result.systemMessage).toContain("read-only lint")
     expect(result.systemMessage).toContain("project pins and wrappers")
+    expect(result.systemMessage).not.toContain("Lefthook")
     expect(result.systemMessage).not.toMatch(/\d+\.\d+\.\d+/)
+  })
+
+  test("traces the locked Lefthook helper without assuming a PATH override", async () => {
+    const result = hookOutputSchema.parse(
+      await prompt.run({ prompt: "Let's use /fix-santa to investigate Lefthook" })
+    )
+    const advice = result.hookSpecificOutput?.additionalContext
+    expectApprovedVersion(advice)
+    expect(advice).toContain("Lefthook")
+    expect(advice).toContain("locked platform")
+    expect(advice).toContain("managed Git hooks")
+    expect(advice).not.toMatch(/Corepack|Biome|\d+\.\d+\.\d+/)
+    expect(santaShellAdvice(shell({ exit_code: 1 }, "lefthook run pre-commit"), true)).toBeNull()
   })
 
   const kills: JsonLike[] = [
@@ -133,6 +173,7 @@ describe("Santa guidance", () => {
     expect(advice).toContain("SHA-256")
     expect(advice).toContain("Do not retry")
     expect(advice).toContain("Never weaken Santa")
+    expectApprovedVersion(advice)
   })
 
   test("checks actual kills even for commands that normally print examples", () => {
@@ -166,6 +207,7 @@ describe("Santa guidance", () => {
     shell("santad: action=EXEC|decision=ALLOW_BINARY"),
     shell("137 tests passed"),
     shell('12 | const fixture = "Santa blocked pnpm"', "bun test"),
+    shell("(fail) Santa guidance > My app was blocked by Santa [0.45ms]", "bun test"),
     shell(null),
     { ...shell("Killed: 9"), is_interrupt: true },
     { ...shell("Santa blocked tool"), tool_name: "Read" },
@@ -207,6 +249,7 @@ describe("Santa guidance", () => {
     const advice =
       agent === "cursor" ? wire.additional_context : wire.hookSpecificOutput?.additionalContext
     expect(advice).toContain("/fix-santa")
+    expectApprovedVersion(advice)
     expect(JSON.stringify(wire)).not.toMatch(/private|permissionDecision|updatedInput|"decision"/)
   })
 
@@ -226,24 +269,50 @@ describe("read-only Santa inspection", () => {
     "None",
     "Rule : No matching rule",
     "Expected Decision: Unknown - cannot evaluate statically",
+    "Path: /private/helper\n    Rule: None\n    Expected Decision: Unknown",
   ]
   test.each(unresolved)("keeps %s unresolved even at exit zero", (stdout) => {
     const advice = santaShellAdvice(shell({ exit_code: 0, stdout }, lookup))
     expect(advice).toContain("unresolved")
-    expect(advice).not.toContain("request the same")
+    expectApprovedVersion(advice)
+  })
+
+  test("a bare unknown rule still guides the launcher-specific search without echoing paths", () => {
+    const command = "santactl fileinfo --key Rule /private/lefthook-darwin-arm64/bin/lefthook"
+    const advice = santaShellAdvice(shell("None", command))
+    expectApprovedVersion(advice)
+    expect(advice).toContain("locked platform")
+    expect(advice).not.toContain("/private/")
   })
 
   test("distinguishes a daemon communication error from a missing rule", () => {
     const advice = santaShellAdvice(shell("Rule : Could not communicate with daemon", lookup))
     expect(advice).toContain("read-only lookup")
-    expect(advice).toContain("Respect a refusal")
+    expectLocalOnly(advice)
+    expect(advice).toContain("unexecuted")
   })
 
-  test("an explicit policy block takes priority over ambiguous results", () => {
-    const advice = santaShellAdvice(shell("Rule: None\nRule: Blocked (TeamID)", lookup))
+  const explicitBlocks = [
+    "Rule: Blocked (TeamID)",
+    "Expected Decision: Denied by rule",
+    "Blocklist",
+    "  Rule: Denylisted",
+  ]
+  test.each(explicitBlocks)(
+    "an explicit policy block takes priority over ambiguous results: %s",
+    (block) => {
+      const advice = santaShellAdvice(shell(`Rule: None\n${block}`, lookup))
+      expectLocalOnly(advice)
+      expect(advice).toContain("Stop remediation")
+      expect(advice).toContain("Do not retry or substitute")
+      expect(advice).not.toMatch(/already approved|PATH/)
+    }
+  )
+
+  test("an explicit block takes priority over a communication failure", () => {
+    const advice = santaShellAdvice(shell("Could not communicate with daemon\nBlocked", lookup))
     expect(advice).toContain("Stop remediation")
-    expect(advice).not.toContain("Open…")
-    expect(advice).not.toContain("Prefer an installed")
+    expectLocalOnly(advice)
   })
 
   test("does not treat a successful lookup as a denial or authorization to retry", () => {

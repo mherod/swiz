@@ -256,7 +256,9 @@ PostToolUse hooks run after a tool completes. They can feed error context back t
 
 On Macs with `santactl`, a shell kill or exit 137 can prompt a Santa check. A kill alone cannot identify the cause. Match the alert or denial log to the exact helper, then check its signature and Santa decision separately. Some hosts omit the exit status, so startup also includes a brief reminder. Explicit Santa reports and inconclusive `santactl fileinfo` results get targeted guidance even when the command exits successfully.
 
-The advisory points to `/fix-santa` when available and takes precedence over dependency retry advice. It never launches a suspect tool, changes policy or requests approval. Keep project pins and wrappers intact. A replacement must be independently trusted, allowed and compatible with the original task.
+The advisory points to `/fix-santa` when available and takes precedence over dependency retry advice. Check PATH, tool managers and caches offline for an already approved installed version. Exclude copies of the suspect build by hash. Verify the signature and Santa rule at the actual path the wrapper selects. For example, Lefthook can resolve a locked platform helper even when a global executable is on PATH.
+
+Use a compatible version for the current invocation only. Preserve project pins, wrappers and managed Git hooks. An explicit policy block ends recovery. If no approved version qualifies, report the local blocker and which checks remain unverified. Swiz never launches a replacement, prompts for approval, drafts messages or contacts anyone.
 
 Dependency setup checks inspect literal `ditto` copies between `node_modules` directories before execution. Readable lockfiles and dependency-related manifest fields must match; unavailable or dynamic inputs remain unverified. Recovery diagnostics inspect package/build/prepare command output, including lifecycle errors hidden by exit code 0. They remain active during skills and suggest bounded repairs without executing installs, rewriting configuration, weakening TLS, or replacing managed Git hooks.
 
@@ -352,7 +354,7 @@ PermissionRequest fires when a tool call needs a permission decision, giving the
 | Hook | What it does |
 |------|-------------|
 | `userpromptsubmit-git-context.ts` | Injects current git branch and status into every prompt. The agent always knows where it is in the repo. |
-| `userpromptsubmit-santa.ts` | Routes reports of Santa blocks to `/fix-santa` with guidance on evidence, approved alternatives and user-led approval. |
+| `userpromptsubmit-santa.ts` | Routes Santa reports and explicit `/fix-santa` invocations to local checks for an already approved, compatible version. |
 | `userpromptsubmit-task-advisor.ts` | Surfaces active tasks before each prompt so the agent stays focused on what it was supposed to be doing. |
 | `userpromptsubmit-skill-steps.ts` | When the user's message starts with a `/skill-name` invocation, extracts steps from the skill's SKILL.md and creates pending tasks. Renders content before extraction and applies quality filtering. |
 | `userpromptsubmit-jbcontext-search.ts` | Performs semantic code search via jbcontext using the user's prompt and injects the top relevant code snippets into prompt context. |
