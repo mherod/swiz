@@ -939,15 +939,21 @@ async function checkEarlyDispatchSkips(ctx: DispatchContext): Promise<Record<str
   return null
 }
 
-function recordDispatchLogs(
+async function recordDispatchLogs(
   executions: HookExecution[],
   ctx: DispatchContext,
   dispatchStart: number
-): void {
+): Promise<void> {
   if (executions.length === 0) return
   const dispatchDurationMs = Math.round(performance.now() - dispatchStart)
   const logEntries = buildDispatchLogEntries(executions, ctx, dispatchDurationMs)
-  void appendHookLogs(logEntries)
+  if (ctx.daemonContext) {
+    void appendHookLogs(logEntries)
+    return
+  }
+  // The local CLI exits explicitly after writing its response. Finish the append
+  // before that exit, but spend at most one retry on a contended log lock.
+  await appendHookLogs(logEntries, 250)
 }
 
 function normalizeDispatchResponse(response: Record<string, any>, ctx: DispatchContext): void {
@@ -1149,9 +1155,8 @@ async function performDispatch(req: DispatchRequest): Promise<DispatchResult> {
       { daemonContext: req.daemonContext, signal: req.signal }
     )
 
-    // Fire-and-forget log write — never blocks the dispatch response
     const executions = (response.hookExecutions ?? []) as HookExecution[]
-    recordDispatchLogs(executions, ctx, dispatchStart)
+    await recordDispatchLogs(executions, ctx, dispatchStart)
     normalizeDispatchResponse(response, ctx)
 
     log(

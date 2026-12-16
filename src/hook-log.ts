@@ -209,24 +209,28 @@ export class HookLogStore {
     return next
   }
 
-  append(entries: HookLogEntry[]): Promise<void> {
+  append(entries: HookLogEntry[], lockTimeoutMs?: number): Promise<void> {
     if (entries.length === 0) return Promise.resolve()
     const newLines = `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`
 
     const write = this.enqueue(async () => {
       try {
-        await withFileLock(this.lockPath, async () => {
-          await mkdir(dirname(this.config.logPath), { recursive: true })
-          await appendFile(this.config.logPath, newLines)
-          this.metrics.currentBytes = (await Bun.file(this.config.logPath).stat()).size
-          if (
-            this.metrics.lastMaintenanceResult !== "never" &&
-            this.metrics.lastMaintenanceResult !== "error"
-          ) {
-            this.metrics.retainedRecords += entries.length
-          }
-          this.recordAggregates(entries)
-        })
+        await withFileLock(
+          this.lockPath,
+          async () => {
+            await mkdir(dirname(this.config.logPath), { recursive: true })
+            await appendFile(this.config.logPath, newLines)
+            this.metrics.currentBytes = (await Bun.file(this.config.logPath).stat()).size
+            if (
+              this.metrics.lastMaintenanceResult !== "never" &&
+              this.metrics.lastMaintenanceResult !== "error"
+            ) {
+              this.metrics.retainedRecords += entries.length
+            }
+            this.recordAggregates(entries)
+          },
+          lockTimeoutMs
+        )
       } catch {
         this.metrics.appendErrors += 1
       }
@@ -377,8 +381,11 @@ export async function appendHookLog(entry: HookLogEntry): Promise<void> {
   return appendHookLogs([entry])
 }
 
-export async function appendHookLogs(entries: HookLogEntry[]): Promise<void> {
-  await getDefaultStore()?.append(entries)
+export async function appendHookLogs(
+  entries: HookLogEntry[],
+  lockTimeoutMs?: number
+): Promise<void> {
+  await getDefaultStore()?.append(entries, lockTimeoutMs)
 }
 
 export async function readHookLogs(limit = 200): Promise<HookLogEntry[]> {

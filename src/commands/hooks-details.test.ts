@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
-import { runCommandInProcess, useTempDir } from "../utils/test-utils.ts"
+import { spawnWithTimeout } from "../utils/process-utils.ts"
+import { neutralAgentEnv, runCommandInProcess, useTempDir } from "../utils/test-utils.ts"
 import { hooksCommand } from "./hooks.ts"
 
 const temp = useTempDir("swiz-hook-details-")
@@ -45,3 +46,52 @@ test("hooks --details only prints advice from the requested dispatch", async () 
     expect((await run(...args)).exitCode).not.toBe(0)
   }
 })
+
+// PROCESS_CONTRACT_TEST: a local CLI exits after the dispatch, before the reader starts.
+test("a second process can read a local Codex report immediately after dispatch", async () => {
+  const home = await temp.create()
+  const cwd = await temp.create()
+  const id = crypto.randomUUID()
+  const env = neutralAgentEnv({
+    HOME: home,
+    TMPDIR: home,
+    SWIZ_DIRECT: "1",
+    AI_TEST_NO_BACKEND: "1",
+    SWIZ_CAPTURE_INCOMING: "0",
+    SWIZ_NO_DAEMON: "1",
+    SWIZ_DAEMON_PORT: "1",
+  })
+  const init = await spawnWithTimeout(["git", "init", "-q", "--initial-branch=main"], { cwd, env })
+  expect(init.exitCode, init.stderr).toBe(0)
+  await Bun.write(join(cwd, "pending.ts"), "export const pending = true\n")
+  const cli = [process.execPath, join(import.meta.dir, "../../index.ts")]
+  const run = await spawnWithTimeout(
+    [...cli, "dispatch", "--agent", "codex", "postToolUse", "PostToolUse"],
+    {
+      cwd,
+      env,
+      timeoutMs: 15000,
+      stdin: JSON.stringify({
+        cwd,
+        session_id: crypto.randomUUID(),
+        _swizDispatchId: id,
+        hook_event_name: "PostToolUse",
+        tool_name: "Bash",
+        tool_use_id: "test-call",
+        tool_input: { command: "git status --short" },
+        tool_response: { stdout: "?? pending.ts", exit_code: 0 },
+      }),
+    }
+  )
+  expect(run.exitCode, run.stderr).toBe(0)
+  expect(run.stdout).toContain("1 uncommitted file")
+  const details = await spawnWithTimeout([...cli, "hooks", "--details", id], {
+    cwd,
+    env,
+    timeoutMs: 15000,
+  })
+  expect(details.exitCode, details.stderr).toBe(0)
+  expect(details.stdout).toContain("posttooluse-git-context")
+  expect(details.stdout).toContain("1 uncommitted file")
+  expect(details.stdout).not.toContain("?? pending.ts")
+}, 35000)
