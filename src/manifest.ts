@@ -34,6 +34,7 @@ import posttooluseProcessMemory from "../hooks/posttooluse-process-memory.ts"
 import posttoolusePushAutosteerIssue from "../hooks/posttooluse-push-autosteer-issue.ts"
 import posttoolusePostPushCooldown from "../hooks/posttooluse-push-cooldown.ts"
 import posttooluseReadClaims from "../hooks/posttooluse-read-claims.ts"
+import posttooluseSanta from "../hooks/posttooluse-santa.ts"
 import posttooluseSessionEdits from "../hooks/posttooluse-session-edits.ts"
 import posttoolusSkillSteps from "../hooks/posttooluse-skill-steps.ts"
 import posttooluseStateTransition from "../hooks/posttooluse-state-transition.ts"
@@ -150,6 +151,7 @@ import sessionstartEnvironmentDetects from "../hooks/sessionstart-environment-de
 import sessionstartHealthSnapshot from "../hooks/sessionstart-health-snapshot.ts"
 import sessionstartJbcontextWarmup from "../hooks/sessionstart-jbcontext-warmup.ts"
 import sessionstartMorningStandupPrompt from "../hooks/sessionstart-morning-standup-prompt.ts"
+import sessionstartSanta from "../hooks/sessionstart-santa.ts"
 import sessionstartSelfHeal from "../hooks/sessionstart-self-heal.ts"
 import sessionstartStateContext from "../hooks/sessionstart-state-context.ts"
 import sessionstartWebsearchSuggester from "../hooks/sessionstart-websearch-suggester.ts"
@@ -185,6 +187,7 @@ import stopUpstreamBranchCount from "../hooks/stop-upstream-branch-count.ts"
 import stopWorkflowPermissions from "../hooks/stop-workflow-permissions.ts"
 import userpromptsubmitGitContext from "../hooks/userpromptsubmit-git-context.ts"
 import userpromptsubmitJbcontextSearch from "../hooks/userpromptsubmit-jbcontext-search.ts"
+import userpromptsubmitSanta from "../hooks/userpromptsubmit-santa.ts"
 import userpromptsubmitSkillSteps from "../hooks/userpromptsubmit-skill-steps.ts"
 import userpromptsubmitTaskAdvisor from "../hooks/userpromptsubmit-task-advisor.ts"
 import { debugLog } from "./debug.ts"
@@ -542,6 +545,7 @@ export const bundledHookManifest: HookGroup[] = [
     event: "postToolUse",
     matcher: "Bash",
     hooks: [
+      { hook: posttooluseSanta },
       { hook: posttooluseDependencySetup },
       { hook: posttoolusPrContext },
       { hook: posttoolusPrChangesContext },
@@ -574,6 +578,7 @@ export const bundledHookManifest: HookGroup[] = [
   {
     event: "postToolUseFailure",
     hooks: [
+      { hook: posttooluseSanta },
       { hook: posttoolusefailureRetryAdvisor },
       { hook: posttooluseSessionEdits },
       { hook: posttooluseDependencySetup },
@@ -585,6 +590,7 @@ export const bundledHookManifest: HookGroup[] = [
     hooks: [
       { hook: sessionstartSelfHeal },
       { hook: sessionstartEnvironmentDetects },
+      { hook: sessionstartSanta },
       { hook: sessionstartHealthSnapshot },
       { hook: sessionstartJbcontextWarmup },
       { hook: sessionstartStateContext },
@@ -614,6 +620,7 @@ export const bundledHookManifest: HookGroup[] = [
   {
     event: "userPromptSubmit",
     hooks: [
+      { hook: userpromptsubmitSanta },
       { hook: userpromptsubmitGitContext },
       { hook: userpromptsubmitTaskAdvisor },
       { hook: userpromptsubmitSkillSteps },

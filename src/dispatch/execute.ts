@@ -204,9 +204,10 @@ export function getHookContext(
   payload: Record<string, any>
 ): { toolName: string | undefined; trigger: string | undefined } {
   const toolName = (payload.tool_name ?? payload.toolName) as string | undefined
+  // Native SessionStart events carry "startup" or "compact" in source.
   const trigger =
     canonicalEvent === "sessionStart"
-      ? ((payload.trigger ?? payload.hook_event_name) as string | undefined)
+      ? ((payload.trigger ?? payload.source ?? payload.hook_event_name) as string | undefined)
       : undefined
   return { toolName, trigger }
 }

@@ -5,6 +5,7 @@ import type { PostToolHookInput } from "../src/schemas.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
 import { dependencyOutputText, dependencyRecoveryAdvice } from "../src/utils/dependency-setup.ts"
 import { gitLfsRecoveryAdvice } from "../src/utils/git-lfs-setup.ts"
+import { santaShellAdvice } from "../src/utils/santa-guidance.ts"
 
 const hook: SwizHook<PostToolHookInput> = {
   name: "posttooluse-dependency-setup",
@@ -21,7 +22,8 @@ const hook: SwizHook<PostToolHookInput> = {
       ...dependencyRecoveryAdvice(command, response),
       ...gitLfsRecoveryAdvice(command, dependencyOutputText(response)),
     ]
-    if (!advice.length) return {}
+    // A setup retry could relaunch a suspect helper. Resolve its execution policy first.
+    if (!advice.length || santaShellAdvice(input)) return {}
     const event =
       input.hook_event_name === "PostToolUseFailure" ? "PostToolUseFailure" : "PostToolUse"
     return buildContextHookOutput(

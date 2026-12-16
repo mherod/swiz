@@ -13,7 +13,23 @@ async function sessionRunsGuidance(payload: Record<string, any>): Promise<boolea
   return isRepo && (!isSubagentSession(payload) || settings.relaxSubagentHooks === false)
 }
 
-/** Prepare only the pure recovery advice, so daemon failures cannot discard it. */
+/** Use the originating hook for settings checks, even when the daemon times out. */
+async function recoveryFor(payload: Record<string, any>) {
+  const [{ default: santa }, { default: setup }, { hookOutputSchema, postToolUseHookInputSchema }] =
+    await Promise.all([
+      import("../../hooks/posttooluse-santa.ts"),
+      import("../../hooks/posttooluse-dependency-setup.ts"),
+      import("../schemas.ts"),
+    ])
+  const input = postToolUseHookInputSchema.parse(payload)
+  for (const hook of [santa, setup]) {
+    const output = hookOutputSchema.parse(await hook.run(input))
+    if (output.hookSpecificOutput?.additionalContext) return { hook, output }
+  }
+  return null
+}
+
+/** Preserve execution-policy guidance ahead of setup retries. */
 export async function prepareDependencyGuidance(
   canonicalEvent: string,
   hookEventName: string,
@@ -21,12 +37,9 @@ export async function prepareDependencyGuidance(
 ): Promise<Record<string, any> | null> {
   if (canonicalEvent !== "postToolUse" && canonicalEvent !== "postToolUseFailure") return null
   if (!isShellTool(payload.tool_name ?? "")) return null
-  const { default: hook } = await import("../../hooks/posttooluse-dependency-setup.ts")
-  const { hookOutputSchema, postToolUseHookInputSchema } = await import("../schemas.ts")
-  const output = hookOutputSchema.parse(await hook.run(postToolUseHookInputSchema.parse(payload)))
-  if (!output.hookSpecificOutput?.additionalContext) return null
-
-  if (!(await sessionRunsGuidance(payload))) return null
+  const recovery = await recoveryFor(payload)
+  if (!recovery || !(await sessionRunsGuidance(payload))) return null
+  const { hook, output } = recovery
   const { applyHookSettingFilters } = await import("./filters.ts")
   const groups = await applyHookSettingFilters(
     [{ event: canonicalEvent, matcher: hook.matcher, hooks: [{ hook }] }],

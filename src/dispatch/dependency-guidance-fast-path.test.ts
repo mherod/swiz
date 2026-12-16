@@ -59,12 +59,22 @@ describe("dependency guidance preservation", () => {
         },
       })
       try {
-        for (let attempt = 0; attempt < 4; attempt++) {
-          if (attempt === 3) {
-            await mkdir(join(cwd, ".swiz"))
+        // Two timeouts open the circuit. Each hook must still respect its own setting.
+        const attempts = [
+          { santa: false, disabled: false },
+          { santa: true, disabled: false },
+          { santa: false, disabled: false },
+          { santa: false, disabled: true },
+          { santa: true, disabled: false },
+          { santa: true, disabled: true },
+        ]
+        for (const { santa, disabled } of attempts) {
+          if (disabled) {
+            await mkdir(join(cwd, ".swiz"), { recursive: true })
+            const hook = santa ? "posttooluse-santa.ts" : "posttooluse-dependency-setup.ts"
             await Bun.write(
               join(cwd, ".swiz/config.json"),
-              JSON.stringify({ disabledHooks: ["posttooluse-dependency-setup.ts"] })
+              JSON.stringify({ disabledHooks: [hook] })
             )
           }
           const proc = Bun.spawn([process.execPath, entry], {
@@ -75,7 +85,9 @@ describe("dependency guidance preservation", () => {
                 cwd,
                 tool_name: "Bash",
                 tool_input: { command: "corepack pnpm@12.10.1 install --offline" },
-                tool_response: "ERR_PNPM_NO_OFFLINE_META Failed to resolve pinned package metadata",
+                tool_response: santa
+                  ? "Santa blocked the helper\nERR_PNPM_NO_OFFLINE_META"
+                  : "ERR_PNPM_NO_OFFLINE_META Failed to resolve pinned package metadata",
               }),
             ]),
             stdout: "pipe",
@@ -95,13 +107,15 @@ describe("dependency guidance preservation", () => {
           ])
           expect(await proc.exited, err).toBe(0)
           const wire = JSON.parse(out.trim())
-          if (attempt === 3) expect(wire).toEqual({})
-          else
-            expect(
+          if (disabled) expect(wire).toEqual({})
+          else {
+            const advice =
               agent === "cursor"
                 ? wire.additional_context
                 : wire.hookSpecificOutput?.additionalContext
-            ).toContain("registry-specific metadata")
+            expect(advice).toContain(santa ? "/fix-santa" : "registry-specific metadata")
+            if (santa) expect(advice).not.toContain("registry-specific metadata")
+          }
           expect(wire.hookSpecificOutput?.permissionDecision).toBeUndefined()
           expect(wire.decision).toBeUndefined()
           expect(wire.permission).toBeUndefined()

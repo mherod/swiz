@@ -6,7 +6,7 @@ One manifest of TypeScript hook scripts gets installed across Claude Code, Curso
 
 When `swiz idea` and `swiz continue` are used together, the system can enter a **self-directed loop** — a closed-loop state where the agent's own outputs become the next inputs, expanding the project without external prompts. See [docs/ai-providers.md](docs/ai-providers.md#self-directed-loop) for the canonical terminology.
 
-**180 hooks. 19 event routes. Every agent. Zero compromises.**
+**183 hooks. 19 event routes. Every agent. Zero compromises.**
 
 ## Install
 
@@ -250,9 +250,13 @@ Claude Code 2.1.332+ checks commands injected while a skill loads through this s
 |------|-------------|
 | `preskillshellcommand-command-policy.ts` | Checks injected Bash and PowerShell commands against the shared command/sandbox policy; blocks PowerShell deletion and defers stash retirement until an ordinary tool call can verify its workflow. |
 
-### PostToolUse (40)
+### PostToolUse (41)
 
 PostToolUse hooks run after a tool completes. They can feed error context back to the agent or inject advisory information.
+
+On Macs with `santactl`, a shell kill or exit 137 can prompt a Santa check. A kill alone cannot identify the cause. Match the alert or denial log to the exact helper, then check its signature and Santa decision separately. Some hosts omit the exit status, so startup also includes a brief reminder. Explicit Santa reports and inconclusive `santactl fileinfo` results get targeted guidance even when the command exits successfully.
+
+The advisory points to `/fix-santa` when available and takes precedence over dependency retry advice. It never launches a suspect tool, changes policy or requests approval. Keep project pins and wrappers intact. A replacement must be independently trusted, allowed and compatible with the original task.
 
 Dependency setup checks inspect literal `ditto` copies between `node_modules` directories before execution. Readable lockfiles and dependency-related manifest fields must match; unavailable or dynamic inputs remain unverified. Recovery diagnostics inspect package/build/prepare command output, including lifecycle errors hidden by exit code 0. They remain active during skills and suggest bounded repairs without executing installs, rewriting configuration, weakening TLS, or replacing managed Git hooks.
 
@@ -261,6 +265,7 @@ Git LFS diagnostics distinguish shared-cache filesystem denials, missing executa
 | Hook | What it does |
 |------|-------------|
 | `posttooluse-active-skills.ts` | Refreshes the configured recently active skill context after every tool call so it remains available for the next action. |
+| `posttooluse-santa.ts` | Flags possible Santa denials and unresolved policy checks, including during skills. Gives read-only diagnostic steps before any retry. |
 | `posttooluse-dependency-setup.ts` | Diagnoses registry TLS, incomplete offline caches, copied workspace layouts, native cache permissions, pnpm lockfile writes, failed Git-hook preparation and Git LFS failures; supplies scoped repair and verification steps. |
 | `posttooluse-process-memory.ts` | Reports the same excess-RAM context after tools complete, with an independent one-minute cooldown per session and project. Process-inspection failures remain silent. |
 | `posttooluse-detached-head.ts` | Checks the target worktree after edits and shell commands, even during a skill or the Git summary cooldown. Identifies the detached commit and explains how to preserve it. During a rebase or bisect, advises finishing the operation in place. |
@@ -301,12 +306,13 @@ Git LFS diagnostics distinguish shared-cache filesystem denials, missing executa
 | `posttooluse-measure-lint-time.ts`            | Reads start time sentinels written by the preToolUse hook, computes the lint run duration, updates average stats in `.swiz/lint-execution-stats.json`, and reports the updated average via systemMessage. |
 | `posttooluse-agent-message-graph.ts` | Records inter-agent `SendMessage` sends to `~/.swiz/agent-messages.jsonl` so sessions and projects that collaborate can be associated. Stores sender session and cwd, the recipient address as written, and the body size — never the body. Recipient addresses are resolved to projects lazily by the reader, keeping the hook a cheap append. |
 
-### SessionStart (10)
+### SessionStart (11)
 
 | Hook | What it does |
 |------|-------------|
 | `sessionstart-self-heal.ts` | Detects manifest drift by hashing `src/manifest.ts` and comparing to a stored hash. Automatically runs `swiz install` if they differ, keeping agent configs in sync after `git pull`. After a **full** `swiz install --uninstall` or `swiz uninstall` (all agents), self-heal pauses until you run `swiz install` again so manifest drift cannot undo an intentional removal. |
 | `sessionstart-environment-detects.ts` | Injects a structured snapshot of swiz detections at session start: process-level agent guess, SessionStart payload fields (`agent_type`, `model`, `source`, …), project stacks, frameworks/ecosystems, CI config signals, terminal/shell, and `isRunningInAgent()`. |
+| `sessionstart-santa.ts` | On macOS with `santactl` on PATH, reminds the agent to prefer approved installed tools and investigate a kill before retrying. |
 | `sessionstart-health-snapshot.ts` | Captures a baseline of project health (lint state, test state, git state) at session start so the agent knows what it's walking into. |
 | `sessionstart-jbcontext-warmup.ts` | Probes jbcontext configuration at session start. If unindexed, triggers background semantic index warmup; if indexed, emits active index status context into the session. |
 | `sessionstart-state-context.ts` | Injects the current project state (e.g., `in-development`, `awaiting-feedback`) and allowed transitions into the session context so the agent always knows its lifecycle position. |
@@ -339,11 +345,12 @@ PermissionRequest fires when a tool call needs a permission decision, giving the
 |------|-------------|
 | `permissionrequest-infraction-record.ts` | Records each permission request per session, keyed the same way the infraction scanner keys blocked attempts, and escalates an advisory when the same action repeatedly needs permission instead of being re-attempted blindly. |
 
-### UserPromptSubmit (5)
+### UserPromptSubmit (6)
 
 | Hook | What it does |
 |------|-------------|
 | `userpromptsubmit-git-context.ts` | Injects current git branch and status into every prompt. The agent always knows where it is in the repo. |
+| `userpromptsubmit-santa.ts` | Routes reports of Santa blocks to `/fix-santa` with guidance on evidence, approved alternatives and user-led approval. |
 | `userpromptsubmit-task-advisor.ts` | Surfaces active tasks before each prompt so the agent stays focused on what it was supposed to be doing. |
 | `userpromptsubmit-skill-steps.ts` | When the user's message starts with a `/skill-name` invocation, extracts steps from the skill's SKILL.md and creates pending tasks. Renders content before extraction and applies quality filtering. |
 | `userpromptsubmit-jbcontext-search.ts` | Performs semantic code search via jbcontext using the user's prompt and injects the top relevant code snippets into prompt context. |
@@ -357,7 +364,7 @@ Notification hooks are triggered by the daemon when it detects events such as ne
 |------|-------------|
 | `notification-speak.ts` | Speaks daemon-detected assistant messages via platform-native TTS when `speak` is enabled. Triggered by the daemon's monitoring loop; fire-and-forget so it never blocks the notification path. |
 
-### PostToolUseFailure (3)
+### PostToolUseFailure (4)
 
 PostToolUseFailure fires when a Claude tool call fails, giving hooks the failure signal directly instead of inferring it from transcript scans.
 
@@ -369,6 +376,8 @@ The shared `posttooluse-session-edits.ts` observer also records partial mutation
 from failed tools using the matching pre-tool observation.
 
 The shared `posttooluse-dependency-setup.ts` hook also reads failure-event errors and provides the same dependency recovery guidance.
+
+The shared `posttooluse-santa.ts` hook checks shell failures from the first error, before the repeated-failure threshold.
 
 ## Plugin Marketplace
 
