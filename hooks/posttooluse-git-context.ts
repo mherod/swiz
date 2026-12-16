@@ -70,8 +70,11 @@ async function getGitStatus(
   getGitStatusV2: (cwd: string) => Promise<GitStatusV2 | null>
 ) {
   const cached = await fetchGitStatusFromDaemon(cwd)
+  // The daemon sends counts only. Resolve dirty paths before advising a session
+  // about a commit so its ownership exclusions can be applied.
+  if (!cached || (cached.total > 0 && !cached.lines.length)) return await getGitStatusV2(cwd)
   // A checkout can detach or reattach between daemon snapshots.
-  if (!cached || isDetachedBranch(cached.branch) || (await readWorktreeHead(cwd))?.commit) {
+  if (isDetachedBranch(cached.branch) || (await readWorktreeHead(cwd))?.commit) {
     return await getGitStatusV2(cwd)
   }
   return cached

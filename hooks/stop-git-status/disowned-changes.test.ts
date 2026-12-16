@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from "bun:test"
 import { join } from "node:path"
 import { manageFileOwnership } from "../../src/file-ownership-tool.ts"
 import { getIssueStore, resetIssueStore } from "../../src/issue-store.ts"
 import { canonicalClaimPath, fileClaimProjectKey } from "../../src/session-file-claims.ts"
+import * as daemonGitState from "../../src/utils/daemon-git-state.ts"
 import { readDisownedPaths } from "../../src/utils/session-file-disowns.ts"
 import { listLiveSessionIds } from "../../src/utils/session-file-ownership.ts"
 import {
@@ -150,7 +151,14 @@ describe("Stop after a session corrects ownership", () => {
   test("prompt and tool advice never reintroduces a request to commit excluded files", async () => {
     disown()
     const prompt = await evaluateUserpromptsubmitGitContext(input())
+    // The daemon reports dirty counts without the paths needed to apply exclusions.
+    const cached = daemonGitState.parseDaemonGitStateRecord({ branch: "main", unstaged: 1 })
+    const fetchStatus = spyOn(daemonGitState, "fetchGitStatusFromDaemon").mockResolvedValue(cached)
+    onTestFinished(() => {
+      fetchStatus.mockRestore()
+    })
     const tool = await postToolGitContext.run({ ...input(), tool_name: "Read", tool_input: {} })
+    expect(fetchStatus).toHaveBeenCalledWith(cwd)
     for (const output of [prompt, tool]) {
       const text = JSON.stringify(output)
       expect(text).toContain("On branch")
