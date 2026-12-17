@@ -73,38 +73,37 @@ async function fixture(event: string, port: number) {
   return { cwd, run, payload }
 }
 
-test.each(["preToolUse", "permissionRequest"])(
-  "%s emits only the plugin result for paired launches, including a denial",
-  async (event) => {
-    let requests = 0
-    const server = Bun.serve({
-      port: 0,
-      fetch() {
-        requests++
-        return Response.json({ systemMessage: "checked" })
-      },
-    })
-    try {
-      for (const low of [true, false]) {
-        const { cwd, run } = await fixture(event, server.port!)
-        const cached = run(false, !low)
-        await waitForPeer(cwd)
-        const [first, second] = await Promise.all([cached, run(true, low)])
-        expect(first.exitCode, first.stderr).toBe(0)
-        expect(first.stdout).toBe("")
-        expect(second.exitCode, second.stderr).toBe(0)
-        expect(second.stdout).toContain(low ? "Low memory" : "checked")
-        expect(await Bun.file(join(cwd, "plugin-probe")).exists()).toBe(true)
-        expect(await Bun.file(join(cwd, "standalone-probe")).exists()).toBe(false)
-        expect((await readdir(cwd)).some((name) => name.startsWith("swiz-codex-pair-"))).toBe(false)
-      }
-      expect(requests).toBe(1)
-    } finally {
-      await server.stop(true)
+test.each([
+  "preToolUse",
+  "permissionRequest",
+])("%s emits only the plugin result for paired launches, including a denial", async (event) => {
+  let requests = 0
+  const server = Bun.serve({
+    port: 0,
+    fetch() {
+      requests++
+      return Response.json({ systemMessage: "checked" })
+    },
+  })
+  try {
+    for (const low of [true, false]) {
+      const { cwd, run } = await fixture(event, server.port!)
+      const cached = run(false, !low)
+      await waitForPeer(cwd)
+      const [first, second] = await Promise.all([cached, run(true, low)])
+      expect(first.exitCode, first.stderr).toBe(0)
+      expect(first.stdout).toBe("")
+      expect(second.exitCode, second.stderr).toBe(0)
+      expect(second.stdout).toContain(low ? "Low memory" : "checked")
+      expect(await Bun.file(join(cwd, "plugin-probe")).exists()).toBe(true)
+      expect(await Bun.file(join(cwd, "standalone-probe")).exists()).toBe(false)
+      expect((await readdir(cwd)).some((name) => name.startsWith("swiz-codex-pair-"))).toBe(false)
     }
-  },
-  25_000
-)
+    expect(requests).toBe(1)
+  } finally {
+    await server.stop(true)
+  }
+}, 25_000)
 
 test("a different request or a completed plugin call cannot authorize another launch", async () => {
   const { cwd, run, payload } = await fixture("preToolUse", 1)

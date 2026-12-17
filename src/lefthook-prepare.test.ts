@@ -55,7 +55,7 @@ describe("Lefthook prepare", () => {
   test("installs working repository hooks when no hooksPath is configured", async () => {
     const fixture = await createFixture()
     const result = await prepare(fixture)
-    expect(result.exitCode).toBe(0)
+    expect(result.exitCode, result.output).toBe(0)
     expect(await Bun.file(join(fixture.cwd, ".git/hooks/pre-commit")).exists()).toBe(true)
     await Bun.write(join(fixture.cwd, "tracked.txt"), "fixture\n")
     expect((await run(["git", "add", "tracked.txt"], fixture)).exitCode).toBe(0)
@@ -124,6 +124,8 @@ describe("Lefthook prepare", () => {
     await Bun.write(join(fixture.cwd, "lefthook.yml"), "pre-commit: [broken\n")
     const result = await prepare(fixture)
     expect(result.exitCode).not.toBe(0)
+    // A missing or terminated helper can also exit nonzero without parsing the fixture.
+    expect(result.output).toMatch(/yaml|parse|config|unmarshal/i)
     expect(result.output).not.toContain("Lefthook installation skipped")
   })
 })

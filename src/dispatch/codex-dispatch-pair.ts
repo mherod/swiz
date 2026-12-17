@@ -70,10 +70,7 @@ export async function pairCodexDispatch(
   payload: Record<string, unknown>
 ): Promise<PluginConfirmation | "delivered" | undefined> {
   if (agentId !== "codex" || !hasRequestIdentity(event, payload)) return
-  const digest = createHash("sha256")
-    .update(`${process.ppid}:${event}:`)
-    .update(raw)
-    .digest("hex")
+  const digest = createHash("sha256").update(`${process.ppid}:${event}:`).update(raw).digest("hex")
   const dir = codexDispatchPairDir(digest)
   if (process.env.SWIZ_PLUGIN === "1") return () => confirmDelivery(dir)
   try {

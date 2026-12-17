@@ -33,7 +33,7 @@ import {
   withLogBuffer,
 } from "../dispatch"
 import { formatDaemonResponse, writeResponse } from "../dispatch/cli-output.ts"
-import { pairCodexDispatch, type PluginConfirmation } from "../dispatch/codex-dispatch-pair.ts"
+import { type PluginConfirmation, pairCodexDispatch } from "../dispatch/codex-dispatch-pair.ts"
 import {
   daemonClientTimeoutMs,
   daemonDispatchPolicy,

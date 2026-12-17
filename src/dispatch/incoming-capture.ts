@@ -94,9 +94,7 @@ function isExplicitlyDisabled(v: unknown): boolean {
 }
 
 /** Capture is on unless either env var explicitly disables it. */
-export function shouldCaptureIncomingPayloads(
-  env: Record<string, unknown> = process.env
-): boolean {
+export function shouldCaptureIncomingPayloads(env: Record<string, unknown> = process.env): boolean {
   if (isExplicitlyDisabled(env.SWIZ_CAPTURE_INCOMING)) return false
   if (isExplicitlyDisabled(env.SWIZ_CAPTURE_INCOMING_PAYLOADS)) return false
   return true

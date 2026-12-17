@@ -15,7 +15,8 @@ import { describe, expect, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { joinNodeModulesPath } from "./node-modules-path.ts"
-import { useTempDir } from "./utils/test-utils.ts"
+import { spawnWithTimeout } from "./utils/process-utils.ts"
+import { neutralAgentEnv, useTempDir } from "./utils/test-utils.ts"
 
 // Resolved once at module load — avoids repeated lookups per test
 const LEFTHOOK_BIN = joinNodeModulesPath(process.cwd(), ".bin", "lefthook")
@@ -59,6 +60,42 @@ async function runLefthook(
   await proc.exited
   return { exitCode: proc.exitCode ?? 1, output: stdout + stderr }
 }
+
+// PROCESS_CONTRACT_TEST: exercise the actual script's exit status and stderr independently
+// of the native hook runner. A healthy third reading must never rescue a failed check.
+test("Lefthook resource script requires both minimums after at most one RAM retry", async () => {
+  const cwd = await tmp.create()
+  const script = join(import.meta.dir, "../scripts/check-disk-space.ts")
+  const preload = join(cwd, "probes.ts")
+  const disk = 5 * 1024 ** 3
+  const ram = 2 * 1024 ** 3
+  async function run(free: number, samples: (number | null)[]) {
+    await Bun.write(
+      preload,
+      `import { spyOn } from "bun:test"
+       import * as disk from ${JSON.stringify(join(import.meta.dir, "utils/disk-space.ts"))}
+       import * as ram from ${JSON.stringify(join(import.meta.dir, "utils/available-memory.ts"))}
+       const samples = ${JSON.stringify(samples)}
+       spyOn(disk, "getFreeDiskBytes").mockResolvedValue(${free})
+       spyOn(ram, "getAvailableMemoryBytes").mockImplementation(async () => samples.shift())`
+    )
+    return spawnWithTimeout([process.execPath, "--preload", preload, script], {
+      cwd,
+      timeoutMs: 5_000,
+      env: neutralAgentEnv({ HOME: cwd, SWIZ_CAPTURE_INCOMING: "0", AI_TEST_NO_BACKEND: "1" }),
+    })
+  }
+  const healthy = await run(disk, [null, ram])
+  expect(healthy.exitCode, healthy.stderr).toBe(0)
+  const failed = await run(disk, [null, null, ram])
+  expect(failed.exitCode).toBe(1)
+  expect(failed.stderr).toContain("could not verify")
+  const low = await run(disk - 1, [ram - 1, ram])
+  expect(low.exitCode).toBe(1)
+  expect(low.stderr).toContain("5 GiB")
+  expect(low.stderr).toContain("Low memory")
+  expect(low.stderr).toContain("2 GiB")
+}, 20_000)
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
 

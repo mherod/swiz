@@ -17,9 +17,11 @@ interface MeasuredShortage {
 }
 
 async function evaluateResources(payload: Record<string, any>, measured?: MeasuredShortage) {
-  const { default: hook, evaluateLowDiskSpace, formatResourceDenial } = await import(
-    "../../hooks/pretooluse-low-disk-space.ts"
-  )
+  const {
+    default: hook,
+    evaluateLowDiskSpace,
+    formatResourceDenial,
+  } = await import("../../hooks/pretooluse-low-disk-space.ts")
   const readings = measured?.readings ?? { disk: [], memory: [] }
   const decision = measured
     ? formatResourceDenial(payload, measured.shortage)
