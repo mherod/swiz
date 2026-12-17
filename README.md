@@ -639,7 +639,7 @@ swiz skill --raw commit # raw SKILL.md without expansion
 swiz skill --sync --from claude --to agents  # ~/.claude/skills -> ~/.agents/skills
 swiz skill --sync --from agents --to claude  # shared roots -> ~/.claude/skills
 
-# Copy Gemini skills to Claude (copy-only — no tool name remapping)
+# Sync Gemini skills to Claude, converting Markdown to Claude tool names
 swiz skill --sync-gemini                     # sync ~/.gemini/skills -> ~/.claude/skills
 swiz skill --sync-gemini --dry-run           # preview sync actions only
 swiz skill --sync-gemini --overwrite         # allow replacing existing target skills
@@ -653,9 +653,11 @@ swiz skill --convert --from claude --to gemini commit      # convert a single na
 
 Skills use deterministic first-found precedence: project `.skills/`; `.agents/skills/` from the current directory through the repository root (nearest first); user `~/.agents/skills/`; legacy direct `~/.agents/<skill>/`; then provider globals (`~/.claude/skills/`, `~/.cursor/skills/`, `~/.gemini/skills/`, `~/.gemini/antigravity/skills/`, `~/.gemini/antigravity/global_skills/`, `~/.codex/skills/`). Symlinked skill directories are supported.
 
-`--sync-gemini` copies Gemini skill directories into `~/.claude/skills/` without transforming content — direct tool references in SKILL.md body or frontmatter are preserved as-is. Use `--convert` for automatic tool name remapping.
+Both `--convert` and `--sync` keep nested entrypoints such as `quick-question/qq/SKILL.md` inside their parent skill. Swiz remaps tool names in Markdown, including nested entrypoints, and copies other regular files byte for byte. A file with a hidden path component must be in the source Git index. For example, staging `assets/.gitignore` or `.templates/guide.md` includes that file and leaves untracked neighbours out. Outside a Git checkout, hidden files stay local. Swiz always excludes `.git`, `.DS_Store` and `node_modules` from the source.
 
-Sync compares each existing target with its source (file bytes, permissions and symlink targets). Identical targets are reported `unchanged` and never rewritten. Differing targets are skipped with a summary of added, modified and removed paths unless `--overwrite` is set, and `--dry-run --overwrite` lists every path that would be added, updated or removed. Each replacement is staged and swapped in, and a target that appears while a skill is being staged is not replaced without `--overwrite`. When a lower-precedence source root defines the same skill name, sync prints it as `ignored … (shadowed by …)`. A failing skill does not stop the rest: sync finishes, lists failures in the summary and exits non-zero.
+`--convert` skips existing skills unless you pass `--overwrite`. `--sync` reconciles an existing installation per file using tool-name conversion, Git history and modification times. It keeps equivalent copies and newer target edits, adds new files and attempts to merge divergent edits. If a conflict remains, sync skips that skill unless you allow a whole-skill replacement with `--overwrite`. Preview removals with `--dry-run --overwrite`. `--sync-gemini` is shorthand for `--sync --from gemini --to claude`.
+
+Sync stages each replacement and swaps it into place. A target that appears while staging is protected unless you pass `--overwrite`. Sync reports lower-precedence sources as `ignored … (shadowed by …)`. If a skill fails, sync continues with the remaining skills, lists failures in the summary and exits non-zero.
 
 The `agents` pseudo-provider writes to the standard user root `~/.agents/skills/<skill>/SKILL.md`. As a sync source it reads repository `.agents/skills` roots, that user root, and the legacy direct `~/.agents/<skill>/SKILL.md` fallback in precedence order. Content conversion and command export require provider-specific tool aliases, so `agents` is intentionally unsupported for `--convert` and `--to-command`.
 

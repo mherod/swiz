@@ -1,5 +1,16 @@
 import { existsSync, realpathSync } from "node:fs"
-import { cp, lstat, mkdir, mkdtemp, readdir, readlink, rename, rm, stat } from "node:fs/promises"
+import {
+  chmod,
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readlink,
+  rename,
+  rm,
+  stat,
+} from "node:fs/promises"
 import { basename, dirname, join, relative, resolve } from "node:path"
 import { orderBy } from "lodash-es"
 import { AGENTS, type AgentDef, getAgent } from "../agents.ts"
@@ -37,8 +48,6 @@ import { projectSkillGroups } from "../utils/skill-project-dependencies.ts"
 import { protectProjectGuidance } from "../utils/skill-project-nuances.ts"
 import { withProjectSkillTransaction } from "../utils/skill-project-transaction.ts"
 import {
-  collectSkillTreeEntries,
-  convertOverwriteMarkdown,
   convertSourceMarkdown,
   createSkillReferenceHistory,
   createSkillVocabulary,
@@ -48,7 +57,6 @@ import {
   type SkillFileResolutionKind,
   type SkillFileWrite,
   type SkillResolutionContext,
-  type SkillTreeEntryKind,
   snapshotSkillBaseline,
 } from "../utils/skill-sync-resolution.ts"
 import {
@@ -62,6 +70,11 @@ import {
   stampSkillDir,
   watchSkillSync,
 } from "../utils/skill-sync-watch.ts"
+import {
+  collectSkillTreeEntries,
+  type SkillTree,
+  type SkillTreeEntryKind,
+} from "../utils/skill-tree.ts"
 import type { LaunchAgentFileAction } from "./install/launch-agent-config.ts"
 import {
   installSkillSyncLaunchAgent,
@@ -194,56 +207,29 @@ function yamlScalar(value: string): string {
 
 // ─── Single-skill conversion (reads file, converts, writes) ──────────────────
 
-async function convertSupplementaryEntry(
-  entry: import("node:fs").Dirent,
-  options: {
-    srcDir: string
-    destDir: string
-    fromAgent: AgentDef
-    toAgent: AgentDef
-    dryRun: boolean
-  }
-): Promise<void> {
-  const { srcDir, destDir, fromAgent, toAgent, dryRun } = options
-  if (entry.name === "SKILL.md" || entry.name.startsWith(".")) return
-  const srcPath = join(srcDir, entry.name)
-  const destPath = join(destDir, entry.name)
-
-  if (entry.isDirectory()) {
-    if (entry.name === "node_modules") return
-    if (!dryRun) {
-      await mkdir(destPath, { recursive: true })
-    }
-    await convertSupplementaryFiles(srcPath, destPath, fromAgent, toAgent, dryRun)
-  } else if (entry.isFile()) {
-    if (entry.name.endsWith(".md")) {
-      const original = await Bun.file(srcPath).text()
-      const { content } = convertSkillContent(original, fromAgent, toAgent, AGENTS)
-      if (!dryRun) {
-        await Bun.write(destPath, content)
-      }
-    } else if (!dryRun) {
-      await cp(srcPath, destPath, { recursive: true, force: true })
-    }
+/** Keep private notes private even while replacing an existing, more permissive file. */
+async function writeConvertedMarkdown(destination: string, content: string, mode: number) {
+  const staging = await mkdtemp(join(dirname(destination), ".convert-"))
+  try {
+    const draft = join(staging, "content")
+    await Bun.write(draft, content)
+    await chmod(draft, mode)
+    await rename(draft, destination)
+  } finally {
+    await rm(staging, { recursive: true, force: true })
   }
 }
 
-async function convertSupplementaryFiles(
-  srcDir: string,
-  destDir: string,
-  fromAgent: AgentDef,
-  toAgent: AgentDef,
-  dryRun: boolean
-): Promise<void> {
-  let entries: import("node:fs").Dirent[]
-  try {
-    entries = await readdir(srcDir, { withFileTypes: true })
-  } catch {
-    return
-  }
-
-  for (const entry of entries) {
-    await convertSupplementaryEntry(entry, { srcDir, destDir, fromAgent, toAgent, dryRun })
+/** Check parents before children so an overwrite never writes through a linked directory. */
+async function checkConversionTarget(target: string, entries: SkillTree): Promise<void> {
+  for (const path of ["", ...entries.keys()]) {
+    const destination = join(target, path)
+    const info = await lstat(destination).catch((error) => {
+      if (error.code === "ENOENT") return null
+      throw error
+    })
+    if (info?.isSymbolicLink()) throw new Error(`Cannot convert through symlink: ${destination}`)
+    if (!path && !info) return
   }
 }
 
@@ -255,22 +241,36 @@ async function convertSingleSkill(opts: {
   to: string
   dryRun: boolean
 }): Promise<{ unmapped: string[]; warnSuffix: string }> {
-  const original = await Bun.file(join(opts.fromSkillsDir, opts.name, "SKILL.md")).text()
+  const source = join(opts.fromSkillsDir, opts.name)
+  const entries = await collectSkillTreeEntries(source, "source")
+  await checkConversionTarget(opts.targetDir, entries)
   const fromAgent = getAgent(opts.from)!
   const toAgent = getAgent(opts.to)!
-  const { content, unmapped } = convertSkillContent(original, fromAgent, toAgent, AGENTS)
-  const warnSuffix = unmapped.length > 0 ? ` [⚠ unmapped: ${unmapped.join(", ")}]` : ""
-  if (!opts.dryRun) {
-    await mkdir(opts.targetDir, { recursive: true })
-    await Bun.write(join(opts.targetDir, "SKILL.md"), content)
-    await convertSupplementaryFiles(
-      join(opts.fromSkillsDir, opts.name),
-      opts.targetDir,
-      fromAgent,
-      toAgent,
-      opts.dryRun
-    )
+  const warnings = new Set<string>()
+  async function convertFile(path: string) {
+    const from = join(source, path)
+    const to = join(opts.targetDir, path)
+    if (path.endsWith(".md")) {
+      const result = convertSkillContent(await Bun.file(from).text(), fromAgent, toAgent, AGENTS)
+      for (const name of result.unmapped) warnings.add(name)
+      if (!opts.dryRun) {
+        const mode = (await stat(from)).mode & 0o777
+        await writeConvertedMarkdown(to, result.content, mode)
+      }
+    } else if (!opts.dryRun) {
+      await cp(from, to, { force: true })
+    }
   }
+  if (!opts.dryRun) await mkdir(opts.targetDir, { recursive: true })
+  for (const [path, kind] of entries) {
+    if (kind === "directory" && !opts.dryRun) {
+      await mkdir(join(opts.targetDir, path), { recursive: true })
+    }
+    // Keep support for a linked primary entrypoint. Never follow supplementary links.
+    if (kind === "file" || path === "SKILL.md") await convertFile(path)
+  }
+  const unmapped = [...warnings]
+  const warnSuffix = unmapped.length > 0 ? ` [⚠ unmapped: ${unmapped.join(", ")}]` : ""
   return { unmapped, warnSuffix }
 }
 
@@ -480,7 +480,7 @@ function printSyncSummary(
 }
 
 export interface SkillSyncFileSystem {
-  copyDirectory(sourceDir: string, targetDir: string): Promise<void>
+  copyDirectory(sourceDir: string, targetDir: string, entries?: SkillTree): Promise<void>
   createTemporaryDirectory(prefix: string): Promise<string>
   isFile(path: string): Promise<boolean>
   moveDirectory(sourceDir: string, targetDir: string): Promise<void>
@@ -490,7 +490,7 @@ export interface SkillSyncFileSystem {
 }
 
 const DEFAULT_SKILL_SYNC_FILE_SYSTEM: SkillSyncFileSystem = {
-  async copyDirectory(sourceDir, targetDir) {
+  async copyDirectory(sourceDir, targetDir, entries) {
     // Copy links as links and retain source timestamps/modes in the staged tree.
     await cp(sourceDir, targetDir, {
       recursive: true,
@@ -498,6 +498,11 @@ const DEFAULT_SKILL_SYNC_FILE_SYSTEM: SkillSyncFileSystem = {
       dereference: false,
       preserveTimestamps: true,
       verbatimSymlinks: true,
+      // A source copy uses the same manifest as the preview. A target backup
+      // or incremental staging copy must preserve every local file.
+      filter: entries
+        ? (path) => path === sourceDir || entries.has(relative(sourceDir, path))
+        : undefined,
     })
   },
   createTemporaryDirectory(prefix) {
@@ -624,11 +629,8 @@ interface SkillTreeDiff {
   removed: string[]
 }
 
-async function diffSkillTrees(sourceDir: string, targetDir: string): Promise<SkillTreeDiff> {
-  const [sourceEntries, targetEntries] = await Promise.all([
-    collectSkillTreeEntries(sourceDir),
-    collectSkillTreeEntries(targetDir),
-  ])
+async function diffSkillTrees(context: SkillResolutionContext): Promise<SkillTreeDiff> {
+  const { sourceDir, targetDir, sourceEntries, targetEntries } = context
   const label = (path: string, kind: SkillTreeEntryKind) =>
     kind === "directory" ? `${path}/` : path
   const diff: SkillTreeDiff = { added: [], modified: [], removed: [] }
@@ -667,7 +669,10 @@ function printSkillTreeDiff(name: string, diff: SkillTreeDiff): void {
 type SkillSyncAction = "copied" | "updated" | "overwritten" | "unchanged" | "skipped" | "removed"
 
 /** Builds the evidence context for one skill's source and target directories. */
-type SkillContextFactory = (sourceSkillDir: string, targetDir: string) => SkillResolutionContext
+type SkillContextFactory = (
+  sourceSkillDir: string,
+  targetDir: string
+) => Omit<SkillResolutionContext, "sourceEntries" | "targetEntries">
 
 interface SkillSyncOptions {
   targetRoot: string
@@ -707,7 +712,8 @@ function printFileResolutions(
 
 async function writeResolvedFile(write: SkillFileWrite, destination: string): Promise<void> {
   if ("content" in write) {
-    await Bun.write(destination, write.content)
+    if (write.mode === undefined) await Bun.write(destination, write.content)
+    else await writeConvertedMarkdown(destination, write.content, write.mode)
     return
   }
   // Keep the source mtime so later syncs still order the two sides correctly.
@@ -731,9 +737,13 @@ async function stageSkillUpdate(
 }
 
 /** Stage a whole-skill copy of the source with its markdown in the target's tool names. */
-function stageConvertedCopy(sourceSkillDir: string, converted: Map<string, string>) {
+function stageConvertedCopy(
+  source: Pick<SkillResolutionContext, "sourceDir" | "sourceEntries">,
+  converted: Map<string, string>
+) {
   return async (replacementDir: string, fs: SkillSyncFileSystem): Promise<void> => {
-    await fs.copyDirectory(sourceSkillDir, replacementDir)
+    // A symlinked skill root is a source directory. Never convert its original in place.
+    await fs.copyDirectory(realpathSync(source.sourceDir), replacementDir, source.sourceEntries)
     for (const [path, content] of converted) {
       await Bun.write(join(replacementDir, path), content)
     }
@@ -748,16 +758,18 @@ function printConversions(name: string, converted: Map<string, string>, dryRun: 
   }
 }
 
-async function copyNewSkill(sync: SingleSkillSync): Promise<SkillSyncAction> {
-  const { name, sourceSkillDir, targetDir, dryRun, overwrite, fileSystem } = sync
-  const context = sync.createContext(sourceSkillDir, targetDir)
+async function copyNewSkill(
+  sync: SingleSkillSync,
+  context: SkillResolutionContext
+): Promise<SkillSyncAction> {
+  const { name, targetDir, dryRun, overwrite, fileSystem } = sync
   if (await holdNewProjectSkill(context, name)) return "skipped"
   const converted = await convertSourceMarkdown(context)
   if (!dryRun) {
     await replaceSkillDirectory(targetDir, {
       allowReplace: overwrite,
       fileSystem,
-      stage: stageConvertedCopy(sourceSkillDir, converted),
+      stage: stageConvertedCopy(context, converted),
     })
   }
   logSkillAction(name, false, dryRun, "copied", "copy")
@@ -771,7 +783,7 @@ async function holdNewProjectSkill(
 ): Promise<boolean> {
   if (!context.projectRoot) return false
   const files: SkillFileResolution[] = []
-  for (const [path, kind] of await collectSkillTreeEntries(context.sourceDir)) {
+  for (const [path, kind] of context.sourceEntries) {
     if (kind === "file" && path.endsWith(".md")) {
       files.push({ path, kind: "added", write: { copyFrom: join(context.sourceDir, path) } })
     }
@@ -811,6 +823,9 @@ async function applyResolvedUpdate(
   files: SkillFileResolution[]
 ): Promise<SkillSyncAction> {
   const { name, targetDir, dryRun, fileSystem } = sync
+  if ((await lstat(targetDir)).isSymbolicLink()) {
+    throw new Error(`Cannot stage updates through a linked skill: ${targetDir}`)
+  }
   if (!dryRun) {
     await replaceSkillDirectory(targetDir, {
       allowReplace: true,
@@ -834,21 +849,22 @@ async function applyResolvedUpdate(
 async function settleConflict(
   sync: SingleSkillSync,
   files: SkillFileResolution[],
-  diff: SkillTreeDiff
+  diff: SkillTreeDiff,
+  context: SkillResolutionContext
 ): Promise<SkillSyncAction> {
-  const { name, sourceSkillDir, targetDir, dryRun, overwrite, fileSystem } = sync
+  const { name, targetDir, dryRun, overwrite, fileSystem } = sync
   const label = `${name} (${describeSkillTreeDiff(diff)})`
   if (!overwrite || files.some((file) => file.kind === "project-kept")) {
     console.log(`  - skipped ${name} (target differs: ${describeSkillTreeDiff(diff)})`)
     printFileResolutions(name, files, ["diverged", "project-kept"])
     return "skipped"
   }
-  const converted = await convertOverwriteMarkdown(sync.createContext(sourceSkillDir, targetDir))
+  const converted = await convertSourceMarkdown(context)
   if (!dryRun) {
     await replaceSkillDirectory(targetDir, {
       allowReplace: true,
       fileSystem,
-      stage: stageConvertedCopy(sourceSkillDir, converted),
+      stage: stageConvertedCopy(context, converted),
     })
   }
   logSkillAction(label, true, dryRun, "copied", "copy")
@@ -859,17 +875,23 @@ async function settleConflict(
 
 async function syncSingleSkill(sync: SingleSkillSync): Promise<SkillSyncAction> {
   const { name, sourceSkillDir, targetDir } = sync
-  if (!existsSync(targetDir)) return await copyNewSkill(sync)
-  const diff = await diffSkillTrees(sourceSkillDir, targetDir)
+  const exists = existsSync(targetDir)
+  const context: SkillResolutionContext = {
+    ...sync.createContext(sourceSkillDir, targetDir),
+    sourceEntries: await collectSkillTreeEntries(sourceSkillDir, "source"),
+    targetEntries: exists ? await collectSkillTreeEntries(targetDir, "all") : new Map(),
+  }
+  if (!exists) return await copyNewSkill(sync, context)
+  const diff = await diffSkillTrees(context)
   if (!describeSkillTreeDiff(diff)) {
     if (!sync.quiet) console.log(`  - unchanged ${name}`)
     return "unchanged"
   }
-  const plan = await planSkillResolution(sync.createContext(sourceSkillDir, targetDir))
+  const plan = await planSkillResolution(context)
   if (reportProjectHold(name, plan.files)) return "skipped"
   if (plan.outcome === "unchanged") return reportResolvedUnchanged(name, plan.files, sync.quiet)
   if (plan.outcome === "update") return await applyResolvedUpdate(sync, plan.files)
-  return await settleConflict(sync, plan.files, diff)
+  return await settleConflict(sync, plan.files, diff, context)
 }
 
 /** Sync one skill, recording a failure instead of aborting the remaining skills. */
@@ -1093,7 +1115,7 @@ async function validateProjectSyncPaths(targetRoot: string, sources: SkillSource
         throw error
       })
       if (!info) continue
-      const entries = await collectSkillTreeEntries(path)
+      const entries = await collectSkillTreeEntries(path, "all")
       if (info.isSymbolicLink() || [...entries.values()].includes("symlink")) {
         throw new Error(`Project sync does not support symlinked skill trees: ${path}`)
       }
@@ -1287,24 +1309,6 @@ function hasSkill(root: SkillSyncRoot, name: string): Promise<boolean> {
   return Bun.file(join(root.dir, name, "SKILL.md")).exists()
 }
 
-/** Copy a skill into a root that lacks it, converted into that agent's tool names. */
-async function stageConvertedSkillCopy(
-  sourceSkillDir: string,
-  replacementDir: string,
-  vocabulary: { from: AgentDef; to: AgentDef },
-  fileSystem: SkillSyncFileSystem
-): Promise<void> {
-  await fileSystem.copyDirectory(sourceSkillDir, replacementDir)
-  if (vocabulary.from.id === vocabulary.to.id) return
-  for (const [path, kind] of await collectSkillTreeEntries(replacementDir)) {
-    if (kind !== "file" || !path.endsWith(".md")) continue
-    const file = join(replacementDir, path)
-    const text = await Bun.file(file).text()
-    const converted = convertSkillContent(text, vocabulary.from, vocabulary.to, AGENTS).content
-    if (converted !== text) await Bun.write(file, converted)
-  }
-}
-
 interface RootSyncSettings {
   dryRun: boolean
   quiet: boolean
@@ -1436,16 +1440,16 @@ async function copySkillAcross(
 ): Promise<SkillSyncAction> {
   const { from, to } = roots
   if (!settings.dryRun) {
+    const sourceDir = join(from.dir, name)
+    const source = {
+      sourceDir,
+      sourceEntries: await collectSkillTreeEntries(sourceDir, "source"),
+      vocabulary: createSkillVocabulary(from.vocabulary, to.vocabulary),
+    }
     await replaceSkillDirectory(join(to.dir, name), {
       allowReplace: false,
       fileSystem: settings.fileSystem,
-      stage: (replacementDir, fs) =>
-        stageConvertedSkillCopy(
-          join(from.dir, name),
-          replacementDir,
-          { from: from.vocabulary, to: to.vocabulary },
-          fs
-        ),
+      stage: stageConvertedCopy(source, await convertSourceMarkdown(source)),
     })
   }
   logSkillAction(`${from.id}→${to.id}/${name}`, false, settings.dryRun, "copied", "copy")
@@ -2097,7 +2101,7 @@ export const skillCommand: Command<SkillCommandOptions> = {
     {
       flags: "--convert",
       description:
-        "Convert skills between agents, remapping tool names to target equivalents (optionally a single [skill-name])",
+        "Convert skills between agents (optionally a single [skill-name]). Like --sync, remap Markdown including nested SKILL.md and include hidden assets only when tracked by Git",
     },
     {
       flags: "--to-command",

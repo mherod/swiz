@@ -1,4 +1,4 @@
-import { lstat, mkdtemp, readdir, readlink, rm } from "node:fs/promises"
+import { lstat, mkdtemp, readlink, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { AGENTS, type AgentDef } from "../agents.ts"
@@ -6,6 +6,7 @@ import { getGitClient } from "../git/client.ts"
 import { convertSkillContent } from "./skill-conversion.ts"
 import { gitBlobId, type SkillFileVersion, type SkillHistory } from "./skill-git-history.ts"
 import { protectProjectGuidance } from "./skill-project-nuances.ts"
+import { collectSkillTreeEntries, type SkillTree, type SkillTreeEntryKind } from "./skill-tree.ts"
 
 // ─── Skill sync conflict resolution ──────────────────────────────────────────
 //
@@ -15,29 +16,6 @@ import { protectProjectGuidance } from "./skill-project-nuances.ts"
 // conversion equivalence, git history of either root, and modification times.
 // Only edits that cannot be ordered or merged are reported as conflicts.
 
-export type SkillTreeEntryKind = "directory" | "file" | "symlink"
-
-export async function collectSkillTreeEntries(
-  rootDir: string,
-  relativeDir = "",
-  entries = new Map<string, SkillTreeEntryKind>()
-): Promise<Map<string, SkillTreeEntryKind>> {
-  const children = await readdir(join(rootDir, relativeDir), { withFileTypes: true })
-  for (const child of children) {
-    const relativePath = relativeDir ? join(relativeDir, child.name) : child.name
-    const kind: SkillTreeEntryKind = child.isDirectory()
-      ? "directory"
-      : child.isSymbolicLink()
-        ? "symlink"
-        : "file"
-    entries.set(relativePath, kind)
-    if (kind === "directory") {
-      await collectSkillTreeEntries(rootDir, relativePath, entries)
-    }
-  }
-  return entries
-}
-
 /** Larger files are left out of a baseline snapshot; they resolve from git history alone. */
 const MAX_BASELINE_FILE_BYTES = 2 * 1024 * 1024
 
@@ -46,7 +24,7 @@ export async function snapshotSkillBaseline(skillDir: string): Promise<SkillHist
   const versions = new Map<string, SkillFileVersion[]>()
   const texts = new Map<string, string>()
   const date = Date.now()
-  for (const [path, kind] of await collectSkillTreeEntries(skillDir)) {
+  for (const [path, kind] of await collectSkillTreeEntries(skillDir, "source")) {
     if (kind !== "file") continue
     const bytes = await Bun.file(join(skillDir, path)).bytes()
     if (bytes.byteLength > MAX_BASELINE_FILE_BYTES) continue
@@ -96,7 +74,7 @@ export function createSkillReferenceHistory(
   return { history, toSource: converterTo(sides.source), toTarget: converterTo(sides.target) }
 }
 
-export type SkillFileWrite = { copyFrom: string } | { content: string }
+export type SkillFileWrite = { copyFrom: string } | { content: string; mode?: number }
 
 export type SkillFileResolutionKind =
   | "same"
@@ -139,6 +117,8 @@ export interface SkillResolutionContext {
   projectRoot?: string
   sourceDir: string
   targetDir: string
+  sourceEntries: SkillTree
+  targetEntries: SkillTree
   sourceHistory: SkillHistory
   targetHistory: SkillHistory
   vocabulary: SkillVocabulary
@@ -328,6 +308,13 @@ async function convertSourceEdit(
   return merged === null ? null : { content: merged }
 }
 
+/** A new or tool-neutral target has no local tool names to preserve. */
+function markdownWrite(context: SkillResolutionContext, source: FileSide): SkillFileWrite {
+  const text = decode(source.bytes)
+  const content = context.vocabulary.toTarget(text)
+  return content === text ? { copyFrom: source.path } : { content, mode: source.mode }
+}
+
 /** Content that brings a newer source into the target; null when it cannot be done cleanly. */
 async function sourceNewerWrite(
   context: SkillResolutionContext,
@@ -340,12 +327,11 @@ async function sourceNewerWrite(
   if (recordedSource?.inTarget && recordedSource.converted) {
     return { content: await context.targetHistory.readBlob(recordedSource.version.blob) }
   }
-  if (
-    !context.vocabulary.identity &&
-    isConvertible(path) &&
-    isTargetVocabularyText(context, decode(target.bytes))
-  ) {
-    return await convertSourceEdit(context, source, target)
+  if (!context.vocabulary.identity && isConvertible(path)) {
+    if (isTargetVocabularyText(context, decode(target.bytes))) {
+      return await convertSourceEdit(context, source, target)
+    }
+    return markdownWrite(context, source)
   }
   return { copyFrom: source.path }
 }
@@ -593,12 +579,11 @@ async function resolveSourceOnly(
     const reason = `removed from target in ${describeVersion(removal)}`
     return { kind: "target-newer", path, reason }
   }
-  return {
-    kind: "added",
-    path,
-    reason: "new in source",
-    write: { copyFrom: join(context.sourceDir, path) },
-  }
+  const copyFrom = join(context.sourceDir, path)
+  const convert =
+    !context.vocabulary.identity && isConvertible(path) && context.sourceEntries.get(path) === "file"
+  const write = convert ? markdownWrite(context, await readSide(copyFrom)) : { copyFrom }
+  return { kind: "added", path, reason: "new in source", write, converted: "content" in write }
 }
 
 async function resolveLink(
@@ -639,63 +624,22 @@ async function resolveEntry(
   return await resolveSharedFile(context, path)
 }
 
-/** New markdown in a skill that is kept as a converted copy must be converted too. */
-async function convertAddedMarkdown(
-  context: SkillResolutionContext,
-  files: SkillFileResolution[]
-): Promise<void> {
-  if (context.vocabulary.identity || !files.some((file) => file.converted)) return
-  for (const file of files) {
-    if (file.kind !== "added" || !isConvertible(file.path) || !file.write) continue
-    if (!("copyFrom" in file.write)) continue
-    const text = await Bun.file(file.write.copyFrom).text()
-    file.write = { content: context.vocabulary.toTarget(text) }
-    file.converted = true
-  }
-}
-
-/** A target with markdown already in its own vocabulary is kept as a converted copy. */
-async function targetKeepsOwnVocabulary(
-  context: SkillResolutionContext,
-  targetEntries: Map<string, SkillTreeEntryKind>
-): Promise<boolean> {
-  for (const [path, kind] of targetEntries) {
-    if (kind !== "file" || !isConvertible(path)) continue
-    const text = await Bun.file(join(context.targetDir, path)).text()
-    if (isTargetVocabularyText(context, text)) return true
-  }
-  return false
-}
-
 /**
  * Markdown for a skill copied whole from the source, keyed by path: every source markdown
  * file whose tool names differ in the target vocabulary. Empty when no conversion applies.
  */
 export async function convertSourceMarkdown(
-  context: Pick<SkillResolutionContext, "sourceDir" | "vocabulary">
+  context: Pick<SkillResolutionContext, "sourceDir" | "sourceEntries" | "vocabulary">
 ): Promise<Map<string, string>> {
   const contents = new Map<string, string>()
   if (context.vocabulary.identity) return contents
-  for (const [path, kind] of await collectSkillTreeEntries(context.sourceDir)) {
+  for (const [path, kind] of context.sourceEntries) {
     if (kind !== "file" || !isConvertible(path)) continue
     const text = await Bun.file(join(context.sourceDir, path)).text()
     const converted = context.vocabulary.toTarget(text)
     if (converted !== text) contents.set(path, converted)
   }
   return contents
-}
-
-/**
- * Markdown for an --overwrite replacement. Forcing the source side must not copy its tool
- * names into a target kept in another agent's vocabulary; empty when the target is not.
- */
-export async function convertOverwriteMarkdown(
-  context: SkillResolutionContext
-): Promise<Map<string, string>> {
-  if (context.vocabulary.identity) return new Map()
-  const targetEntries = await collectSkillTreeEntries(context.targetDir)
-  if (!(await targetKeepsOwnVocabulary(context, targetEntries))) return new Map()
-  return await convertSourceMarkdown(context)
 }
 
 function planOutcome(files: SkillFileResolution[]): SkillResolutionPlan["outcome"] {
@@ -707,17 +651,13 @@ function planOutcome(files: SkillFileResolution[]): SkillResolutionPlan["outcome
 export async function planSkillResolution(
   context: SkillResolutionContext
 ): Promise<SkillResolutionPlan> {
-  const [sourceEntries, targetEntries] = await Promise.all([
-    collectSkillTreeEntries(context.sourceDir),
-    collectSkillTreeEntries(context.targetDir),
-  ])
+  const { sourceEntries, targetEntries } = context
   const paths = [...new Set([...sourceEntries.keys(), ...targetEntries.keys()])].sort()
   const files: SkillFileResolution[] = []
   for (const path of paths) {
     const file = await resolveEntry(context, path, sourceEntries.get(path), targetEntries.get(path))
     if (file) files.push(file)
   }
-  await convertAddedMarkdown(context, files)
   await protectProjectGuidance(files, context)
   return { files, outcome: planOutcome(files) }
 }
