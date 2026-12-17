@@ -113,13 +113,41 @@ describe("get-test-scope import discovery", () => {
     ])
   })
 
-  test("more than 30 importers retains the broad-run fallback", async () => {
-    const files: Record<string, string> = { "src/shared.ts": "export const value = 1" }
-    for (let i = 0; i < 31; i++) {
-      files[`src/consumer-${i}.test.ts`] = 'import { value } from "./shared.ts"'
+  test("finds tests through re-exports and cycles without selecting unrelated tests", async () => {
+    const dir = await fixture({
+      "src/leaf.ts": "export const value = 1",
+      "src/lib/index.ts": 'export { value } from "./bridge"',
+      "src/lib/bridge.ts": 'import "./index.ts"; export { value } from "../leaf.ts"',
+      "src/consumer.spec.tsx": 'import { value } from "./lib"',
+      "hooks/other.test.ts": 'await import("../src/lib/bridge.ts")',
+      "src/decoy.ts": '// import "./leaf.ts"\nconst text = "./lib/bridge.ts"',
+      "src/unrelated.test.ts": 'import "./decoy.ts"',
+    })
+    expect(scope(dir, "src/leaf.ts").sort()).toEqual([
+      "hooks/other.test.ts",
+      "src/consumer.spec.tsx",
+    ])
+  })
+
+  test("counts distinct direct and indirect tests towards the 30-file limit", async () => {
+    const files: Record<string, string> = {
+      "src/shared.ts": "export const value = 1",
+      "src/barrel.ts": 'export * from "./shared.ts"',
     }
+    const tests = Array.from({ length: 30 }, (_, i) => `src/consumer-${i}.test.ts`)
+    for (const file of tests) files[file] = 'import "./shared.ts"; import "./barrel.ts"'
     const dir = await fixture(files)
+    expect(scope(dir, "src/shared.ts").sort()).toEqual(tests.sort())
+    await Bun.write(join(dir, "src/indirect.test.ts"), 'import "./barrel.ts"')
     expect(scope(dir, "src/shared.ts")).toEqual([""])
+  })
+
+  test("a deleted module still selects its remaining indirect importers", async () => {
+    const dir = await fixture({
+      "src/consumer.ts": 'import "./removed"',
+      "src/consumer.test.ts": 'import "./consumer.ts"',
+    })
+    expect(scope(dir, "src/removed.ts")).toEqual(["src/consumer.test.ts"])
   })
 
   test.each([
@@ -353,7 +381,9 @@ describe("get-test-scope argument passing", () => {
   })
 })
 
-describe("get-test-scope diff-mode no-tests-affected", () => {
+describe("get-test-scope diff mode", () => {
+  const tmp = useTempDir("swiz-scope-diff-")
+
   function git(args: string[], cwd: string) {
     return spawnSync("git", args, {
       cwd,
@@ -367,6 +397,35 @@ describe("get-test-scope diff-mode no-tests-affected", () => {
       },
     })
   }
+
+  test("CI and pre-push both find skill tests when only the sync resolver changes", async () => {
+    const dir = await tmp.create()
+    const resolver = "src/utils/skill-sync-resolution.ts"
+    await Bun.write(join(dir, resolver), "export const version = 1\n")
+    await Bun.write(
+      join(dir, "src/commands/skill.ts"),
+      'import "../utils/skill-sync-resolution.ts"'
+    )
+    const tests = ["src/commands/skill-files.test.ts", "src/commands/skill.test.ts"]
+    for (const file of tests) await Bun.write(join(dir, file), 'import "./skill.ts"')
+    await Bun.write(join(dir, "src/commands/unrelated.test.ts"), "")
+    expect(git(["init", "-q"], dir).status).toBe(0)
+    expect(git(["add", "."], dir).status).toBe(0)
+    expect(git(["commit", "-m", "baseline"], dir).status).toBe(0)
+    const base = git(["rev-parse", "HEAD"], dir).stdout.trim()
+    await Bun.write(join(dir, resolver), "export const version = 2\n")
+    expect(git(["commit", "-am", "edit only the resolver"], dir).status).toBe(0)
+    expect(git(["diff", "--name-only", base, "HEAD"], dir).stdout.trim()).toBe(resolver)
+
+    for (const args of [[], [resolver]]) {
+      const result = spawnSync("bun", ["run", SCOPE_SCRIPT, ...args], {
+        cwd: dir,
+        env: { ...process.env, HOME: dir, CI_BASE: args.length ? "" : base },
+      })
+      expect(result.status, result.stderr).toBe(0)
+      expect(result.stdout.trim().split(/\s+/).sort()).toEqual(tests)
+    }
+  })
 
   test("a docs-only diff emits no-tests-affected without args (CI path)", () => {
     // CI invokes the script with no arguments, so the changed-file list comes

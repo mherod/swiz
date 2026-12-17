@@ -37,53 +37,66 @@ function resolveBase(): string {
   return "HEAD~4"
 }
 
-const base = resolveBase()
 const args = process.argv.slice(2).filter(Boolean)
 const isTargetedByArgs = args.length > 0
 
 const changedFiles = isTargetedByArgs
   ? args
-  : getGitOutput(["diff", "--name-only", base, "HEAD"]).split("\n").filter(Boolean)
+  : getGitOutput(["diff", "--name-only", resolveBase(), "HEAD"]).split("\n").filter(Boolean)
 
 const testFiles = new Set<string>()
-// Test files the developer changed directly. These must always run, even when
-// they match SKIP_PATTERNS — skipping a file you just edited would drop the only
-// test that exercises the change and fall through to the flaky safe-subset run.
-const directlyChangedTests = new Set<string>()
-const directImporters = new Set<string>()
+// Edits and actual import paths override the exclusions for name-based matches.
+const requiredTests = new Set<string>()
 const changedSources = new Set<string>()
+const TEST_SUFFIXES = [".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"]
 
-/** Inventory shared by importer discovery and the recurring excluded-suite run. */
-function listTests(): string[] {
-  return [
-    ...new Bun.Glob("{src,hooks,scripts}/**/*.{test,spec}.{ts,tsx}").scanSync({
-      cwd: process.cwd(),
-      onlyFiles: true,
-    }),
-  ].sort()
+function isTestFile(file: string): boolean {
+  return TEST_SUFFIXES.some((suffix) => file.endsWith(suffix))
 }
 
-/** Match relative imports without confusing comments or string literals for edges. */
-async function findDirectImporters(sources: Set<string>): Promise<void> {
+/** Include the implementation modules between a test and the changed source. */
+function listModules(): string[] {
+  const options = { cwd: process.cwd(), onlyFiles: true }
+  return [
+    ...new Bun.Glob("*.{ts,tsx}").scanSync(options),
+    ...new Bun.Glob("{src,hooks,scripts}/**/*.{ts,tsx}").scanSync(options),
+  ]
+    .filter((file) => !file.split("/").includes("node_modules"))
+    .sort()
+}
+
+function resolveImport(file: string, specifier: string, modules: Set<string>): string | undefined {
+  if (!specifier.startsWith(".")) return undefined
+  const path = resolve(dirname(file), specifier)
+  const candidates = [path, `${path}.ts`, `${path}.tsx`, `${path}/index.ts`, `${path}/index.tsx`]
+  return candidates.find((candidate) => modules.has(candidate))
+}
+
+/** Parse each file once, then walk from all changed sources back to their tests. */
+async function findImportingTests(sources: Set<string>): Promise<void> {
   if (sources.size === 0) return
-  for (const testFile of listTests()) {
-    const source = await Bun.file(testFile).text()
+  const files = listModules()
+  // Deleted sources can still have live importers.
+  const modules = new Set([...sources, ...files.map((file) => resolve(file))])
+  const importers = new Map<string, Set<string>>()
+  for (const file of files) {
+    const source = await Bun.file(file).text()
     const imports = preProcessFile(source, true, true).importedFiles
     for (const { fileName } of imports) {
-      if (!fileName.startsWith(".")) continue
-      const path = resolve(dirname(testFile), fileName)
-      const candidates = [
-        path,
-        `${path}.ts`,
-        `${path}.tsx`,
-        `${path}/index.ts`,
-        `${path}/index.tsx`,
-      ]
-      if (candidates.some((candidate) => sources.has(candidate))) {
-        testFiles.add(testFile)
-        directImporters.add(testFile)
-        break
-      }
+      const dependency = resolveImport(file, fileName, modules)
+      if (!dependency) continue
+      const parents = importers.get(dependency) ?? new Set<string>()
+      parents.add(file)
+      importers.set(dependency, parents)
+    }
+  }
+
+  // Set iteration visits newly added modules exactly once, including in cycles.
+  const affected = new Set(sources)
+  for (const dependency of affected) {
+    for (const file of importers.get(dependency) ?? []) {
+      if (isTestFile(file)) requiredTests.add(file)
+      affected.add(resolve(file))
     }
   }
 }
@@ -108,10 +121,7 @@ function findParentBundleTests(file: string): string[] {
   const found: string[] = []
   try {
     for (const entry of readdirSync(grandparent)) {
-      if (
-        entry.startsWith(bundleName) &&
-        (entry.endsWith(".test.ts") || entry.endsWith(".test.tsx") || entry.endsWith(".spec.ts"))
-      ) {
+      if (entry.startsWith(bundleName) && isTestFile(entry)) {
         found.push(join(grandparent, entry))
       }
     }
@@ -133,10 +143,8 @@ const TEST_ALIASES: Record<string, string[]> = {
 for (const file of changedFiles) {
   if (file.includes("node_modules/")) continue
 
-  if (file.endsWith(".test.ts") || file.endsWith(".test.tsx") || file.endsWith(".spec.ts")) {
-    if (!existsSync(file)) continue
-    testFiles.add(file)
-    directlyChangedTests.add(file)
+  if (isTestFile(file)) {
+    if (existsSync(file)) requiredTests.add(file)
     continue
   }
   if (!file.endsWith(".ts") && !file.endsWith(".tsx")) continue
@@ -152,7 +160,7 @@ for (const file of changedFiles) {
 
   // 1) Sibling test file: src/foo.ts → src/foo.test.ts
   const baseName = file.replace(/\.tsx?$/, "")
-  for (const ext of [".test.ts", ".test.tsx", ".spec.ts"]) {
+  for (const ext of TEST_SUFFIXES) {
     const testCandidate = baseName + ext
     if (existsSync(testCandidate)) {
       testFiles.add(testCandidate)
@@ -196,7 +204,8 @@ const SKIP_PATTERNS = [
 
 if (args.includes("--excluded")) {
   process.stdout.write(
-    listTests()
+    listModules()
+      .filter(isTestFile)
       .filter((f) => SKIP_PATTERNS.some((p) => f.includes(p)))
       .join(" ")
   )
@@ -212,14 +221,12 @@ const suiteInfrastructure = new Set([
 ])
 if (changedFiles.some((file) => suiteInfrastructure.has(file))) process.exit(0)
 
-await findDirectImporters(changedSources)
+await findImportingTests(changedSources)
 
-const filteredTests = Array.from(testFiles).filter(
-  (f) =>
-    directlyChangedTests.has(f) ||
-    directImporters.has(f) ||
-    !SKIP_PATTERNS.some((p) => f.includes(p))
-)
+for (const file of testFiles) {
+  if (!SKIP_PATTERNS.some((pattern) => file.includes(pattern))) requiredTests.add(file)
+}
+const filteredTests = [...requiredTests].sort()
 
 if (filteredTests.length > 0 && filteredTests.length <= 30) {
   process.stdout.write(filteredTests.join(" "))
