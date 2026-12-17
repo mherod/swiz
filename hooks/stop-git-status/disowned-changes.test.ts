@@ -98,8 +98,8 @@ function disown() {
   expect(result.claims).toEqual([])
 }
 
-function recordEdit(file: string) {
-  getIssueStore().recordSessionEdit(fileClaimProjectKey(cwd), session, join(cwd, file))
+function recordEdit(file: string, updatedAt = Date.now()) {
+  getIssueStore().recordSessionEdit(fileClaimProjectKey(cwd), session, join(cwd, file), updatedAt)
 }
 
 async function expectPreserved() {
@@ -109,6 +109,64 @@ async function expectPreserved() {
 }
 
 describe("Stop after a session corrects ownership", () => {
+  test("leaves a disowned README revision alone after committing our earlier edit", async () => {
+    disown()
+    const path = join(cwd, "README.md")
+    await Bun.write(path, "our edit\n")
+    recordEdit("README.md")
+    await runGit(cwd, ["add", "--", "README.md"])
+    await runGit(cwd, ["commit", "-m", "finish README work"])
+    const peer = "our edit\npeer edit\n"
+    await Bun.write(path, peer)
+    const prior = await collectGitWorkflowStop(input())
+    expect(prior).toMatchObject({ kind: "block", action: { kind: "recovery" } })
+    expect(JSON.stringify(prior)).not.toMatch(/git add|git commit|should commit/i)
+    expect(await evaluateStopUnownedChanges(input())).toMatchObject({ decision: "block" })
+    const selection = { action: "disown", sessionId: session, paths: ["README.md"] }
+    expect(manageFileOwnership(selection, cwd).ok).toBe(true)
+    resetIssueStore()
+    expect(await listLiveSessionIds(cwd)).toEqual([session])
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await evaluateStopGitStatus(input())).toEqual({})
+      expect(await evaluateStopUnownedChanges(input())).toEqual({})
+      expect((await collectGitWorkflowStop(input())).kind).toBe("ok")
+    }
+    expect(await runGit(cwd, ["diff", "--cached", "--name-only"])).toBe("")
+    expect(await Bun.file(path).text()).toBe(peer)
+    const history = manageFileOwnership({ action: "list", paths: ["README.md"] }, cwd)
+    expect(history.recentEdits).toEqual([
+      expect.objectContaining({ session_id: session, file_path: path }),
+    ])
+
+    await Bun.write(path, `${peer}our follow-up\n`)
+    recordEdit("README.md")
+    expect(await collectGitWorkflowStop(input())).toMatchObject({
+      kind: "block",
+      action: { kind: "commit", reason: 'Uncommitted changes detected in "README.md".' },
+    })
+  })
+
+  test("a correction cannot hide an edit of the current revision", async () => {
+    recordEdit(".gitignore")
+    disown()
+    expect(await collectGitWorkflowStop(input())).toMatchObject({
+      kind: "block",
+      action: { kind: "commit" },
+    })
+  })
+
+  test("a newer recorded peer edit wins over both our earlier edit and a correction", async () => {
+    recordEdit(".gitignore", Date.now() - 60_000)
+    getIssueStore().recordSessionEdit(fileClaimProjectKey(cwd), "peer", join(cwd, ".gitignore"))
+    disown()
+    expect((await resolveGitContext(input()))?.ownership).toMatchObject({
+      known: true,
+      ownership: { editedByOthers: [".gitignore"], editedByUs: [] },
+    })
+    expect(await evaluateStopGitStatus(input())).not.toHaveProperty("decision")
+    await expectPreserved()
+  })
+
   test("replays the accepted Codex correction for the only live session after its commit", async () => {
     const files = Array.from({ length: 12 }, (_, index) => `work-${index}.ts`)
     for (const file of files) {
@@ -149,6 +207,7 @@ describe("Stop after a session corrects ownership", () => {
   })
 
   test("prompt and tool advice never reintroduces a request to commit excluded files", async () => {
+    recordEdit(".gitignore", Date.now() - 60_000)
     disown()
     const prompt = await evaluateUserpromptsubmitGitContext(input())
     // The daemon reports dirty counts without the paths needed to apply exclusions.
@@ -169,9 +228,18 @@ describe("Stop after a session corrects ownership", () => {
   })
 
   test("targets only actual work in a mixed checkout, then stops after that work is committed", async () => {
-    disown()
+    recordEdit(".gitignore", Date.now() - 60_000)
     await Bun.write(join(cwd, "mine.ts"), "export {}\n")
+    const mixed = await resolveGitContext(input())
+    expect(mixed?.ownership).toMatchObject({
+      known: true,
+      ownership: { editedByUs: ["mine.ts"], unattributed: [".gitignore"] },
+    })
+    expect(await collectGitWorkflowStop(input())).toMatchObject({
+      action: { kind: "commit", reason: 'Uncommitted changes detected in "mine.ts".' },
+    })
     recordEdit("mine.ts")
+    disown()
     const result = await collectGitWorkflowStop(input())
     expect(result.kind).toBe("block")
     if (result.kind !== "block") throw new Error("missing commit action")
@@ -206,6 +274,7 @@ describe("Stop after a session corrects ownership", () => {
   }
 
   test("a later change to the file cannot reuse the old correction", async () => {
+    recordEdit(".gitignore", Date.now() - 60_000)
     disown()
     await Bun.write(transcript, [metadata, JSON.stringify(receipt()), ""].join("\n"))
     await Bun.write(join(cwd, ".gitignore"), `${before}new-work/\n`)
@@ -213,8 +282,13 @@ describe("Stop after a session corrects ownership", () => {
   })
 
   test("a transcript-only correction cannot hide a later unrecorded rewrite", async () => {
+    recordEdit(".gitignore", Date.now() - 60_000)
     const old = { ...receipt(), timestamp: new Date(0).toISOString() }
-    await Bun.write(transcript, [metadata, JSON.stringify(old), ""].join("\n"))
+    const undated = { ...receipt(), timestamp: undefined }
+    await Bun.write(
+      transcript,
+      [metadata, JSON.stringify(old), JSON.stringify(undated), ""].join("\n")
+    )
     await Bun.write(join(cwd, ".gitignore"), `${before}new-work/\n`)
     expect(await evaluateStopGitStatus(input())).toMatchObject({ decision: "block" })
     await Bun.write(
@@ -224,7 +298,29 @@ describe("Stop after a session corrects ownership", () => {
     expect(await evaluateStopGitStatus(input())).toEqual({})
   })
 
+  test("requires a current Claude receipt to exclude a rewrite after our edit", async () => {
+    recordEdit(".gitignore", Date.now() - 60_000)
+    const call = {
+      type: "tool_use",
+      id: "selection",
+      name: "mcp__swiz__FileOwnership",
+      input: { action: "disown", sessionId: session, paths: [".gitignore"] },
+    }
+    const result = { type: "tool_result", tool_use_id: call.id, is_error: false }
+    const check = async (timestamp?: string) => {
+      const request = { type: "assistant", message: { content: [call] } }
+      const response = { type: "user", timestamp, message: { content: [result] } }
+      const lines = [JSON.stringify(request), JSON.stringify(response), ""]
+      await Bun.write(transcript, lines.join("\n"))
+      return await evaluateStopGitStatus(input())
+    }
+    expect(await check()).toMatchObject({ decision: "block" })
+    expect(await check(new Date(0).toISOString())).toMatchObject({ decision: "block" })
+    expect(await check(new Date().toISOString())).toEqual({})
+  })
+
   test("keeps an outstanding push separate from a disowned change", async () => {
+    recordEdit(".gitignore", Date.now() - 60_000)
     disown()
     const branch = await runGit(cwd, ["branch", "--show-current"])
     await runGit(cwd, ["remote", "add", "origin", join(process.env.HOME!, "local.git")])

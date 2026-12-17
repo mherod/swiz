@@ -115,15 +115,24 @@ exact path and file version in `session_file_disowns` in `issues.db`. This
 survives a restart or missing transcript. File contents, the Git index,
 reservations and edit history stay unchanged.
 
-Stop checks recorded edits and active leases first. The correction applies
-only to otherwise unattributed changes, even with just one live session.
-A changed or replaced file requires fresh attribution. Other files in the
-same checkout and outstanding delivery checks remain in scope.
+Stop respects active leases and the latest recorded editor. If the file's
+modification or change time is later than your last recorded edit, that edit
+alone no longer establishes ownership. For example, after you commit a README
+update, someone working from another directory may edit it again. If Swiz
+cannot identify the new editor, it asks you to review the diff even when
+yours is the only live session in this directory.
+
+Use `claim` for your work or `disown` for someone else's changes. The correction
+applies only to the reviewed version. A fresh edit or active lease takes
+precedence, and a replacement requires fresh attribution. Other files and
+outstanding delivery checks remain in scope.
 
 For sessions that used an older Swiz version, the transcript can supply
 the correction. Codex needs a completed, successful Swiz call for the
 same checkout and session. Claude needs a matching successful tool result.
-A failed or unfinished request leaves the path in scope.
+If you edited an earlier revision, the receipt must also have a timestamp
+at least as recent as the current file. A failed or unfinished request
+leaves the path in scope.
 
 ### Clean branches in shared checkouts
 

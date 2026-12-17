@@ -104,16 +104,14 @@ async function buildStopGitSummary(
   }
 ): Promise<string> {
   const { effective, peerOnlyChanges, peerOwnedChanges } = options
+  const commitCount = peerOwnedChanges ? 0 : ownership.editedByUs.length
   const constructiveSummary = branchRecoveryAdvice(
     gitStatus.branch,
     effective,
     gitStatus.total > 0 || gitStatus.ahead > 0
   )
     ? ""
-    : buildConstructiveGitSummary(
-        peerOwnedChanges ? { ...gitStatus, total: 0 } : gitStatus,
-        upstream
-      )
+    : buildConstructiveGitSummary({ ...gitStatus, total: commitCount }, upstream)
   const unpushedCommitSummaries = await getVisibleUnpushedCommitSummaries(cwd, gitStatus)
   let gitLine = buildGitContextLine(
     gitStatus,
@@ -124,7 +122,7 @@ async function buildStopGitSummary(
       defaultBranch: effective.defaultBranch,
       peerOnlyChanges,
       peerOwnedChanges,
-      sessionChangeCount: sessionChangeCount(ownership),
+      sessionChangeCount: peerOwnedChanges ? sessionChangeCount(ownership) : commitCount,
     },
     unpushedCommitSummaries
   )

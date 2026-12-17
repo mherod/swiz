@@ -75,15 +75,25 @@ function branchHold(ctx: GitContext): StopAction | undefined {
 export function buildCommitStopAction(ctx: GitContext): StopAction {
   const hold = workflowHold(ctx)
   if (hold) return hold
-  const { total, lines } = ctx.gitStatus
-  const first = (ctx.ownership.known && ctx.ownership.ownership.editedByUs[0]) || lines[0]
+  const owned = ctx.ownership.known ? ctx.ownership.ownership.editedByUs : []
+  const lines = owned.length ? owned : ctx.gitStatus.lines
+  const total = lines.length
+  const first = lines[0]
   const example = first ? `, including ${JSON.stringify(first)}` : ""
   const target = total === 1 && first ? JSON.stringify(first) : `${total} files${example}`
+  const reason = `Uncommitted changes detected in ${target}.`
+  if (!owned.length) {
+    return recovery(
+      ctx,
+      reason,
+      "Review the diff. Use FileOwnership to claim only changes confirmed as yours and disown known peer changes."
+    )
+  }
   return {
     id: stopActionId(ctx.cwd, "commit", ctx.gitStatus.branch),
     kind: "commit",
     title: "Commit this session's changes",
-    reason: `Uncommitted changes detected in ${target}.`,
+    reason,
     instruction: "Review the diff and commit only changes confirmed as yours.",
     doneWhen: "This session's edits are committed.",
   }

@@ -322,7 +322,7 @@ function renderFileSelection(result: FileOwnershipResult): string {
     lines.push(`Released ${result.released.length} lease(s). Edit history is preserved.`)
   if (result.action === "disown")
     lines.push(
-      "Recorded these changes as pre-existing for this session. Recorded edits and active leases still take precedence."
+      "Recorded this version as outside your session's work. Current edits and active leases still take precedence."
     )
   if (result.action === "list" && !result.claims.length)
     lines.push("No active leases for this selection.")

@@ -4,7 +4,7 @@
  * Stop hook: block stop while uncommitted files in the project directory have
  * no owning session.
  *
- * A file is owned when this or another live session has a recorded edit or an
+ * A file is owned when this or another live session has a current edit or an
  * active FileOwnership lease for it. Anything else is ambiguous: nobody is
  * accountable for committing it. The agent must resolve each such file
  * explicitly — `claim` it (then commit it) or `disown` it (leave it for its
@@ -54,7 +54,7 @@ export function buildUnownedChangesReason(files: readonly string[], sessionId: s
     `Uncommitted changes in this project have no owning session (${files.length} file(s)):`,
     ...listed,
     "",
-    "No session has a recorded edit or an active lease for these files, so nobody is accountable for committing them.",
+    "No recorded edit or active lease identifies the owner of the current changes.",
     "Resolve every file explicitly with the FileOwnership tool before stopping:",
     `  - Yours: FileOwnership { action: "claim", sessionId: "${sessionId}", paths: [...] }, then commit them.`,
     `  - Not yours: FileOwnership { action: "disown", sessionId: "${sessionId}", paths: [...] }, and leave them uncommitted for their owner.`,

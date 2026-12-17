@@ -8,7 +8,7 @@ import {
   type SessionFileClaim,
 } from "../session-file-claims.ts"
 import { buildConcurrentWorkGuidance } from "./concurrent-work-guidance.ts"
-import { applyDisowns, readDisownedPaths } from "./session-file-disowns.ts"
+import { applyDisowns, fileRevisionTime, readDisownedPaths } from "./session-file-disowns.ts"
 
 export interface SessionFileEdit {
   file_path: string
@@ -65,6 +65,11 @@ interface ClassifySessionFilesOptions {
   otherEdits: readonly SessionFileEdit[]
 }
 
+interface ClassifiedFiles extends SessionFileOwnership {
+  /** Dirty paths with a newer revision, keyed as Git reported them and valued by canonical path. */
+  newerRevisions?: Map<string, string>
+}
+
 function normalizedEditTimes(
   gitRoot: string,
   cwd: string,
@@ -82,6 +87,11 @@ function normalizedEditTimes(
   return editTimes
 }
 
+/** A missing timestamp or a millisecond tie is insufficient to supersede an edit. */
+function changedSinceEdit(path: string, editedAt: number): boolean {
+  return editedAt > 0 && (fileRevisionTime(path) ?? 0) > editedAt
+}
+
 /**
  * Classify dirty files using positive ownership evidence only.
  *
@@ -95,28 +105,31 @@ export function classifySessionFileOwnership({
   files,
   ownEdits,
   otherEdits,
-}: ClassifySessionFilesOptions): SessionFileOwnership {
+}: ClassifySessionFilesOptions): ClassifiedFiles {
   const ownEditTimes = normalizedEditTimes(gitRoot, cwd, ownEdits)
   const otherEditTimes = normalizedEditTimes(gitRoot, cwd, otherEdits)
-  const ownership: SessionFileOwnership = {
+  const ownership: ClassifiedFiles = {
     editedByUs: [],
     editedByOthers: [],
     unattributed: [],
   }
 
+  const root = canonicalClaimPath(gitRoot)
   for (const file of files) {
-    const normalizedFile = relative(
-      canonicalClaimPath(gitRoot),
-      canonicalClaimPath(resolve(gitRoot, file))
-    )
+    const path = canonicalClaimPath(resolve(gitRoot, file))
+    const normalizedFile = relative(root, path)
     const ownEditAt = ownEditTimes.get(normalizedFile)
     const otherEditAt = otherEditTimes.get(normalizedFile)
-    if (ownEditAt !== undefined && (otherEditAt === undefined || ownEditAt >= otherEditAt)) {
-      ownership.editedByUs.push(file)
-    } else if (otherEditAt !== undefined) {
+    if (otherEditAt !== undefined && (ownEditAt === undefined || otherEditAt > ownEditAt)) {
       ownership.editedByOthers.push(file)
+    } else if (ownEditAt !== undefined && !changedSinceEdit(path, ownEditAt)) {
+      ownership.editedByUs.push(file)
     } else {
       ownership.unattributed.push(file)
+      if (ownEditAt !== undefined) {
+        ownership.newerRevisions ??= new Map()
+        ownership.newerRevisions.set(file, path)
+      }
     }
   }
 
@@ -162,7 +175,7 @@ function classifyWithClaims(
   options: ClassifySessionFilesOptions,
   claims: SessionFileClaim[],
   sessionId: string
-): SessionFileOwnership {
+): ClassifiedFiles {
   if (claims.length === 0) return classifySessionFileOwnership(options)
   const active = indexFileClaims(claims)
   const claimFor = (file: string) => {
@@ -184,7 +197,7 @@ function classifyWithClaims(
 
 /** Only an unaccounted-for file can inherit ownership from the sole live session. */
 async function resolveUnattributed(
-  ownership: SessionFileOwnership,
+  { newerRevisions, ...ownership }: ClassifiedFiles,
   options: {
     cwd: string
     gitRoot: string
@@ -198,21 +211,19 @@ async function resolveUnattributed(
   const needsHistory = ownership.unattributed.some(
     (file) => !versions.has(canonicalClaimPath(resolve(gitRoot, file)))
   )
-  const corrected = await applyDisowns(ownership, {
-    gitRoot,
-    versions,
-    disowned: needsHistory ? await readDisownedPaths(transcriptPath, cwd, sessionId) : new Set(),
-  })
-  if (
-    !corrected.unattributed.length ||
-    !isSoleLiveSession(sessionId, await listLiveSessionIds(cwd, nowMs))
-  ) {
+  const disowned = needsHistory
+    ? await readDisownedPaths(transcriptPath, cwd, sessionId, new Set(newerRevisions?.values()))
+    : new Set<string>()
+  const corrected = await applyDisowns(ownership, { gitRoot, versions, disowned })
+  // Being the only visible session does not account for a rewrite since our last edit.
+  const inheritable = corrected.unattributed.filter((file) => !newerRevisions?.has(file))
+  if (!inheritable.length || !isSoleLiveSession(sessionId, await listLiveSessionIds(cwd, nowMs))) {
     return corrected
   }
   return {
     ...corrected,
-    editedByUs: [...corrected.editedByUs, ...corrected.unattributed],
-    unattributed: [],
+    editedByUs: [...corrected.editedByUs, ...inheritable],
+    unattributed: corrected.unattributed.filter((file) => newerRevisions?.has(file)),
   }
 }
 

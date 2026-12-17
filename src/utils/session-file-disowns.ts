@@ -11,18 +11,27 @@ import type { SessionFileOwnership } from "./session-file-ownership.ts"
 export async function readDisownedPaths(
   transcriptPath: string | undefined,
   cwd: string,
-  sessionId?: string
+  sessionId?: string,
+  requireTimestamp?: ReadonlySet<string>
 ): Promise<Set<string>> {
   const disowned = new Set<string>()
   if (!transcriptPath) return disowned
   const pending = new Map<string, string[]>()
+  const remember = (path: string, { type, timestamp }: Receipt) => {
+    // An undated receipt may predate our edit. Codex validates dated receipts in codexPaths.
+    if (requireTimestamp?.has(path)) {
+      if (!timestamp) return
+      if (type === "user" && !matchesReceipt(path, Date.parse(timestamp), [])) return
+    }
+    disowned.add(path)
+  }
   try {
     let linesRead = 0
     for await (const line of streamJsonlLines(transcriptPath)) {
       if (++linesRead % 64 === 0) await Bun.sleep(0)
       const response = pending.size > 0 && line.includes("tool_result")
       if (!response && !(line.includes("FileOwnership") && line.includes("disown"))) continue
-      collectDisownPaths(disowned, pending, line, cwd, sessionId)
+      collectDisownPaths(remember, pending, line, cwd, sessionId)
     }
   } catch {
     return new Set<string>()
@@ -43,13 +52,18 @@ const claudeCall = z.object({
 })
 const transcriptEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("assistant"), message: z.object({ content: z.array(z.unknown()) }) }),
-  z.object({ type: z.literal("user"), message: z.object({ content: z.array(z.unknown()) }) }),
+  z.object({
+    type: z.literal("user"),
+    timestamp: z.string().optional(),
+    message: z.object({ content: z.array(z.unknown()) }),
+  }),
   z.object({
     type: z.literal("event_msg"),
     timestamp: z.string().optional(),
     payload: z.unknown(),
   }),
 ])
+type Receipt = Exclude<z.infer<typeof transcriptEvent>, { type: "assistant" }>
 const codexReceipt = z.object({
   type: z.literal("item_completed"),
   thread_id: z.string().min(1),
@@ -96,12 +110,18 @@ function acceptedPaths(content: unknown[], pending: Map<string, string[]>): stri
   return paths
 }
 
+/** Compare writes and replacements at the millisecond precision of the edit ledger. */
+export function fileRevisionTime(path: string): number | undefined {
+  const file = statSync(path, { throwIfNoEntry: false })
+  return file && Math.floor(Math.max(file.mtimeMs, file.ctimeMs))
+}
+
 /** Older Codex receipts have no version. Reject replacements and later edits
  * even when an external editor or shell command bypassed the edit ledger. */
 function matchesReceipt(path: string, acceptedAt: number, missing: readonly string[]): boolean {
-  const file = statSync(path, { throwIfNoEntry: false })
-  if (!file) return missing.includes(path)
-  return !missing.includes(path) && Math.floor(Math.max(file.mtimeMs, file.ctimeMs)) <= acceptedAt
+  const changedAt = fileRevisionTime(path)
+  if (changedAt === undefined) return missing.includes(path)
+  return !missing.includes(path) && changedAt <= acceptedAt
 }
 
 /** A quoted tool call or the source of a Codex exec is not a receipt. */
@@ -126,7 +146,7 @@ function codexPaths(
 }
 
 function collectDisownPaths(
-  paths: Set<string>,
+  remember: (path: string, receipt: Receipt) => void,
   pending: Map<string, string[]>,
   line: string,
   cwd: string,
@@ -146,7 +166,7 @@ function collectDisownPaths(
         : codexPaths(record, cwd, sessionId)
     for (const path of selected) {
       const local = resolveSessionEditPath(cwd, path)
-      if (local) paths.add(local)
+      if (local) remember(local, record)
     }
   } catch {
     // An inaccessible historical path cannot establish a correction.
