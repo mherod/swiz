@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { chmod } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { MIN_AVAILABLE_MEMORY_BYTES } from "../utils/available-memory.ts"
 import { MIN_FREE_DISK_BYTES } from "../utils/disk-space.ts"
 import { spawnWithTimeout } from "../utils/process-utils.ts"
 import { quotePosixShellArg } from "../utils/shell-patterns.ts"
@@ -8,6 +9,7 @@ import { neutralAgentEnv, useTempDir } from "../utils/test-utils.ts"
 
 const tmp = useTempDir("swiz-codex-shell-")
 const shim = resolve(import.meta.dir, "../../hooks/shim.sh")
+const memoryPath = resolve(import.meta.dir, "../utils/available-memory.ts")
 
 async function executable(dir: string, name: string, body: string) {
   const path = join(dir, name)
@@ -28,6 +30,11 @@ async function shellProbe(shell: string) {
     `
     import { spyOn } from "bun:test"
     import * as fs from "node:fs/promises"
+    import * as memory from ${JSON.stringify(memoryPath)}
+    const lowRam = process.env.LOW_RAM_AT
+    spyOn(memory,"getAvailableMemoryBytes").mockResolvedValue(
+      ${MIN_AVAILABLE_MEMORY_BYTES} - Number(lowRam === "initial" || Bun.argv.includes(lowRam))
+    )
     const low = process.env.LOW_AT
     const available = ${MIN_FREE_DISK_BYTES}
     spyOn(fs,"statfs").mockImplementation(async dir=>({
@@ -46,8 +53,8 @@ async function shellProbe(shell: string) {
   )
   for (const tool of ["pnpm", "git", "tsc", "npm", "yarn"])
     await executable(cwd, tool, 'echo "ran $*"')
-  return async (command: string, low = "initial", extra: Record<string, string | undefined> = {}) =>
-    await spawnWithTimeout([shell, "-c", command], {
+  return async (command: string, low = "initial", extra: Record<string, string | undefined> = {}) => {
+    const result = await spawnWithTimeout([shell, "-c", command], {
       cwd,
       timeoutMs: 10000,
       env: neutralAgentEnv({
@@ -64,23 +71,28 @@ async function shellProbe(shell: string) {
         ...extra,
       }),
     })
+    expect(result.timedOut, `Timed out running ${shell} fixture: ${command}`).toBe(false)
+    return result
+  }
 }
 
 for (const shell of [Bun.which("bash"), Bun.which("zsh")]) {
   if (!shell) continue
-  test(`${shell} blocks complete Codex launches and rechecks a chained typecheck`, async () => {
+  test.each([
+    "printf already-started && command tsc",
+    "git push origin main",
+    "pnpm run custom",
+    "pnpm cache prune && pnpm build",
+  ])(`${shell} blocks the full Codex launch on low disk: %s`, async (command) => {
     const run = await shellProbe(shell)
-    for (const command of [
-      "printf already-started && command tsc",
-      "git push origin main",
-      "pnpm run custom",
-      "pnpm cache prune && pnpm build",
-    ]) {
-      const result = await run(command)
-      expect(result.exitCode, result.stderr).not.toBe(0)
-      expect(result.stdout).toBe("")
-      expect(result.stderr).toContain("5 GiB")
-    }
+    const result = await run(command)
+    expect(result.exitCode, result.stderr).toBe(1)
+    expect(result.stdout).toBe("")
+    expect(result.stderr).toContain("5 GiB")
+  }, 30000)
+
+  test(`${shell} rechecks the disk for chained work and nested volumes`, async () => {
+    const run = await shellProbe(shell)
     const chain = await run("pnpm lint && pnpm typecheck", "typecheck")
     expect(chain.exitCode, chain.stderr).not.toBe(0)
     expect(chain.stdout.trim()).toBe("ran lint")
@@ -88,6 +100,34 @@ for (const shell of [Bun.which("bash"), Bun.which("zsh")]) {
     const differentVolume = await run("pnpm --dir small build", "healthy")
     expect(differentVolume.exitCode).not.toBe(0)
     expect(differentVolume.stdout).toBe("")
+  }, 30000)
+
+  test(`${shell} checks RAM at launch and before each wrapped command`, async () => {
+    const run = await shellProbe(shell)
+    const initial = await run("printf already-started && command tsc", "healthy", {
+      LOW_RAM_AT: "initial",
+    })
+    expect(initial.exitCode).toBe(1)
+    expect(initial.stdout).toBe("")
+    expect(initial.stderr).toContain("Low memory")
+    expect(initial.stderr).toContain("2 GiB")
+    expect(initial.stderr).not.toContain("Low disk")
+    const chain = await run("pnpm lint && pnpm typecheck", "healthy", { LOW_RAM_AT: "typecheck" })
+    expect(chain.exitCode).not.toBe(0)
+    expect(chain.stdout.trim()).toBe("ran lint")
+    expect(chain.stderr).toContain("Low memory")
+  }, 30000)
+
+  test(`${shell} reports both shortfalls and preserves recovery`, async () => {
+    const run = await shellProbe(shell)
+    const both = await run("pnpm build", "initial", { LOW_RAM_AT: "initial" })
+    expect(both.exitCode).not.toBe(0)
+    expect(both.stderr).toContain("Low memory")
+    expect(both.stderr).toContain("Low disk space")
+    expect(both.stdout).toBe("")
+    const recovery = await run("df -k . && pnpm store prune", "initial", { LOW_RAM_AT: "initial" })
+    expect(recovery.exitCode, recovery.stderr).toBe(0)
+    expect(recovery.stdout).toContain("ran store prune")
   }, 30000)
 
   test(`${shell} preserves recovery commands, the exact boundary and non-Codex shells`, async () => {

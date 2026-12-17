@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
+import { MIN_AVAILABLE_MEMORY_BYTES } from "../utils/available-memory.ts"
 import { MIN_FREE_DISK_BYTES } from "../utils/disk-space.ts"
 import { spawnWithTimeout } from "../utils/process-utils.ts"
 import { neutralAgentEnv, useTempDir } from "../utils/test-utils.ts"
@@ -9,8 +10,26 @@ const tmp = useTempDir("swiz-disk-fast-path-")
 const indexPath = join(import.meta.dir, "../../index.ts")
 const dispatchPath = join(import.meta.dir, "../commands/dispatch.ts")
 const hookPath = join(import.meta.dir, "../../hooks/pretooluse-low-disk-space.ts")
+const memoryPath = join(import.meta.dir, "../utils/available-memory.ts")
 
-const scenarios = [
+interface Scenario {
+  name: string
+  tool?: string
+  agent?: string
+  event?: string
+  alias?: string
+  input?: Record<string, unknown>
+  full?: boolean
+  disabled?: boolean
+  failure?: boolean
+  sessionLow?: boolean
+  free?: number
+  ram?: number | null
+  deny?: boolean
+  denyOnLowRam?: boolean
+}
+
+const scenarios: Scenario[] = [
   { name: "thin dispatch", deny: true },
   { name: "full dispatch", deny: true, full: true },
   {
@@ -83,36 +102,52 @@ const scenarios = [
   { name: "disabled permission guard", event: "permissionRequest", disabled: true },
   { name: "evaluator failure", failure: true, deny: true },
   { name: "disabled guard on evaluator failure", failure: true, disabled: true },
-  { name: "empty shell input", input: {} },
+  { name: "empty shell input on a healthy session volume", input: {}, denyOnLowRam: true },
   { name: "task creation", tool: "TaskCreate", input: {}, sessionLow: true },
   { name: "task updates", tool: "TaskUpdate", input: {}, sessionLow: true },
   { name: "completed command", event: "postToolUse" },
 ]
 
-function assertDenial(response: Record<string, any>, event: string, failure = false) {
+function assertDenial(response: Record<string, any>, event: string, reason: string, limit: string) {
   const specific = response.hookSpecificOutput
-  const reason = failure ? "could not verify" : "Low disk space"
   if (event === "PermissionRequest") {
     expect(specific.hookEventName).toBe(event)
     expect(specific.decision.behavior).toBe("deny")
-    expect(specific.decision.message).toContain("5 GiB")
+    expect(specific.decision.message).toContain(limit)
     expect(specific.decision.message).toContain(reason)
     expect(specific.permissionDecision).toBeUndefined()
   } else if (event === "beforeShellExecution") {
     expect(response.permission).toBe("deny")
-    expect(response.agent_message).toContain("5 GiB")
+    expect(response.agent_message).toContain(limit)
     expect(response.agent_message).toContain(reason)
   } else {
     if (event === "PreToolUse") expect(response.decision).toBe("block")
     expect(specific.hookEventName).toBe(event)
     expect(specific.permissionDecision).toBe("deny")
-    expect(specific.permissionDecisionReason).toContain("5 GiB")
+    expect(specific.permissionDecisionReason).toContain(limit)
     expect(specific.permissionDecisionReason).toContain(reason)
     expect(specific.permissionDecisionReason).not.toContain("could not complete")
   }
 }
 
-async function fixture(scenario: (typeof scenarios)[number]) {
+// Replay the same launch forms with healthy filesystems and only RAM below the minimum.
+const memoryScenarios: Scenario[] = scenarios
+  .filter((scenario) => !scenario.failure && scenario.free === undefined)
+  .map((scenario) => ({
+    ...scenario,
+    name: `low RAM — ${scenario.name}`,
+    free: MIN_FREE_DISK_BYTES,
+    ram: MIN_AVAILABLE_MEMORY_BYTES - 1,
+    deny: scenario.deny || scenario.denyOnLowRam,
+  }))
+memoryScenarios.push({
+  name: "unavailable RAM reading",
+  free: MIN_FREE_DISK_BYTES,
+  ram: null,
+  deny: true,
+})
+
+async function fixture(scenario: Scenario) {
   const cwd = await tmp.create()
   const preload = join(cwd, "disk.ts")
   const free = scenario.free ?? MIN_FREE_DISK_BYTES - 1
@@ -122,6 +157,10 @@ async function fixture(scenario: (typeof scenarios)[number]) {
     preload,
     `import { spyOn } from "bun:test"
      import * as fs from "node:fs/promises"
+     import * as memory from ${JSON.stringify(memoryPath)}
+     spyOn(memory, "getAvailableMemoryBytes").mockResolvedValue(${
+       scenario.ram === undefined ? MIN_AVAILABLE_MEMORY_BYTES : scenario.ram
+     })
      spyOn(fs, "statfs").mockImplementation(async dir => ({
        bavail: dir === ${JSON.stringify(join(cwd, "target"))} ? ${free} : ${sessionFree},
        bsize: 1,
@@ -148,7 +187,8 @@ async function fixture(scenario: (typeof scenarios)[number]) {
   return { cwd, preload, entry: scenario.full ? [full] : [indexPath, "dispatch"] }
 }
 
-test.each(scenarios)("low disk preflight — $name", async (scenario) => {
+const cases = [...scenarios, ...memoryScenarios]
+test.each(cases)("resource preflight — $name", async (scenario) => {
   const { cwd, preload, entry } = await fixture(scenario)
   let requests = 0
   const canonical = scenario.event ?? "preToolUse"
@@ -198,7 +238,10 @@ test.each(scenarios)("low disk preflight — $name", async (scenario) => {
     const response = JSON.parse(result.stdout)
     if (scenario.deny) {
       expect(requests).toBe(0)
-      assertDenial(response, event, scenario.failure)
+      const ram = scenario.ram !== undefined
+      const shortage = ram ? "Low memory" : "Low disk space"
+      const reason = scenario.failure || scenario.ram === null ? "could not verify" : shortage
+      assertDenial(response, event, reason, ram ? "2 GiB" : "5 GiB")
     } else {
       expect(requests).toBe(1)
       expect(response.systemMessage).toBe("daemon reached")

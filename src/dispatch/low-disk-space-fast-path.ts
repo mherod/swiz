@@ -1,5 +1,4 @@
 import { detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
-import { MIN_FREE_DISK_SPACE } from "../utils/disk-space.ts"
 import { mayExecuteShell } from "../utils/shell-execution.ts"
 import { recordDiskDecision } from "./disk-decision.ts"
 
@@ -7,14 +6,13 @@ const EXECUTION_EVENTS = new Set(["preToolUse", "preSkillShellCommand", "permiss
 
 async function uncheckedCommandDenial() {
   const { preToolUseDeny } = await import("../SwizHook.ts")
-  return preToolUseDeny(
-    `Swiz could not verify the ${MIN_FREE_DISK_SPACE} free disk space requirement. Check the working directory and retry.`
-  )
+  const { RESOURCE_CHECK_FAILED } = await import("../utils/launch-resources.ts")
+  return preToolUseDeny(RESOURCE_CHECK_FAILED)
 }
 
 /**
- * Check the tool's filesystem before daemon timeouts can allow unchecked work.
- * Subagents share the same disk. A Codex code block can run commands on
+ * Check RAM and free disk before daemon timeouts can allow unchecked work.
+ * Subagents share host memory. A Codex code block can run commands on
  * different volumes, so the hook must check each nested workdir separately.
  */
 export async function tryLowDiskSpaceFastPath(

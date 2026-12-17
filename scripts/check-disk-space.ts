@@ -1,23 +1,18 @@
 #!/usr/bin/env bun
-import {
-  formatFreeSpace,
-  MIN_FREE_DISK_BYTES,
-  MIN_FREE_DISK_LABEL,
-} from "../src/utils/disk-space.ts"
+import { formatFreeSpace, MIN_FREE_DISK_LABEL } from "../src/utils/disk-space.ts"
+import { checkLaunchResources, memoryShortageMessage } from "../src/utils/launch-resources.ts"
 
-const proc = Bun.spawnSync(["df", "-k", "."], { stdout: "pipe", stderr: "pipe" })
-const output = new TextDecoder().decode(proc.stdout).trim()
-const line = output.split("\n")[1]?.split(/\s+/)
-const availableBytes = Number(line?.[3]) * 1024
-
-if (!Number.isFinite(availableBytes)) {
-  console.error("disk-space check: could not parse df output")
-  process.exit(1)
-}
-
-if (availableBytes < MIN_FREE_DISK_BYTES) {
-  console.error(
-    `Only ${formatFreeSpace(availableBytes)} is free. At least ${MIN_FREE_DISK_LABEL} is required.`
-  )
-  process.exit(1)
+// Lefthook invokes this only for guarded work. Never infer an inspection exemption.
+const shortage = await checkLaunchResources([{ command: null }], process.cwd())
+if (shortage) {
+  if (shortage.memory) console.error(memoryShortageMessage(shortage.memory.available))
+  if (shortage.disk) {
+    const { free } = shortage.disk
+    console.error(
+      free === null
+        ? `Swiz could not verify the ${MIN_FREE_DISK_LABEL} disk minimum. Check with df -h.`
+        : `Only ${formatFreeSpace(free)} is free. At least ${MIN_FREE_DISK_LABEL} is required.`
+    )
+  }
+  process.exitCode = 1
 }

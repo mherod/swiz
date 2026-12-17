@@ -1,13 +1,12 @@
 import { basename, resolve } from "node:path"
 import { isHookDetailId } from "../dispatch/dispatch-id.ts"
-import { type FreeDiskBytesReader, getFreeDiskBytes, MIN_FREE_DISK_BYTES } from "./disk-space.ts"
 import {
   isReadOnlyInspectionCommand,
   splitShellSegments,
   tokenizeShellSegment,
 } from "./shell-patterns.ts"
 
-// When free space is low we need positive evidence of a lightweight operation.
+// When disk space or RAM is low we need positive evidence of a lightweight operation.
 // In particular, an arbitrary package script, interpreter, Git hook or custom
 // executable can start a build without any recognizable task names in its argv.
 const INSPECTION = new Set([
@@ -95,6 +94,10 @@ const QUERY_TOOLS = new Set([
   "swiz",
 ])
 const CHECK_ONLY = new Set(["-v", "-V", "--version", "-h", "--help"])
+const MEMORY_QUERIES = new Map([
+  ["sysctl", "vm.swapusage"],
+  ["memory_pressure", "-Q"],
+])
 
 function isSwizInspection(tokens: string[]): boolean {
   if (tokens[1] === "settings" && tokens[2] === "show") {
@@ -111,7 +114,7 @@ function isSwizInspection(tokens: string[]): boolean {
 function isRecoveryVerb(bin: string, tokens: string[]): boolean {
   if (bin === "swiz" && isSwizInspection(tokens)) return true
   if (bin === "command") return ["-v", "-V"].includes(tokens[1] ?? "")
-  if (bin === "sysctl") return tokens.length === 2 && tokens[1] === "vm.swapusage"
+  if (tokens.length === 2 && MEMORY_QUERIES.get(bin) === tokens[1]) return true
   if (tokens.length === 2 && QUERY_TOOLS.has(bin) && CHECK_ONLY.has(tokens[1]!)) return true
   return RECOVERY_VERBS.some((prefix) => prefix.split(" ").every((word, i) => tokens[i] === word))
 }
@@ -246,18 +249,4 @@ export function commandDirectories(command: string | null, cwd: string, depth = 
     }
   }
   return paths
-}
-
-/** The shell shim and the native hook must check the same cwd and nested volumes. */
-export async function firstLowDiskTarget(
-  command: string | null,
-  cwd: string,
-  readFreeBytes: FreeDiskBytesReader = getFreeDiskBytes
-): Promise<{ dir: string; free: number | null } | null> {
-  if (command && isDiskRecoveryCommand(command)) return null
-  for (const dir of commandDirectories(command, cwd)) {
-    const free = await readFreeBytes(dir).catch(() => null)
-    if (free === null || !Number.isFinite(free) || free < MIN_FREE_DISK_BYTES) return { dir, free }
-  }
-  return null
 }

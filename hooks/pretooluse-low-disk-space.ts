@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 
 /**
- * PreToolUse hook: Block disk-heavy dev, build, link, typecheck, and lint commands
- * when the filesystem has less than the shared free-space minimum.
+ * PreToolUse hook: require disk and memory headroom for the same launches.
+ * Keep the existing hook identifier for settings, installations and telemetry.
  *
  * Covers `pnpm dev`, `pnpm build`, `pnpm link`, `pnpm typecheck`, `pnpm lint`, and common
  * equivalents (other package managers, monorepo orchestrators, task runners,
@@ -13,7 +13,7 @@
  * executable as a standalone script for backwards compatibility and testing.
  */
 
-import { basename, resolve } from "node:path"
+import { basename } from "node:path"
 import { formatActionPlan } from "../src/action-plan.ts"
 import { detectCurrentAgentFromHookPayload } from "../src/agent-paths.ts"
 import { extractExecutableSubcommands, normalizeCommand } from "../src/command-utils.ts"
@@ -25,7 +25,6 @@ import {
   type SwizToolHook,
 } from "../src/SwizHook.ts"
 import type { ToolHookInput } from "../src/schemas.ts"
-import { firstLowDiskTarget } from "../src/utils/disk-recovery.ts"
 import {
   type FreeDiskBytesReader,
   formatFreeSpace,
@@ -35,6 +34,12 @@ import {
   MIN_FREE_DISK_SPACE,
 } from "../src/utils/disk-space.ts"
 import { extractInlineShellCommands } from "../src/utils/inline-shell-commands.ts"
+import {
+  checkLaunchResources,
+  memoryShortageMessage,
+  type ResourceProbes,
+  type ResourceShortage,
+} from "../src/utils/launch-resources.ts"
 import { shellExecutions } from "../src/utils/shell-execution.ts"
 import { type ShellHeredoc, splitHeredocBodies } from "../src/utils/shell-heredocs.ts"
 import {
@@ -1028,49 +1033,44 @@ async function worktreeInspection(dir: string, concise: boolean): Promise<string
 }
 
 /** Classify the command only on a failed preflight. Unknown launches must also stop. */
-async function denyLaunch(
-  command: string | null,
-  freeBytes: number | null,
-  dir: string,
+async function diskShortageMessage(
+  { command, free: freeBytes, dir }: NonNullable<ResourceShortage["disk"]>,
   concise: boolean
-): Promise<SwizHookOutput> {
-  if (freeBytes === null || !Number.isFinite(freeBytes)) {
-    return preToolUseDeny(
-      `Swiz could not verify the ${MIN_FREE_DISK_LABEL} minimum. Check the target volume with \`df -h\` before retrying.`
-    )
+): Promise<string> {
+  if (freeBytes === null) {
+    return `Swiz could not verify the ${MIN_FREE_DISK_LABEL} disk minimum. Check the target volume with \`df -h\` before retrying.`
   }
   const match = command ? findDiskHeavyCommand(command) : null
   const review = await worktreeInspection(dir, concise).catch(() => [])
   if (concise) {
     const target = match?.category ?? "command"
-    return preToolUseDeny(
-      [
-        `Low disk space. Blocked ${target} with ${formatFreeSpace(freeBytes)} free. The minimum is ${MIN_FREE_DISK_LABEL}.`,
-        ...review,
-        "Check the volume with `df -h`, free space and retry.",
-      ].join("\n")
-    )
+    return [
+      `Low disk space. Blocked ${target} with ${formatFreeSpace(freeBytes)} free. The minimum is ${MIN_FREE_DISK_LABEL}.`,
+      ...review,
+      "Check the volume with `df -h`, free space and retry.",
+    ].join("\n")
   }
-  return preToolUseDeny(buildDenyMessage(match, freeBytes, review))
+  return buildDenyMessage(match, freeBytes, review)
 }
 
 /** The same policy runs before transport and when the hook runs in the daemon. */
 export async function evaluateLowDiskSpace(
   input: ToolHookInput,
-  readFreeBytes: FreeDiskBytesReader = getFreeDiskBytes
+  readFreeBytes: FreeDiskBytesReader = getFreeDiskBytes,
+  options: Omit<ResourceProbes, "disk"> = {}
 ): Promise<SwizHookOutput> {
-  for (const { command, workdir } of shellExecutions(input)) {
-    const cwd = resolve(resolveSpawnCwd(input.cwd), workdir ?? ".")
-    const target = await firstLowDiskTarget(command, cwd, readFreeBytes)
-    if (target)
-      return await denyLaunch(
-        command,
-        target.free,
-        target.dir,
-        detectCurrentAgentFromHookPayload(input)?.id === "codex"
-      )
+  const shortage = await checkLaunchResources(shellExecutions(input), resolveSpawnCwd(input.cwd), {
+    ...options,
+    disk: readFreeBytes,
+  })
+  if (!shortage) return {}
+  const reasons: string[] = []
+  if (shortage.memory) reasons.push(memoryShortageMessage(shortage.memory.available))
+  if (shortage.disk) {
+    const concise = detectCurrentAgentFromHookPayload(input)?.id === "codex"
+    reasons.push(await diskShortageMessage(shortage.disk, concise))
   }
-  return {}
+  return preToolUseDeny(reasons.join("\n"))
 }
 
 const pretooluseLowDiskSpace: SwizToolHook = {
@@ -1079,8 +1079,8 @@ const pretooluseLowDiskSpace: SwizToolHook = {
   matcher: "Bash|exec|functions.exec",
   timeout: 5,
 
-  async run(input) {
-    return await evaluateLowDiskSpace(input)
+  async run(input, context) {
+    return await evaluateLowDiskSpace(input, getFreeDiskBytes, { signal: context?.signal })
   },
 }
 

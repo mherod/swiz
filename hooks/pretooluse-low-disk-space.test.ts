@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test"
-import { chmodSync } from "node:fs"
 import { join } from "node:path"
 import { spawnWithTimeout } from "../src/utils/process-utils.ts"
 import { runBashHook, useTempDir } from "../src/utils/test-utils.ts"
@@ -13,6 +12,8 @@ import {
 const HOOK = "hooks/pretooluse-low-disk-space.ts"
 const LOW_DISK_BYTES = 2 * 1024 ** 3
 const REQUIRED_DISK_BYTES = 5 * 1024 ** 3
+const REQUIRED_MEMORY_BYTES = 2 * 1024 ** 3
+const enoughMemory = { memory: () => Promise.resolve(REQUIRED_MEMORY_BYTES) }
 const temp = useTempDir("swiz-disk-space-")
 
 function shellInput(command: string, toolName = "Bash") {
@@ -22,6 +23,17 @@ function shellInput(command: string, toolName = "Bash") {
     cwd: process.cwd(),
     session_id: "test-low-disk-space",
   }
+}
+
+function evaluateWithDisk(command: string, free: number | null, toolName = "Bash") {
+  const input = shellInput(command, toolName)
+  return evaluateLowDiskSpace(input, () => Promise.resolve(free), enoughMemory)
+}
+
+function evaluateWithMemory(command: string, available: number | null, free = REQUIRED_DISK_BYTES) {
+  return evaluateLowDiskSpace(shellInput(command), () => Promise.resolve(free), {
+    memory: () => Promise.resolve(available),
+  })
 }
 
 describe("pretooluse-low-disk-space", () => {
@@ -247,7 +259,8 @@ describe("pretooluse-low-disk-space", () => {
         "lint",
       ],
       [
-        "pnpm --filter=docs-web specs:check && pnpm --filter=docs-web openapi:check && pnpm --filter=docs-web build",
+        "pnpm --filter=docs-web specs:check && pnpm --filter=docs-web openapi:check && " +
+          "pnpm --filter=docs-web build",
         "build",
       ],
       ['env -S "pnpm build"', "build"],
@@ -371,9 +384,7 @@ describe("pretooluse-low-disk-space", () => {
       "pnpm lint",
       "pnpm link",
     ])("denies %s when only 2 GiB is available", async (command) => {
-      const result = await evaluateLowDiskSpace(shellInput(command), () =>
-        Promise.resolve(LOW_DISK_BYTES)
-      )
+      const result = await evaluateWithDisk(command, LOW_DISK_BYTES)
       const hso = "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined
       expect(hso?.permissionDecision).toBe("deny")
       expect(hso?.permissionDecisionReason).toContain("2048 MiB (2.00 GiB)")
@@ -384,9 +395,7 @@ describe("pretooluse-low-disk-space", () => {
     })
 
     test("suggests cleanup candidates for the affected filesystem", async () => {
-      const result = await evaluateLowDiskSpace(shellInput("pnpm build"), () =>
-        Promise.resolve(LOW_DISK_BYTES)
-      )
+      const result = await evaluateWithDisk("pnpm build", LOW_DISK_BYTES)
       const reason =
         "hookSpecificOutput" in result ? result.hookSpecificOutput?.permissionDecisionReason : ""
       expect(reason).toContain("affected filesystem")
@@ -407,32 +416,45 @@ describe("pretooluse-low-disk-space", () => {
     })
 
     test("denies at 1 byte below 5 GiB", async () => {
-      const result = await evaluateLowDiskSpace(shellInput("pnpm dev"), () =>
-        Promise.resolve(REQUIRED_DISK_BYTES - 1)
-      )
+      const result = await evaluateWithDisk("pnpm dev", REQUIRED_DISK_BYTES - 1)
       const hso = "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined
       expect(hso?.permissionDecision).toBe("deny")
       expect(hso?.permissionDecisionReason).toContain("5119 MiB (4.99 GiB)")
     })
 
-    test("allows at exactly 5 GiB free space", async () => {
-      const result = await evaluateLowDiskSpace(shellInput("pnpm build"), () =>
-        Promise.resolve(REQUIRED_DISK_BYTES)
-      )
+    test("allows at exactly both minima", async () => {
+      const result = await evaluateWithDisk("pnpm build", REQUIRED_DISK_BYTES)
       expect(result).toEqual({})
     })
 
     test("allows when free space exceeds 5 GiB", async () => {
-      const result = await evaluateLowDiskSpace(shellInput("pnpm lint"), () =>
-        Promise.resolve(REQUIRED_DISK_BYTES + 1)
-      )
+      const result = await evaluateWithDisk("pnpm lint", REQUIRED_DISK_BYTES + 1)
       expect(result).toEqual({})
     })
 
+    test("reports the memory shortfall without suggesting disk cleanup", async () => {
+      const result = await evaluateWithMemory("bun run build", REQUIRED_MEMORY_BYTES - 1)
+      const output = "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined
+      expect(output?.permissionDecision).toBe("deny")
+      expect(output?.permissionDecisionReason).toContain("2047 MiB (1.99 GiB)")
+      expect(output?.permissionDecisionReason).toContain("2 GiB")
+      expect(output?.permissionDecisionReason).toContain("ps -axo pid,rss,comm")
+      expect(output?.permissionDecisionReason).not.toContain("disk")
+    })
+
+    test("reports both shortfalls in a single denial", async () => {
+      const result = await evaluateWithMemory("bun run lint", null, LOW_DISK_BYTES)
+      const output = "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined
+      expect(output?.permissionDecision).toBe("deny")
+      const reason = output?.permissionDecisionReason
+      expect(reason).toContain("could not verify")
+      expect(reason).toContain("2 GiB available RAM")
+      expect(reason).toContain("5 GiB (5120 MiB)")
+      expect(reason?.match(/You must act on this now/g)).toHaveLength(1)
+    })
+
     test("requires a valid disk measurement before starting a typecheck", async () => {
-      const result = await evaluateLowDiskSpace(shellInput("pnpm typecheck"), () =>
-        Promise.resolve(null)
-      )
+      const result = await evaluateWithDisk("pnpm typecheck", null)
       expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
     })
 
@@ -450,22 +472,22 @@ describe("pretooluse-low-disk-space", () => {
       "node -e 'cp.spawn(task, args)'",
       "git push origin main",
     ])("does not assume an indirect launch is safe below the floor: %s", async (command) => {
-      const low = await evaluateLowDiskSpace(shellInput(command), () =>
-        Promise.resolve(LOW_DISK_BYTES)
-      )
+      const low = await evaluateWithDisk(command, LOW_DISK_BYTES)
       expect(low).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
-      const enough = await evaluateLowDiskSpace(shellInput(command), () =>
-        Promise.resolve(REQUIRED_DISK_BYTES)
-      )
+      const enough = await evaluateWithDisk(command, REQUIRED_DISK_BYTES)
       expect(enough).toEqual({})
+      const noRam = await evaluateWithMemory(command, 0)
+      expect(noRam).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
     })
 
     test.each([
       "cd /volume && bun run build",
       "pnpm --dir=/volume build",
     ])("checks target volume for %s", async (command) => {
-      const result = await evaluateLowDiskSpace(shellInput(command), (dir) =>
-        Promise.resolve(dir === "/volume" ? LOW_DISK_BYTES : REQUIRED_DISK_BYTES)
+      const result = await evaluateLowDiskSpace(
+        shellInput(command),
+        (dir) => Promise.resolve(dir === "/volume" ? LOW_DISK_BYTES : REQUIRED_DISK_BYTES),
+        enoughMemory
       )
       expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
     })
@@ -523,7 +545,8 @@ describe("pretooluse-low-disk-space", () => {
           return Promise.resolve(
             dir === "/volume/ui" ? REQUIRED_DISK_BYTES - 1 : REQUIRED_DISK_BYTES
           )
-        }
+        },
+        enoughMemory
       )
       expect(calls).toEqual(["/workspace/app", "/volume/ui"])
       expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
@@ -537,9 +560,7 @@ describe("pretooluse-low-disk-space", () => {
         "shell_command",
         "exec_command",
       ]) {
-        const result = await evaluateLowDiskSpace(shellInput("tsc --noEmit", toolName), () =>
-          Promise.resolve(LOW_DISK_BYTES)
-        )
+        const result = await evaluateWithDisk("tsc --noEmit", LOW_DISK_BYTES, toolName)
         const hso = "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined
         expect(hso?.permissionDecision).toBe("deny")
       }
@@ -547,21 +568,40 @@ describe("pretooluse-low-disk-space", () => {
   })
 
   describe("standalone script contract", () => {
-    test("the disk preflight enforces the same 5 GiB minimum", async () => {
+    test("the Git preflight enforces both thresholds without parsing df output", async () => {
       const cwd = await temp.create()
-      const df = join(cwd, "df")
-      await Bun.write(df, '#!/bin/sh\necho header\necho "disk 9999999 0 $AVAILABLE_KIB 0% /"\n')
-      chmodSync(df, 0o755)
+      const preload = join(cwd, "probes.ts")
+      const memory = join(import.meta.dir, "../src/utils/available-memory.ts")
+      await Bun.write(
+        preload,
+        `import { spyOn } from "bun:test"
+         import * as fs from "node:fs/promises"
+         import * as memory from ${JSON.stringify(memory)}
+         spyOn(fs, "statfs").mockResolvedValue({bsize: 1, bavail: Number(process.env.DISK)})
+         spyOn(memory, "getAvailableMemoryBytes").mockResolvedValue(Number(process.env.RAM))`
+      )
       const script = join(import.meta.dir, "../scripts/check-disk-space.ts")
-      for (const offset of [-1, 0, 1]) {
-        const available = REQUIRED_DISK_BYTES / 1024 + offset
-        const result = await spawnWithTimeout([process.execPath, script], {
+      const offsets = [
+        [-1, 0],
+        [0, -1],
+        [-1, -1],
+        [0, 0],
+        [1, 1],
+      ] as const
+      for (const [disk, ram] of offsets) {
+        const result = await spawnWithTimeout([process.execPath, "--preload", preload, script], {
           cwd,
-          env: { ...process.env, PATH: cwd, AVAILABLE_KIB: String(available) },
+          env: {
+            ...process.env,
+            HOME: cwd,
+            DISK: String(REQUIRED_DISK_BYTES + disk),
+            RAM: String(REQUIRED_MEMORY_BYTES + ram),
+          },
         })
-        expect(result.exitCode).toBe(offset < 0 ? 1 : 0)
-        if (offset < 0) expect(result.stderr).toContain("5 GiB (5120 MiB)")
-        else expect(result.stderr).toBe("")
+        expect(result.exitCode, result.stderr).toBe(disk < 0 || ram < 0 ? 1 : 0)
+        expect(result.stderr.includes("5 GiB (5120 MiB)")).toBe(disk < 0)
+        expect(result.stderr.includes("Low memory")).toBe(ram < 0)
+        if (!result.exitCode) expect(result.stderr).toBe("")
       }
     })
 

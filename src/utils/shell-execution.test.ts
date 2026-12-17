@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import { evaluateLowDiskSpace } from "../../hooks/pretooluse-low-disk-space.ts"
 import { toolHookInputSchema } from "../schemas.ts"
+import { MIN_AVAILABLE_MEMORY_BYTES } from "./available-memory.ts"
+import { MIN_FREE_DISK_BYTES } from "./disk-space.ts"
 import { shellExecutions } from "./shell-execution.ts"
 
-describe("execution signals at low disk space", () => {
+const low = () => Promise.resolve(1)
+const enoughMemory = { memory: () => Promise.resolve(MIN_AVAILABLE_MEMORY_BYTES) }
+const enoughDisk = () => Promise.resolve(MIN_FREE_DISK_BYTES)
+
+describe("execution signals under resource pressure", () => {
   test.each([
     ["Bash", { command: "pnpm typecheck" }],
     ["PowerShell", { command: "& npm link" }],
@@ -37,11 +43,12 @@ describe("execution signals at low disk space", () => {
     ["functions.write_stdin", { chars: "\n" }],
     ["write_stdin", { chars: "pnpm build\n" }],
   ] as const)("checks %s launches", async (tool_name, tool_input) => {
-    const result = await evaluateLowDiskSpace(
-      toolHookInputSchema.parse({ tool_name, tool_input }),
-      () => Promise.resolve(1)
-    )
-    expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
+    const input = toolHookInputSchema.parse({ tool_name, tool_input })
+    const lowDisk = await evaluateLowDiskSpace(input, low, enoughMemory)
+    const lowRam = await evaluateLowDiskSpace(input, enoughDisk, { memory: low })
+    for (const result of [lowDisk, lowRam]) {
+      expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
+    }
   })
 
   test.each([
@@ -73,9 +80,9 @@ describe("execution signals at low disk space", () => {
     },
   ])("preserves a direct recovery command under pressure: %o", async (payload) => {
     expect(shellExecutions(payload)).toHaveLength(1)
-    expect(await evaluateLowDiskSpace(toolHookInputSchema.parse(payload), async () => 1)).toEqual(
-      {}
-    )
+    const input = toolHookInputSchema.parse(payload)
+    const result = await evaluateLowDiskSpace(input, low, { memory: low })
+    expect(result).toEqual({})
   })
 
   test("recognizes command-bearing objects independently of a known alias", () => {
@@ -91,8 +98,10 @@ describe("execution signals at low disk space", () => {
     'const cmd = "./verify"; await tools.exec_command({cmd,workdir:"/small"})',
     'await tools.mcp__fixture__runner({CommandLine:"npm link",Cwd:"/small"})',
   ])("keeps workdir for %s", async (code) => {
-    const result = await evaluateLowDiskSpace({ tool_name: "exec", tool_input: { code } }, (dir) =>
-      Promise.resolve(dir === "/small" ? 1 : 10 * 1024 ** 3)
+    const result = await evaluateLowDiskSpace(
+      { tool_name: "exec", tool_input: { code } },
+      (dir) => (dir === "/small" ? low() : enoughDisk()),
+      enoughMemory
     )
     expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
   })

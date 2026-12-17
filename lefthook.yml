@@ -69,7 +69,10 @@ pre-push:
         TARGETED=$($BUN_BIN run scripts/get-test-scope.ts {push_files})
         if [ "$TARGETED" = "no-tests-affected" ]; then
           echo "No affected tests. Skipping pre-push tests."
-        elif [ -n "$TARGETED" ]; then
+          exit 0
+        fi
+        "$BUN_BIN" scripts/check-disk-space.ts || exit 1
+        if [ -n "$TARGETED" ]; then
           echo "Running targeted tests: $TARGETED"
           set -- $TARGETED
           timeout 600 $BUN_BIN run scripts/run-test-batches.ts --timeout=60000 "$@"
