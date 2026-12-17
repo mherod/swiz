@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { SANTA_VERSION_POLICY, santaShellAdvice } from "../utils/santa-guidance.ts"
 import { processBlockingResults } from "./blockingStrategy.ts"
 import { formatDaemonResponse } from "./cli-output.ts"
 import { codexToolFeedback, feedbackFits } from "./codex-tool-feedback.ts"
@@ -44,6 +45,32 @@ function execution(file: string): HookExecution {
 }
 
 describe("Codex Desktop hook details", () => {
+  test.each([
+    ["lefthook run pre-commit", "Santa blocked /private/helper", "Possible Santa denial"],
+    ["santactl fileinfo /private/helper", "Rule: None", "decision is unresolved"],
+  ])("keeps local Santa recovery in a crowded reply for %s", (command, stderr, reason) => {
+    const text = santaShellAdvice({
+      tool_name: "Bash",
+      tool_input: { command },
+      tool_response: { stderr },
+    })!
+    const warning = "Another session owns app.ts."
+    const shown = codexToolFeedback(
+      [
+        { hook: "other", text: warning },
+        { hook: "posttooluse-santa.ts", text },
+      ],
+      id
+    )
+    expect(shown).toContain(reason)
+    expect(shown).toContain("/fix-santa")
+    expect(shown).toContain(SANTA_VERSION_POLICY)
+    expect(shown).not.toContain("/private/helper")
+    expect(shown).toContain(warning)
+    expect(shown).toContain(`swiz hooks --details ${id}`)
+    expect(feedbackFits(shown)).toBe(true)
+  })
+
   test("replays two stacked replies from an older daemon without repeating configuration help", async () => {
     const messages = await Promise.all(
       [43, 46].map(async (age) => {

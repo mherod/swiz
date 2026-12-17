@@ -1,4 +1,5 @@
 import { compactStopMessage, renderStopFinding } from "../stop-feedback.ts"
+import { SANTA_VERSION_POLICY } from "../utils/santa-guidance.ts"
 import { isHookDetailId } from "./dispatch-id.ts"
 import { STOP_OUTPUT_LINES } from "./dispatch-wire.ts"
 
@@ -48,12 +49,17 @@ function priority({ hook, text }: ToolFinding): number {
 /** Keep the short form of a report useful even when it is the only finding that fits. */
 function summarize({ hook, text }: ToolFinding): string {
   const lines = text.split(/[\r\n\u2028\u2029]+/)
-  const policy = lines.findIndex((line) => line.startsWith("Use /fix-santa if available."))
-  if (policy > 0) {
-    return compactStopMessage(
-      lines[policy - 1]!,
-      "Use /fix-santa. Leave the suspect file unexecuted. Verify its identity and policy decision. Stop on a confirmed block."
+  const checks = lines.findIndex(
+    (line, i) =>
+      line.startsWith("Use /fix-santa if available.") ||
+      (line.startsWith("Use /fix-santa ") && lines[i + 1] === SANTA_VERSION_POLICY)
+  )
+  if (checks > 0) {
+    const summary = compactStopMessage(
+      lines[checks - 1]!,
+      "Use /fix-santa. Leave the suspect file unexecuted. Verify its identity and policy decision."
     )
+    return `${summary}\n${SANTA_VERSION_POLICY}`
   }
   const setup = lines.indexOf("Dependency or Git LFS setup needs recovery:")
   if (setup >= 0 && lines[setup + 1]) {
