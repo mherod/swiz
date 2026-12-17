@@ -581,7 +581,9 @@ async function resolveSourceOnly(
   }
   const copyFrom = join(context.sourceDir, path)
   const convert =
-    !context.vocabulary.identity && isConvertible(path) && context.sourceEntries.get(path) === "file"
+    !context.vocabulary.identity &&
+    isConvertible(path) &&
+    context.sourceEntries.get(path) === "file"
   const write = convert ? markdownWrite(context, await readSide(copyFrom)) : { copyFrom }
   return { kind: "added", path, reason: "new in source", write, converted: "content" in write }
 }
