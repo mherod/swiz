@@ -1,9 +1,16 @@
 #!/usr/bin/env bun
+import { recordDiskDecision } from "../src/dispatch/disk-decision.ts"
 import { formatFreeSpace, MIN_FREE_DISK_LABEL } from "../src/utils/disk-space.ts"
-import { checkLaunchResources, memoryShortageMessage } from "../src/utils/launch-resources.ts"
+import {
+  checkLaunchResources,
+  memoryShortageMessage,
+  type ResourceReadings,
+} from "../src/utils/launch-resources.ts"
 
 // Lefthook invokes this only for guarded work. Never infer an inspection exemption.
-const shortage = await checkLaunchResources([{ command: null }], process.cwd())
+const readings: ResourceReadings = { disk: [], memory: [] }
+const shortage = await checkLaunchResources([{ command: null }], process.cwd(), { readings })
+await recordDiskDecision("lefthook", shortage ? "deny" : "pass", {}, readings)
 if (shortage) {
   if (shortage.memory) console.error(memoryShortageMessage(shortage.memory.available))
   if (shortage.disk) {

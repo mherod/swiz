@@ -1,4 +1,5 @@
 import { detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
+import type { ResourceReadings, ResourceShortage } from "../utils/launch-resources.ts"
 import { mayExecuteShell } from "../utils/shell-execution.ts"
 import { recordDiskDecision } from "./disk-decision.ts"
 
@@ -10,6 +11,22 @@ async function uncheckedCommandDenial() {
   return preToolUseDeny(RESOURCE_CHECK_FAILED)
 }
 
+interface MeasuredShortage {
+  shortage: ResourceShortage
+  readings: ResourceReadings
+}
+
+async function evaluateResources(payload: Record<string, any>, measured?: MeasuredShortage) {
+  const { default: hook, evaluateLowDiskSpace, formatResourceDenial } = await import(
+    "../../hooks/pretooluse-low-disk-space.ts"
+  )
+  const readings = measured?.readings ?? { disk: [], memory: [] }
+  const decision = measured
+    ? formatResourceDenial(payload, measured.shortage)
+    : evaluateLowDiskSpace(payload, undefined, { readings })
+  return { hook, readings, result: await decision.catch(uncheckedCommandDenial) }
+}
+
 /**
  * Check RAM and free disk before daemon timeouts can allow unchecked work.
  * Subagents share host memory. A Codex code block can run commands on
@@ -19,16 +36,14 @@ export async function tryLowDiskSpaceFastPath(
   canonicalEvent: string,
   hookEventName: string,
   payload: Record<string, any>,
-  source = canonicalEvent
+  source = canonicalEvent,
+  measured?: MeasuredShortage
 ): Promise<Record<string, any> | null> {
   if (!EXECUTION_EVENTS.has(canonicalEvent) || !mayExecuteShell(payload)) return null
-  const { default: hook, evaluateLowDiskSpace } = await import(
-    "../../hooks/pretooluse-low-disk-space.ts"
-  )
-  const result = await evaluateLowDiskSpace(payload).catch(uncheckedCommandDenial)
+  const { hook, readings, result } = await evaluateResources(payload, measured)
   const specific = "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined
   if (specific?.permissionDecision !== "deny") {
-    await recordDiskDecision(source, "pass", payload)
+    await recordDiskDecision(source, "pass", payload, readings)
     return null
   }
 
@@ -38,7 +53,7 @@ export async function tryLowDiskSpaceFastPath(
     payload
   )
   if (groups.length === 0) {
-    await recordDiskDecision(source, "disabled", payload)
+    await recordDiskDecision(source, "disabled", payload, readings)
     return null
   }
 
@@ -58,6 +73,6 @@ export async function tryLowDiskSpaceFastPath(
     hookEventName,
     detectCurrentAgentFromHookPayload(payload)?.id
   )
-  await recordDiskDecision(source, "deny", payload)
+  await recordDiskDecision(source, "deny", payload, readings)
   return response
 }

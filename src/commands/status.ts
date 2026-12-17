@@ -18,6 +18,7 @@ import {
 } from "../tasks/task-repository.ts"
 import type { Command } from "../types.ts"
 import { type ExecutionStatsSummary, readExecutionStats } from "../utils/execution-stats.ts"
+import { CODEX_DISCOVERY_WARNING, codexPluginEvents } from "./install/codex-plugin.ts"
 
 const STATUS_GIT_TIMEOUT_MS = 800
 const STATUS_CI_TIMEOUT_MS = 1_000
@@ -120,6 +121,17 @@ async function collectAgentStatus(agent: AgentDef): Promise<string[]> {
     if (!result) continue
     foundPaths.push(result.path)
     if (result.hooks) allHooks.set(result.path, result.hooks)
+  }
+
+  const pluginEvents = await codexPluginEvents(agent)
+  if (!pluginEvents) {
+    lines.push(`    Plugin:   ${YELLOW}${CODEX_DISCOVERY_WARNING}${RESET}`)
+  } else if (pluginEvents.size) {
+    lines.push(`    Plugin:   ${GREEN}✓ ${pluginEvents.size} trusted swiz hook(s)${RESET}`)
+    lines.push(`    Events:   ${[...pluginEvents].join(", ")}`)
+    if (![...allHooks.values()].some((hooks) => countAllHooks(hooks) > 0)) {
+      return [...lines, ""]
+    }
   }
 
   if (foundPaths.length === 0) {

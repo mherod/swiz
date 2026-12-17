@@ -57,8 +57,20 @@ extension and cloud-orchestrated Work are not supported targets for these hooks.
 
 ## Migrate a standalone install
 
-Do this before enabling the plugin hooks/MCP server, or while the plugin is
-disabled. Select **only the host being migrated**:
+If the Codex plugin already runs alongside standalone hooks, review and trust
+the plugin in `/hooks`. Preview the repair with
+`swiz install --codex --hooks-only --dry-run`, then omit `--dry-run` to apply it.
+Swiz checks user-level enablement and asks Codex which commands it trusts.
+It keeps standalone coverage for events without an equivalent active plugin
+handler. If the enabled plugin's hook list is unavailable, Swiz leaves the
+current registrations in place and reports the lookup failure. This repair
+leaves MCP registrations and the shell shim alone.
+Restart old sessions to refresh their hook lists. Until then, a cached
+standalone hook can defer to a matching plugin response for the same request.
+Without confirmation within two seconds it runs its own checks.
+
+For a full migration, disable the plugin before removing standalone hooks
+and MCP registrations. Select **only the host being migrated**.
 
 ```sh
 # Claude; substitute --codex for Codex
@@ -82,8 +94,8 @@ self-heal does not write global hook registrations. Do not run an ordinary
 
 In a new session, verify the host lists the plugin's skills, Swiz MCP task
 tools, and enabled/trusted hooks. Exercise a normal hook event and inspect its
-result. `swiz status` reports standalone settings; it is not proof that the
-host loaded or trusted a plugin.
+result. `swiz status` lists matching trusted Codex plugin events separately
+from standalone settings. `swiz doctor` reports overlapping registrations.
 
 The plugin includes skills for each part of setup and maintenance.
 

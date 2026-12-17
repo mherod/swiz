@@ -39,6 +39,7 @@ function supportsAgentEvent(
   canonicalEvent: string,
   capabilities: AgentInstallCapabilities
 ): boolean {
+  if (agent.id === "codex" && capabilities.codexPluginEvents?.has(canonicalEvent)) return false
   if (
     canonicalEvent === "preSkillShellCommand" &&
     capabilities.preSkillShellCommand !== undefined &&

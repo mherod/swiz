@@ -20,6 +20,11 @@ export function swizDispatchLogPath(): string {
   return `${TMP_ROOT}/swiz-dispatch.log`
 }
 
+/** Exists only while a cached standalone Codex hook waits for its plugin peer. */
+export function codexDispatchPairDir(digest: string): string {
+  return `${TMP_ROOT}/swiz-codex-pair-${digest}`
+}
+
 /**
  * Cross-process circuit-breaker marker for the daemon on `port`. A dispatch
  * client that times out writes the time here so later clients skip the daemon

@@ -11,6 +11,7 @@
 import { appendFile } from "node:fs/promises"
 import { detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
 import { didWriteDispatchResponse, formatDaemonResponse } from "../dispatch/cli-output.ts"
+import { pairCodexDispatch, type PluginConfirmation } from "../dispatch/codex-dispatch-pair.ts"
 import {
   daemonClientTimeoutMs,
   daemonDispatchPolicy,
@@ -312,11 +313,22 @@ function captureInvalidPayload(
   })
 }
 
+interface PreparedPayload {
+  payload: Record<string, any>
+  confirm?: PluginConfirmation
+}
+
+async function writeHookResponse(response: Record<string, any>, confirm?: PluginConfirmation) {
+  process.stdout.write(`${JSON.stringify(response)}\n`)
+  await confirm?.()
+}
+
 async function preparePayload(
   rawPayloadStr: string,
   canonicalEvent: string,
-  hookEventName: string
-): Promise<Record<string, any>> {
+  hookEventName: string,
+  agentId?: string
+): Promise<PreparedPayload | null> {
   let payload: Record<string, any>
   try {
     payload = parsePayload(rawPayloadStr, canonicalEvent)
@@ -325,6 +337,8 @@ async function preparePayload(
     throw error
   }
 
+  const confirm = await pairCodexDispatch(agentId, canonicalEvent, rawPayloadStr, payload)
+  if (confirm === "delivered") return null
   ensureDispatchId(payload)
   const incomingBeforeNormalize = structuredClone(payload)
   normalizeAgentHookPayload(payload)
@@ -339,7 +353,7 @@ async function preparePayload(
       normalizedPayload: structuredClone(payload),
     })
   }
-  return payload
+  return { payload, confirm }
 }
 
 async function writeDaemonTimeout(
@@ -364,22 +378,28 @@ async function writeDaemonTimeout(
   process.stdout.write(`${JSON.stringify(response)}\n`)
 }
 
-async function dispatchWithinBudget(
-  canonicalEvent: string,
-  hookEventName: string,
-  payload: Record<string, any>,
-  guidance: Record<string, any> | null,
-  processStartedAt: number
-): Promise<void> {
-  const payloadStr = JSON.stringify(payload)
+function dispatchTimeLeft(canonicalEvent: string, payloadStr: string, processStartedAt: number) {
   const budgetMs = daemonClientTimeoutMs(canonicalEvent, payloadStr)
   // Identity verification shares one deadline across startup, transport, and local fallback.
   const deadline =
     canonicalEvent === "preSkillShellCommand" || identityHookApplies(canonicalEvent, payloadStr)
       ? processStartedAt + budgetMs
       : null
-  const timeLeft = () =>
-    deadline === null ? budgetMs : Math.max(0, Math.ceil(deadline - performance.now()))
+  return () => {
+    if (deadline === null) return budgetMs
+    return Math.max(0, Math.ceil(deadline - performance.now()))
+  }
+}
+
+async function dispatchWithinBudget(
+  canonicalEvent: string,
+  hookEventName: string,
+  { payload, confirm }: PreparedPayload,
+  guidance: Record<string, any> | null,
+  processStartedAt: number
+): Promise<void> {
+  const payloadStr = JSON.stringify(payload)
+  const timeLeft = dispatchTimeLeft(canonicalEvent, payloadStr, processStartedAt)
   const timeoutMs = timeLeft()
   if (timeoutMs > 0) {
     const result = await tryDaemonDispatch(canonicalEvent, hookEventName, payloadStr, {
@@ -392,7 +412,7 @@ async function dispatchWithinBudget(
         hookEventName,
         detectCurrentAgentFromHookPayload(payload)?.id
       )
-      process.stdout.write(`${JSON.stringify(response)}\n`)
+      await writeHookResponse(response, confirm)
       if (reportGitHookBlock(canonicalEvent, result.response)) process.exitCode = 1
       return
     }
@@ -412,6 +432,7 @@ async function dispatchWithinBudget(
     guidance,
     timeLeft()
   )
+  if (localResponse) await confirm?.()
   process.exit(reportGitHookBlock(canonicalEvent, localResponse) ? 1 : 0)
 }
 
@@ -429,19 +450,21 @@ export async function runThinDispatch(
     hookEventName = parsedArgs.hookEventName
     agentId = parsedArgs.agentId
     const rawPayloadStr = await readStdinPayload()
-    payload = await preparePayload(rawPayloadStr, canonicalEvent, hookEventName)
+    const prepared = await preparePayload(rawPayloadStr, canonicalEvent, hookEventName, agentId)
+    if (!prepared) return
+    payload = prepared.payload
     enrichDispatchPayload(payload, parsedArgs.agentId, processStartedAt)
 
     const block =
       (await tryLowDiskSpaceFastPath(canonicalEvent, hookEventName, payload)) ??
       (await tryInstallRegistryFastPath(canonicalEvent, hookEventName, payload))
     if (block) {
-      process.stdout.write(`${JSON.stringify(block)}\n`)
+      await writeHookResponse(block, prepared.confirm)
       return
     }
 
     const guidance = await prepareDependencyGuidance(canonicalEvent, hookEventName, payload)
-    await dispatchWithinBudget(canonicalEvent, hookEventName, payload, guidance, processStartedAt)
+    await dispatchWithinBudget(canonicalEvent, hookEventName, prepared, guidance, processStartedAt)
   } catch (err) {
     await flushIncomingDispatchCaptures()
     await failOpen(canonicalEvent, hookEventName, err, payload, agentId)

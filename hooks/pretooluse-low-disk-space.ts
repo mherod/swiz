@@ -38,6 +38,7 @@ import {
   checkLaunchResources,
   memoryShortageMessage,
   type ResourceProbes,
+  type ResourceReadings,
   type ResourceShortage,
 } from "../src/utils/launch-resources.ts"
 import { shellExecutions } from "../src/utils/shell-execution.ts"
@@ -1063,7 +1064,14 @@ export async function evaluateLowDiskSpace(
     ...options,
     disk: readFreeBytes,
   })
-  if (!shortage) return {}
+  return shortage ? await formatResourceDenial(input, shortage) : {}
+}
+
+/** Format the actual blocking sample, including when the shell measured it. */
+export async function formatResourceDenial(
+  input: ToolHookInput,
+  shortage: ResourceShortage
+): Promise<SwizHookOutput> {
   const reasons: string[] = []
   if (shortage.memory) reasons.push(memoryShortageMessage(shortage.memory.available))
   if (shortage.disk) {
@@ -1080,7 +1088,18 @@ const pretooluseLowDiskSpace: SwizToolHook = {
   timeout: 5,
 
   async run(input, context) {
-    return await evaluateLowDiskSpace(input, getFreeDiskBytes, { signal: context?.signal })
+    const readings: ResourceReadings = { disk: [], memory: [] }
+    const result = await evaluateLowDiskSpace(input, getFreeDiskBytes, {
+      signal: context?.signal,
+      readings,
+    })
+    // A fresh sample in the daemon can block after the transport preflight passed.
+    const specific = "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined
+    if (specific?.permissionDecision === "deny") {
+      const { recordDiskDecision } = await import("../src/dispatch/disk-decision.ts")
+      await recordDiskDecision("resourceHook", "deny", input, readings)
+    }
+    return result
   },
 }
 

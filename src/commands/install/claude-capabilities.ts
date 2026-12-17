@@ -4,6 +4,8 @@ import { PRE_SKILL_MINIMUM_CLAUDE_VERSION } from "../../dispatch/pre-skill-shell
 import { type SpawnWithTimeoutResult, spawnWithTimeout } from "../../utils/process-utils.ts"
 
 export interface AgentInstallCapabilities {
+  /** Canonical events already handled by the trusted Codex plugin. */
+  codexPluginEvents?: ReadonlySet<string>
   /** Undefined is a static build target; installation always resolves Claude's capability. */
   preSkillShellCommand?: "supported" | "unsupported" | "unknown"
   claudeVersion?: string

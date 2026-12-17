@@ -7,6 +7,7 @@ import {
   extractDispatchEventsWithoutAgent,
 } from "../../../utils/config-commands.ts"
 import { resolveAgentInstallCapabilities } from "../../install/claude-capabilities.ts"
+import { CODEX_DISCOVERY_WARNING, codexPluginEvents } from "../../install/codex-plugin.ts"
 import type { CheckResult, DiagnosticCheck } from "../types.ts"
 
 /** Get the set of canonical events the manifest expects to be dispatched via agent configs.
@@ -92,12 +93,16 @@ export async function checkAgentConfigSync(
   resolveCapabilities = resolveAgentInstallCapabilities
 ): Promise<CheckResult> {
   const loaded = await loadAgentSettings(agent)
-  if (!loaded.ok) return loaded.diagnostic
-  const { settings } = loaded
-
-  const hooks = hooksFromSettings(agent, settings)
-
+  if (!loaded.ok && loaded.diagnostic.status === "fail") return loaded.diagnostic
+  const pluginEvents = await codexPluginEvents(agent)
+  if (!pluginEvents) {
+    return { name: `${agent.name} config sync`, status: "warn", detail: CODEX_DISCOVERY_WARNING }
+  }
+  if (!loaded.ok && !pluginEvents.size) return loaded.diagnostic
+  const hooks = loaded.ok ? hooksFromSettings(agent, loaded.settings) : {}
   const installed = extractDispatchEvents(hooks)
+  const duplicates = [...pluginEvents].filter((event) => installed.has(event))
+  for (const event of pluginEvents) installed.add(event)
   const expected = getExpectedCanonicalEvents()
   const compatibilityDetail = await restrictExpectedEventsToClient(
     agent,
@@ -106,9 +111,18 @@ export async function checkAgentConfigSync(
   )
   const withoutAgent = extractDispatchEventsWithoutAgent(hooks)
 
-  const { missing, outdated } = findConfigDrift(agent, expected, installed, withoutAgent)
+  const drift = findConfigDrift(agent, expected, installed, withoutAgent)
+  return configSyncResult(agent, installed, drift, duplicates, compatibilityDetail)
+}
 
-  if (missing.length === 0 && outdated.length === 0) {
+function configSyncResult(
+  agent: AgentDef,
+  installed: Set<string>,
+  { missing, outdated }: { missing: string[]; outdated: string[] },
+  duplicates: string[],
+  compatibilityDetail?: string
+): CheckResult {
+  if (missing.length === 0 && outdated.length === 0 && duplicates.length === 0) {
     return {
       name: `${agent.name} config sync`,
       status: compatibilityDetail ? "warn" : "pass",
@@ -118,14 +132,16 @@ export async function checkAgentConfigSync(
     }
   }
   const parts: string[] = []
+  if (duplicates.length) parts.push(`duplicate plugin dispatches for ${duplicates.join(", ")}`)
   if (missing.length > 0) parts.push(`${missing.length} missing: ${missing.join(", ")}`)
   if (outdated.length > 0)
     parts.push(`${outdated.length} outdated (no --agent): ${outdated.join(", ")}`)
   if (compatibilityDetail) parts.push(compatibilityDetail)
+  const scope = duplicates.length ? " --codex --hooks-only" : ""
   return {
     name: `${agent.name} config sync`,
     status: "warn",
-    detail: `${parts.join("; ")} — run: swiz install`,
+    detail: `${parts.join("; ")} — run: swiz install${scope}`,
   }
 }
 

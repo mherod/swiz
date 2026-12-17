@@ -10,6 +10,7 @@ import {
   agentInstallCompatibilityWarning,
   resolveAgentInstallCapabilities,
 } from "./claude-capabilities.ts"
+import { CODEX_DISCOVERY_WARNING, codexPluginEvents } from "./codex-plugin.ts"
 import { collectCommands, mergeConfig } from "./config-helpers.ts"
 import { writeWithBackup } from "./file-helpers.ts"
 import { withSwizPermissionDenies } from "./permission-denies.ts"
@@ -212,13 +213,21 @@ export async function installAgent(agent: AgentDef, dryRun: boolean): Promise<vo
 
   console.log(`  ${BOLD}${agent.name}${RESET} → ${agent.settingsPath}\n`)
 
+  const pluginEvents = await codexPluginEvents(agent)
+  if (!pluginEvents) {
+    console.log(`    ${YELLOW}${CODEX_DISCOVERY_WARNING} Standalone hooks unchanged.${RESET}\n`)
+    return
+  }
+  if (pluginEvents.size) {
+    console.log(`    Trusted Codex plugin handles ${[...pluginEvents].join(", ")}.\n`)
+  }
   const existing = await readJsonFile(agent.settingsPath)
   const oldText = (await readFileText(agent.settingsPath)).trimEnd()
   const oldHooks = extractOldHooks(existing, agent)
   const capabilities = await resolveAgentInstallCapabilities(agent)
   const warning = agentInstallCompatibilityWarning(capabilities)
   if (warning) console.log(`    ${YELLOW}${warning}${RESET}\n`)
-  const config = mergeConfig(agent, oldHooks, capabilities)
+  const config = mergeConfig(agent, oldHooks, { ...capabilities, codexPluginEvents: pluginEvents })
   const newText = buildProposedAgentSettings(
     withSwizPermissionDenies(existing, agent),
     agent,
@@ -227,6 +236,9 @@ export async function installAgent(agent: AgentDef, dryRun: boolean): Promise<vo
 
   if (dryRun) {
     reportDryRunAgentInstall(agent, oldHooks, config, oldText, newText)
+  } else if (pluginEvents.size && oldText === newText) {
+    // Preserve the backup from the migration on subsequent installations.
+    console.log(`    ${DIM}Standalone hooks already in sync.${RESET}\n`)
   } else {
     await writeAgentSettings(agent, newText)
   }

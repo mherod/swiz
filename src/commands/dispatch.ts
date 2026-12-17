@@ -33,6 +33,7 @@ import {
   withLogBuffer,
 } from "../dispatch"
 import { formatDaemonResponse, writeResponse } from "../dispatch/cli-output.ts"
+import { pairCodexDispatch, type PluginConfirmation } from "../dispatch/codex-dispatch-pair.ts"
 import {
   daemonClientTimeoutMs,
   daemonDispatchPolicy,
@@ -284,6 +285,7 @@ function captureParsedPayload(
 interface PreparedDispatch {
   payload: Record<string, any>
   timing: DispatchTiming
+  confirm?: PluginConfirmation
 }
 
 async function prepareDispatch(
@@ -291,7 +293,7 @@ async function prepareDispatch(
   hookEventName: string,
   agentId: string | undefined,
   t0: number
-): Promise<PreparedDispatch> {
+): Promise<PreparedDispatch | null> {
   const inboundPayloadStr = await readStdinPayloadWithTimeout()
   const stdinMs = Math.round(performance.now() - t0)
   log(`   ⏱ cli:stdin: ${stdinMs}ms`)
@@ -301,6 +303,8 @@ async function prepareDispatch(
     captureParsedPayload(canonicalEvent, hookEventName, inboundPayloadStr, payload, true)
   }
   assertDispatchInboundNotParseError(canonicalEvent, parseError)
+  const confirm = await pairCodexDispatch(agentId, canonicalEvent, inboundPayloadStr, payload)
+  if (confirm === "delivered") return null
   const dispatchId = ensureDispatchId(payload)
   const incomingBeforeNormalize = structuredClone(payload)
   const tNormalize = performance.now()
@@ -334,7 +338,7 @@ async function prepareDispatch(
     stdinMs,
     prepareMs,
   }
-  return { payload, timing }
+  return { payload, timing, confirm }
 }
 
 async function handleFastDispatchPaths(
@@ -356,7 +360,8 @@ async function executeLocalDispatch(
   timing: DispatchTiming,
   payload: Record<string, any>,
   payloadStr: string,
-  daemonMs: number
+  daemonMs: number,
+  confirm?: PluginConfirmation
 ): Promise<void> {
   const tLocal = performance.now()
   const { executeDispatch } = await import("../dispatch/execute.ts")
@@ -383,6 +388,7 @@ async function executeLocalDispatch(
       )
     )
   }
+  await confirm?.()
   process.exit(0)
 }
 
@@ -407,7 +413,7 @@ async function dispatchPreparedRequest(prepared: PreparedDispatch): Promise<void
     (daemonResponse.kind === "timeout" &&
       daemonDispatchPolicy(timing.canonicalEvent).timeoutFallback === "local")
   ) {
-    await executeLocalDispatch(timing, payload, payloadStr, daemonMs)
+    await executeLocalDispatch(timing, payload, payloadStr, daemonMs, prepared.confirm)
     return
   }
   if (daemonResponse.kind === "timeout") {
@@ -434,6 +440,7 @@ async function dispatchPreparedRequest(prepared: PreparedDispatch): Promise<void
     agentId
   )
   writeResponse(agentResponse)
+  await prepared.confirm?.()
   const totalMs = Math.round(performance.now() - timing.t0)
   log(`   ⏱ cli:total: ${totalMs}ms`)
   void appendCliTimingLog({ ...timing, totalMs, daemonMs, route: "daemon" })
@@ -447,6 +454,7 @@ async function runDispatch(
   const t0 = performance.now()
   maybeForceDispatchFailureForTesting()
   const prepared = await prepareDispatch(canonicalEvent, hookEventName, agentId, t0)
+  if (!prepared) return
   const tFastPaths = performance.now()
   let handled: boolean
   try {
@@ -454,7 +462,7 @@ async function runDispatch(
   } finally {
     log(`   ⏱ cli:fast-paths: ${Math.round(performance.now() - tFastPaths)}ms`)
   }
-  if (handled) return
+  if (handled) return await prepared.confirm?.()
   await dispatchPreparedRequest(prepared)
 }
 

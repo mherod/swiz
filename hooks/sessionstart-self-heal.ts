@@ -7,6 +7,7 @@ import { dirname, join } from "node:path"
 import { detectCurrentAgentFromHookPayload, getAgentSettingsPath } from "../src/agent-paths.ts"
 import type { AgentDef } from "../src/agents.ts"
 import { resolveAgentInstallCapabilities } from "../src/commands/install/claude-capabilities.ts"
+import { codexPluginEvents } from "../src/commands/install/codex-plugin.ts"
 import { getHomeDir } from "../src/home.ts"
 import type { SwizHook, SwizHookOutput } from "../src/SwizHook.ts"
 import { buildContextHookOutput, runSwizHookAsMain } from "../src/SwizHook.ts"
@@ -98,7 +99,11 @@ async function findMissingDispatchEntries(
   try {
     const settings: unknown = await Bun.file(settingsPath).json()
     const installed = extractDispatchEvents(isRecord(settings) ? settings : {})
-    return await getMissingManifestEvents(installed, agent, resolveCapabilities)
+    const missing = await getMissingManifestEvents(installed, agent, resolveCapabilities)
+    if (!missing.length || agent.id !== "codex") return missing
+    const covered = await codexPluginEvents({ ...agent, settingsPath })
+    if (!covered) return []
+    return missing.filter((event) => !covered.has(event))
   } catch {
     // Can't read settings — assume missing
     return ["unknown"]

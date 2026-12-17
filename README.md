@@ -402,9 +402,11 @@ codex plugin marketplace add mherod/swiz
 ```
 
 Restart the session after installation. In Codex, review and trust the plugin
-definitions in `/hooks`. If Swiz is already installed through standalone
-settings, migrate those registrations before enabling the plugin to avoid
-running hooks twice. Use `swiz-install` for setup and migration,
+definitions in `/hooks`. For Codex, preview overlapping registrations with
+`swiz install --codex --hooks-only --dry-run`, then omit `--dry-run` to
+remove the standalone entries covered by matching, trusted plugin commands.
+Run the same installer after disabling the plugin to restore standalone coverage.
+Use `swiz-install` for setup and migration,
 `swiz-plugin-doctor` to diagnose missing capabilities, and
 `swiz-plugin-update` to refresh an existing install.
 
@@ -692,9 +694,13 @@ Each guarded launch needs at least **5 GiB free on every detected target filesys
 
 On macOS, if free pages alone fall short, Swiz estimates available RAM from free and file-backed pages using the page size in `vm_stat`. Linux uses `MemAvailable` from `/proc/meminfo` and caps it by process headroom when the runtime reports a lower memory limit. Other platforms use free physical RAM. The 24 GiB per-process warnings are independent of this check.
 
+Swiz retries a failed RAM measurement once. Each macOS `vm_stat` attempt has a 500 ms timeout. A measured shortage, a failed disk check, or two failed memory samples block the launch. Cancellation stops the probe without another attempt.
+
 If a reading is low or unavailable, inspect with `df -h`, `du -sh PATH`, `vm_stat` (macOS), `free -h` (Linux) or `ps -axo pid,rss,comm`. Recognized cache cleanup remains available. Run recovery commands separately from the blocked work. Swiz checks the next launch immediately.
 
-When incoming capture is enabled, the existing `/tmp/swiz-incoming/diskSpace.jsonl` log records the combined outcome, session ID and tool-call ID without command text. Match `preToolUse` or `permissionRequest` records to native dispatch IDs. The separate `codexShell` and `codexShellStep` labels identify shell checks. A pass can also mean a recovery command ran without sampling either resource.
+When incoming capture is enabled, `/tmp/swiz-incoming/diskSpace.jsonl` records the outcome, request IDs, byte minimums, and final `reasons` such as `disk-low` or `memory-timeout`. Each `disk` entry describes a checked directory in order, and `memory` contains the attempts in order. A timeout followed by a successful reading can pass. An `exempt` recovery command has two empty arrays. These records omit command text, paths, environment values and probe output.
+
+Match native `preToolUse`, `preSkillShellCommand` and `permissionRequest` records to dispatch IDs. The `codexShell` and `codexShellStep` labels identify the initial shell launch and a wrapped step. A later inline denial is labelled `resourceHook`. Git checks use `lefthook`.
 
 ### `swiz continue`
 

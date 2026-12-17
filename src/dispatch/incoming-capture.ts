@@ -87,15 +87,15 @@ export function resolveIncomingCaptureLimits(
   }
 }
 
-function isExplicitlyDisabled(v: string | undefined): boolean {
+function isExplicitlyDisabled(v: unknown): boolean {
   if (v === undefined) return false
-  if (v === "") return true
+  if (typeof v !== "string" || v === "") return true
   return ["0", "false", "no", "off"].includes(v.toLowerCase())
 }
 
 /** Capture is on unless either env var explicitly disables it. */
 export function shouldCaptureIncomingPayloads(
-  env: Record<string, string | undefined> = process.env
+  env: Record<string, unknown> = process.env
 ): boolean {
   if (isExplicitlyDisabled(env.SWIZ_CAPTURE_INCOMING)) return false
   if (isExplicitlyDisabled(env.SWIZ_CAPTURE_INCOMING_PAYLOADS)) return false
@@ -526,10 +526,21 @@ export async function appendPayloadToJsonl(
   dir: string = SWIZ_INCOMING_ROOT,
   maxBytes: number = resolveIncomingCaptureLimits().jsonlMaxBytes
 ): Promise<void> {
+  const summary = summarizeDispatchPayloadForJsonl(payload)
+  await appendSummaryToJsonl(hookEventName, summary, dir, maxBytes)
+}
+
+/** For content-free summaries only. Never pass an incoming hook payload here. */
+export async function appendSummaryToJsonl(
+  hookEventName: string,
+  summary: Record<string, unknown>,
+  dir: string = SWIZ_INCOMING_ROOT,
+  maxBytes: number = resolveIncomingCaptureLimits().jsonlMaxBytes
+): Promise<void> {
   const canonical = normalizeEventNameToCanonical(hookEventName)
   const safe = sanitizeHookFilenameSegment(canonical)
   const path = join(dir, `${safe}.jsonl`)
-  const line = `${JSON.stringify(summarizeDispatchPayloadForJsonl(payload))}\n`
+  const line = `${JSON.stringify(summary)}\n`
   const lineBytes = new TextEncoder().encode(line).byteLength
   await enqueueJsonlOperation(path, async () => {
     await ensureIncomingCaptureDirectory(dir)

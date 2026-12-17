@@ -1,12 +1,15 @@
-import { describe, expect, mock, test } from "bun:test"
+import { describe, expect, mock, spyOn, test } from "bun:test"
+import * as os from "node:os"
 import {
   getAvailableMemoryBytes,
+  MemoryProbeError,
   MIN_AVAILABLE_MEMORY_BYTES,
   parseMemAvailable,
   parseVmStatAvailable,
 } from "./available-memory.ts"
 import { MIN_FREE_DISK_BYTES } from "./disk-space.ts"
-import { checkLaunchResources } from "./launch-resources.ts"
+import { checkLaunchResources, type ResourceReadings } from "./launch-resources.ts"
+import * as execution from "./process-utils.ts"
 
 const disk = 5 * 1024 ** 3
 const ram = 2 * 1024 ** 3
@@ -55,9 +58,92 @@ describe("available RAM", () => {
   test("does not sample after cancellation", async () => {
     expect(await getAvailableMemoryBytes(AbortSignal.abort())).toBeNull()
   })
+
+  test.if(process.platform === "darwin")("retries a timed-out vm_stat once", async () => {
+    const readings: ResourceReadings = { disk: [], memory: [] }
+    const stdout = [
+      "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+      "Pages free: 0.",
+      "File-backed pages: 131072.",
+    ].join("\n")
+    const free = spyOn(os, "freemem").mockReturnValue(0)
+    const vmStat = spyOn(execution, "spawnWithTimeout")
+      .mockResolvedValueOnce({ stdout: "", stderr: "", exitCode: null, timedOut: true })
+      .mockResolvedValueOnce({ stdout, stderr: "", exitCode: 0, timedOut: false })
+    try {
+      const probes = { disk: reading(disk), readings }
+      expect(await checkLaunchResources([build], "/app", probes)).toBeNull()
+      expect(vmStat).toHaveBeenCalledTimes(2)
+      for (const [command, options] of vmStat.mock.calls) {
+        expect(command).toEqual(["/usr/bin/vm_stat"])
+        expect(options?.timeoutMs).toBe(500)
+      }
+      expect(readings.memory).toEqual([
+        { bytes: null, status: "timeout" },
+        { bytes: ram, status: "ok" },
+      ])
+    } finally {
+      vmStat.mockRestore()
+      free.mockRestore()
+    }
+  })
 })
 
 describe("shared launch thresholds", () => {
+  test.each([null, -1, NaN, Infinity])("retries an unavailable sample (%s) once", async (value) => {
+    const memory = mock(reading(ram)).mockResolvedValueOnce(value)
+    const readDisk = mock(reading(disk))
+    const result = await checkLaunchResources([build, build], "/app", { disk: readDisk, memory })
+    expect(result).toBeNull()
+    expect(memory).toHaveBeenCalledTimes(2)
+    expect(readDisk).toHaveBeenCalledTimes(1)
+  })
+
+  test("only a failed measurement gets a retry, even when the second sample is low", async () => {
+    const readings: ResourceReadings = { disk: [], memory: [] }
+    const memory = mock(reading(0)).mockRejectedValueOnce(new MemoryProbeError("timeout"))
+    const probes = { disk: reading(disk), memory, readings }
+    const result = await checkLaunchResources([build], "/app", probes)
+    expect(result).toEqual({ memory: { available: 0 } })
+    expect(memory).toHaveBeenCalledTimes(2)
+    expect(readings.memory).toEqual([
+      { bytes: null, status: "timeout" },
+      { bytes: 0, status: "low" },
+    ])
+  })
+
+  test("denies after two errors and discards the exceptions", async () => {
+    const readings: ResourceReadings = { disk: [], memory: [] }
+    const memory = mock(reading(ram))
+      .mockImplementationOnce(() => {
+        throw new Error("sensitive data")
+      })
+      .mockRejectedValueOnce(new MemoryProbeError("exit"))
+    const probes = { disk: reading(disk), memory, readings }
+    const result = await checkLaunchResources([build], "/app", probes)
+    expect(result).toEqual({ memory: { available: null } })
+    expect(memory).toHaveBeenCalledTimes(2)
+    expect(readings.memory).toEqual([
+      { bytes: null, status: "error" },
+      { bytes: null, status: "exit" },
+    ])
+  })
+
+  test("cancellation before or during a failed probe prevents another attempt", async () => {
+    const controller = new AbortController()
+    const memory = mock(async () => {
+      controller.abort()
+      return null
+    })
+    const probes = { disk: reading(disk), memory, signal: controller.signal }
+    for (let i = 0; i < 2; i++) {
+      expect(await checkLaunchResources([build], "/app", probes)).toEqual({
+        memory: { available: null },
+      })
+    }
+    expect(memory).toHaveBeenCalledTimes(1)
+  })
+
   test("allows the exact minima and rechecks on the very next launch", async () => {
     expect(MIN_FREE_DISK_BYTES).toBe(disk)
     expect(MIN_AVAILABLE_MEMORY_BYTES).toBe(ram)

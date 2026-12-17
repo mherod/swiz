@@ -6,6 +6,13 @@ export const MIN_AVAILABLE_MEMORY_LABEL = `${MIN_AVAILABLE_MEMORY_BYTES / 1024 *
 
 export type AvailableMemoryReader = (signal?: AbortSignal) => Promise<number | null>
 
+/** Only these fixed codes may leave the probe. Never log process output. */
+export class MemoryProbeError extends Error {
+  constructor(readonly reason: "timeout" | "aborted" | "exit" | "invalid") {
+    super(reason)
+  }
+}
+
 function validBytes(bytes: number): number | null {
   return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : null
 }
@@ -45,11 +52,19 @@ export async function getAvailableMemoryBytes(signal?: AbortSignal): Promise<num
   const free = validBytes(freemem())
   if (process.platform !== "darwin" || (free !== null && free >= MIN_AVAILABLE_MEMORY_BYTES))
     return free
+  return await readVmStat(signal)
+}
+
+async function readVmStat(signal?: AbortSignal): Promise<number> {
   const result = await spawnWithTimeout(["/usr/bin/vm_stat"], {
     signal,
     timeoutMs: 500,
     sigkillGraceMs: 100,
   })
-  if (result.exitCode !== 0 || result.timedOut || result.aborted) return null
-  return parseVmStatAvailable(result.stdout)
+  if (result.aborted) throw new MemoryProbeError("aborted")
+  if (result.timedOut) throw new MemoryProbeError("timeout")
+  if (result.exitCode !== 0) throw new MemoryProbeError("exit")
+  const available = parseVmStatAvailable(result.stdout)
+  if (available === null) throw new MemoryProbeError("invalid")
+  return available
 }

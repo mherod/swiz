@@ -2,6 +2,7 @@ import { resolve } from "node:path"
 import {
   type AvailableMemoryReader,
   getAvailableMemoryBytes,
+  MemoryProbeError,
   MIN_AVAILABLE_MEMORY_BYTES,
   MIN_AVAILABLE_MEMORY_LABEL,
 } from "./available-memory.ts"
@@ -19,6 +20,18 @@ export interface ResourceProbes {
   disk?: FreeDiskBytesReader
   memory?: AvailableMemoryReader
   signal?: AbortSignal
+  readings?: ResourceReadings
+}
+
+interface Reading {
+  bytes: number | null
+  status: "ok" | "low" | "unavailable" | "invalid" | "error" | MemoryProbeError["reason"]
+}
+
+/** Per-request evidence only. Never include paths, arguments or exception text. */
+export interface ResourceReadings {
+  disk: Reading[]
+  memory: Reading[]
 }
 
 export interface ResourceShortage {
@@ -27,27 +40,52 @@ export interface ResourceShortage {
 }
 
 /** A failed or invalid reading cannot establish that the minimum is met. */
-async function measure(read: () => Promise<number | null>): Promise<number | null> {
+async function measure(read: () => Promise<number | null>, minimum: number): Promise<Reading> {
   try {
     const bytes = await read()
-    return bytes !== null && Number.isFinite(bytes) && bytes >= 0 ? bytes : null
-  } catch {
-    return null
+    if (bytes === null) return { bytes, status: "unavailable" }
+    if (!Number.isSafeInteger(bytes) || bytes < 0) return { bytes: null, status: "invalid" }
+    return { bytes, status: bytes < minimum ? "low" : "ok" }
+  } catch (error) {
+    return { bytes: null, status: error instanceof MemoryProbeError ? error.reason : "error" }
   }
+}
+
+async function memorySample(read: AvailableMemoryReader, signal?: AbortSignal): Promise<Reading> {
+  const aborted = { bytes: null, status: "aborted" } as const
+  if (signal?.aborted) return aborted
+  const sample = await measure(() => read(signal), MIN_AVAILABLE_MEMORY_BYTES)
+  return signal?.aborted ? aborted : sample
+}
+
+/** Retry a failed sample once. Even zero is a valid measurement and is final. */
+async function measureMemory(
+  read: AvailableMemoryReader,
+  signal?: AbortSignal,
+  readings?: ResourceReadings
+): Promise<number | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const sample = await memorySample(read, signal)
+    readings?.memory.push(sample)
+    if (sample.bytes !== null || sample.status === "aborted") return sample.bytes
+  }
+  return null
 }
 
 async function firstDiskShortage(
   launches: ShellExecution[],
   cwd: string,
-  read: FreeDiskBytesReader
+  read: FreeDiskBytesReader,
+  readings?: ResourceReadings
 ): Promise<ResourceShortage["disk"]> {
   const checked = new Set<string>()
   for (const { command, workdir } of launches) {
     for (const dir of commandDirectories(command, resolve(cwd, workdir ?? "."))) {
       if (checked.has(dir)) continue
       checked.add(dir)
-      const free = await measure(() => read(dir))
-      if (free === null || free < MIN_FREE_DISK_BYTES) return { command, dir, free }
+      const sample = await measure(() => read(dir), MIN_FREE_DISK_BYTES)
+      readings?.disk.push(sample)
+      if (sample.status !== "ok") return { command, dir, free: sample.bytes }
     }
   }
   return undefined
@@ -58,13 +96,14 @@ async function firstDiskShortage(
 export async function checkLaunchResources(
   executions: ShellExecution[],
   cwd: string,
-  { disk = getFreeDiskBytes, memory = getAvailableMemoryBytes, signal }: ResourceProbes = {}
+  probes: ResourceProbes = {}
 ): Promise<ResourceShortage | null> {
   const launches = executions.filter(({ command }) => !command || !isDiskRecoveryCommand(command))
   if (!launches.length) return null
+  const { disk = getFreeDiskBytes, memory = getAvailableMemoryBytes, signal, readings } = probes
   const [target, available] = await Promise.all([
-    firstDiskShortage(launches, cwd, disk),
-    measure(() => memory(signal)),
+    firstDiskShortage(launches, cwd, disk, readings),
+    measureMemory(memory, signal, readings),
   ])
   const lowMemory = available === null || available < MIN_AVAILABLE_MEMORY_BYTES
   if (!target && !lowMemory) return null

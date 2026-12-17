@@ -32,9 +32,12 @@ async function shellProbe(shell: string) {
     import * as fs from "node:fs/promises"
     import * as memory from ${JSON.stringify(memoryPath)}
     const lowRam = process.env.LOW_RAM_AT
-    spyOn(memory,"getAvailableMemoryBytes").mockResolvedValue(
+    const probe = spyOn(memory,"getAvailableMemoryBytes").mockResolvedValue(
       ${MIN_AVAILABLE_MEMORY_BYTES} - Number(lowRam === "initial" || Bun.argv.includes(lowRam))
     )
+    if (lowRam === "once") probe.mockResolvedValueOnce(0)
+    if (lowRam === "unavailable") probe.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+    if (lowRam === "retry") probe.mockResolvedValueOnce(null)
     const low = process.env.LOW_AT
     const available = ${MIN_FREE_DISK_BYTES}
     spyOn(fs,"statfs").mockImplementation(async dir=>({
@@ -120,6 +123,19 @@ for (const shell of [Bun.which("bash"), Bun.which("zsh")]) {
     expect(chain.exitCode).not.toBe(0)
     expect(chain.stdout.trim()).toBe("ran lint")
     expect(chain.stderr).toContain("Low memory")
+  }, 30000)
+
+  test(`${shell} keeps the original RAM decision when applying settings`, async () => {
+    const run = await shellProbe(shell)
+    for (const sample of ["once", "unavailable"]) {
+      const blocked = await run("command tsc", "healthy", { LOW_RAM_AT: sample })
+      expect(blocked.exitCode, blocked.stderr).toBe(1)
+      expect(blocked.stdout).toBe("")
+      expect(blocked.stderr).toContain(sample === "once" ? "Low memory" : "could not verify")
+    }
+    const recovered = await run("command tsc", "healthy", { LOW_RAM_AT: "retry" })
+    expect(recovered.exitCode, recovered.stderr).toBe(0)
+    expect(recovered.stdout.trim()).toBe("ran")
   }, 30000)
 
   test(`${shell} reports both shortfalls and preserves recovery`, async () => {
