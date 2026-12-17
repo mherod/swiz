@@ -298,16 +298,13 @@ describe("read-only Santa inspection", () => {
     "Blocklist",
     "  Rule: Denylisted",
   ]
-  test.each(explicitBlocks)(
-    "an explicit policy block takes priority over ambiguous results: %s",
-    (block) => {
-      const advice = santaShellAdvice(shell(`Rule: None\n${block}`, lookup))
-      expectLocalOnly(advice)
-      expect(advice).toContain("Stop remediation")
-      expect(advice).toContain("Do not retry or substitute")
-      expect(advice).not.toMatch(/already approved|PATH/)
-    }
-  )
+  test.each(explicitBlocks)("%s takes precedence over a missing rule", (block) => {
+    const advice = santaShellAdvice(shell(`Rule: None\n${block}`, lookup))
+    expectLocalOnly(advice)
+    expect(advice).toContain("Stop remediation")
+    expect(advice).toContain("Do not retry or substitute")
+    expect(advice).not.toMatch(/already approved|PATH/)
+  })
 
   test("an explicit block takes priority over a communication failure", () => {
     const advice = santaShellAdvice(shell("Could not communicate with daemon\nBlocked", lookup))
