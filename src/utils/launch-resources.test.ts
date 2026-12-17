@@ -61,7 +61,9 @@ describe("shared launch thresholds", () => {
   test("allows the exact minima and rechecks on the very next launch", async () => {
     expect(MIN_FREE_DISK_BYTES).toBe(disk)
     expect(MIN_AVAILABLE_MEMORY_BYTES).toBe(ram)
-    const memory = mock(reading(ram)).mockResolvedValueOnce(ram).mockResolvedValueOnce(ram - 1)
+    const memory = mock(reading(ram))
+      .mockResolvedValueOnce(ram)
+      .mockResolvedValueOnce(ram - 1)
     const probes = { disk: reading(disk), memory }
     expect(await checkLaunchResources([build], "/app", probes)).toBeNull()
     expect(await checkLaunchResources([build], "/app", probes)).toEqual({
@@ -88,17 +90,19 @@ describe("shared launch thresholds", () => {
     })
   })
 
-  test.each([null, Number.NaN, -1, Number.POSITIVE_INFINITY])(
-    "refuses unknown or invalid readings (%s)",
-    async (value) => {
-      const read = reading(value)
-      const result = await checkLaunchResources([build], "/app", { disk: read, memory: read })
-      expect(result).toEqual({
-        disk: { command: build.command, dir: "/app", free: null },
-        memory: { available: null },
-      })
-    }
-  )
+  test.each([
+    null,
+    Number.NaN,
+    -1,
+    Number.POSITIVE_INFINITY,
+  ])("refuses unknown or invalid readings (%s)", async (value) => {
+    const read = reading(value)
+    const result = await checkLaunchResources([build], "/app", { disk: read, memory: read })
+    expect(result).toEqual({
+      disk: { command: build.command, dir: "/app", free: null },
+      memory: { available: null },
+    })
+  })
 
   test("handles synchronous and asynchronous probe errors without leaking details", async () => {
     const result = await checkLaunchResources([build], "/app", {

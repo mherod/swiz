@@ -53,7 +53,11 @@ async function shellProbe(shell: string) {
   )
   for (const tool of ["pnpm", "git", "tsc", "npm", "yarn"])
     await executable(cwd, tool, 'echo "ran $*"')
-  return async (command: string, low = "initial", extra: Record<string, string | undefined> = {}) => {
+  return async (
+    command: string,
+    low = "initial",
+    extra: Record<string, string | undefined> = {}
+  ) => {
     const result = await spawnWithTimeout([shell, "-c", command], {
       cwd,
       timeoutMs: 10000,
