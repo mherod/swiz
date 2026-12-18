@@ -130,6 +130,7 @@ function gitInvocation(args: string[], options: IdentityOptions): GithubInvocati
       ? { kind: "config", args: [], options: scoped, repositoryOnly: true }
       : null
   if (subcommand === "commit") return commitInvocation(rest, scoped)
+  if (rest.length === 1 && ["-h", "--help"].includes(rest[0]!)) return null
   if (isLocalUrlQuery(subcommand, rest)) return null
   return isGitTransportCommand(subcommand)
     ? {

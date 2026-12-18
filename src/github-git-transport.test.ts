@@ -78,6 +78,26 @@ test("follows the effective fetch and push destinations, including the default p
   )
 })
 
+test("a signed pull checks the named fetch URL and keeps the signing flag separate", async () => {
+  await git("remote", "add", "upstream", https)
+  for (const flags of [
+    "--rebase --gpg-sign",
+    "--rebase --autostash --gpg-sign=1234ABCD",
+    "--rebase=merges -S",
+  ]) {
+    lookup.mockClear()
+    await check(`git pull ${flags} upstream main`)
+    expect(lookup).toHaveBeenCalledWith(
+      [],
+      expect.objectContaining({ remote: https, permission: "pull" })
+    )
+  }
+  expect(githubInvocations("git pull -h", cwd)).toEqual([])
+  expect(githubInvocations("git push --help", cwd)).toEqual([])
+  const unsafe = await check("git pull --gpg-sign --upload-pack run upstream main")
+  expect(unsafe.hookSpecificOutput?.permissionDecision).toBe("deny")
+})
+
 test("local Git destinations do not inherit the checkout's GitHub identity", async () => {
   await git("remote", "set-url", "origin", https)
   const response = await check("git fetch ../peer")

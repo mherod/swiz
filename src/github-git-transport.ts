@@ -50,13 +50,24 @@ const SIMPLE_FLAGS = new Set([
   "--force-with-lease",
 ])
 
-function remoteOperand(args: string[]): string | undefined {
+function transportFlag(command: GitTransportCommand, arg: string): boolean {
+  if (SIMPLE_FLAGS.has(arg) || arg.startsWith("--force-with-lease=")) return true
+  if (command !== "pull") return false
+  // Pull's signing key is optional and attached. It never consumes the remote operand.
+  return (
+    /^(?:-S\S*|--gpg-sign(?:=\S+)?)$/.test(arg) ||
+    /^--(?:no-)?autostash$/.test(arg) ||
+    /^--rebase=(?:false|true|merges|interactive)$/.test(arg)
+  )
+}
+
+function remoteOperand({ args, command }: GitTransport): string | undefined {
   let operand: string | undefined
   let options = true
   for (const arg of args) {
     if (arg === "--" && options) options = false
     else if (options && arg.startsWith("-")) {
-      if (!SIMPLE_FLAGS.has(arg) && !arg.startsWith("--force-with-lease=")) return undefined
+      if (!transportFlag(command, arg)) return undefined
     } else operand ??= arg
   }
   return operand ?? ""
@@ -117,7 +128,7 @@ async function directTransportUrls(remote: string, push: boolean, options: Ident
 }
 
 async function transportUrls(request: GitTransport, options: IdentityOptions): Promise<string[]> {
-  const operand = remoteOperand(request.args)
+  const operand = remoteOperand(request)
   if (operand === undefined || /[\s$`]/.test(operand)) return []
   const remote = operand || (await defaultRemote(request, options))
   const push = request.command === "push"
