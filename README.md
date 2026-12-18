@@ -476,7 +476,7 @@ Writes create a backup first. Use the CLI rather than editing JSON directly so s
 
 Swiz denies new worktrees by default in every project, including worktrees for existing branches and detached commits. You can still [inspect and integrate existing worktrees](#swiz-worktree) or switch to an existing branch in the current checkout. To opt in, run `swiz settings enable allow-worktrees --project` from the target project root. Run `swiz settings disable allow-worktrees --project` to turn creation off again. Neither command changes existing worktrees.
 
-With both `allow-worktrees` and trunk mode enabled, the PreToolUse hook permits only an explicit ref that Git can verify in the target repository, such as `git worktree add <path> <existing-branch>`. Preserve any `git -C <repo>` options. Trunk mode still blocks implicit branch creation, branch resets, forced worktrees, `EnterWorktree`, and agent worktree isolation. Git's [branch ownership and checkout checks](https://git-scm.com/docs/git-worktree) still apply.
+With both `allow-worktrees` and trunk mode enabled, the PreToolUse hook and shell shim permit only an explicit ref that Git can verify in the target repository, such as `git worktree add <path> <existing-branch>`. Preserve any `git -C <repo>` options. Trunk mode still blocks implicit branch creation, branch resets, forced worktrees, `EnterWorktree`, and agent worktree isolation. Git's [branch ownership and checkout checks](https://git-scm.com/docs/git-worktree) still apply.
 
 <details>
 <summary>CLI settings</summary>
@@ -686,7 +686,9 @@ swiz shim uninstall       # remove from all profiles
 
 Package-manager shims resolve the command's target project, including the directory passed to `npm`/`npx --prefix`. The nearest explicit `package.json#packageManager` declaration wins. Without one, swiz uses lockfiles; mixed npm and non-npm lockfiles are treated as ambiguous and do not trigger a shell-shim block. A parent `pnpm-lock.yaml` therefore cannot override a nearer explicit npm project.
 
-Shimmed commands: `grep`, `egrep`, `fgrep`, `find`, `sed`, `awk`, `npm`, `npx`, `yarn`, `pnpm`, `node`, `ts-node`, `python`, `python3`, `rm`.
+The Bash and Zsh shim checks `git worktree add` and `git worktree remove` immediately before Git runs, even when the agent has no PreToolUse support. It follows `git -C` to the target repository. Creation requires that project's `allow-worktrees` opt-in and, in trunk mode, an explicit existing ref. [Removal checks](#remove-a-merged-worktree) apply independently. If Swiz cannot verify a change, it blocks the command in non-interactive and strict shells. `git worktree list` remains available.
+
+Shimmed commands: `git`, `gh`, `grep`, `egrep`, `fgrep`, `find`, `sed`, `awk`, `npm`, `npx`, `yarn`, `pnpm`, `node`, `ts-node`, `python`, `python3`, `rm`.
 
 The shim provides shell-command enforcement for clients whose native hook coverage is incomplete. It cannot intercept editor tools or replace session, prompt, and stop events. Check the running Cursor host's event support separately.
 
@@ -944,7 +946,7 @@ Staged changes, unstaged changes and untracked files outside Git's ignore rules 
 
 You can preview with `swiz worktree remove .` in the linked checkout. Run `--apply` from outside it. Swiz rechecks the worktree and runs `git worktree remove` without `--force`. It keeps the branch and leaves edits in the primary checkout alone.
 
-The PreToolUse hook checks direct `git worktree remove <path>` commands even when worktree creation is enabled. Use a literal path and omit `-f` or `--force`. Run removal separately from commands that could change the checkout. If Swiz cannot verify the target in time, it blocks the command. Use `swiz worktree remove <path>` to preview cleanup.
+The PreToolUse hook and shell shim check direct `git worktree remove <path>` commands even when worktree creation is enabled. Use a literal path and omit `-f` or `--force`. Run removal separately from commands that could change the checkout. If Swiz cannot verify the target in time, it blocks the command. Use `swiz worktree remove <path>` to preview cleanup.
 
 ### `swiz stash`
 

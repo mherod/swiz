@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { evaluatePretooluseBannedCommands } from "../../hooks/pretooluse-banned-commands.ts"
 import noNpmHook from "../../hooks/pretooluse-no-npm.ts"
+import { gitAt } from "../utils/git-worktree-state.ts"
 import { quotePosixShellArg } from "../utils/shell-patterns.ts"
 import { useTempDir } from "../utils/test-utils.ts"
 import {
@@ -92,8 +93,218 @@ async function createMockGitProject(suffix: string) {
   return { repo, env: { HOME: repo, PATH: `${binDir}:${process.env.PATH}`, SWIZ_SHIM: "strict" } }
 }
 
+async function worktreeFixture(shell: string) {
+  const root = await tmp.create("swiz-shim-worktree-")
+  const primary = join(root, "worktree", "primary checkout")
+  const linked = join(root, "linked checkout")
+  const config = join(primary, ".swiz/config.json")
+  await gitAt(root, "init", "-q", "-b", "trunk", primary)
+  await gitAt(primary, "config", "user.name", "Test")
+  await gitAt(primary, "config", "user.email", "test@example.com")
+  await gitAt(primary, "config", "--local", "commit.gpgsign", "false")
+  await Bun.write(join(primary, ".gitignore"), ".swiz/\n.env\n")
+  await gitAt(primary, "add", ".gitignore")
+  await gitAt(primary, "commit", "-qm", "base")
+  await gitAt(primary, "branch", "review")
+  const target = ["-C", "worktree", "-C", "primary checkout", "-C", ""]
+  // Only the final delegation reaches this function. Policy probes use the real Git binary.
+  const script = ['git() { printf "%s\\n" "$@"; return 37; }', 'source "$1"; shift; git "$@"'].join(
+    "\n"
+  )
+  const run = (args: string[], cwd = root, env: Record<string, string> = {}, interactive = false) =>
+    runShell(shell, [interactive ? "-fi" : "-f", "-c", script, "swiz", SHIM_PATH, ...args], {
+      cwd,
+      env: { HOME: root, SWIZ_BYPASS: "", BASH_ENV: "", ZDOTDIR: root, ...env },
+    })
+  return { root, primary, linked, config, target, run }
+}
+
 describe("shell shim runtime", () => {
   for (const shellPath of ["/bin/bash", ...(ZSH_PATH ? [ZSH_PATH] : [])]) {
+    test(`${shellPath} checks worktree opt-in and refs in the actual target repository`, async () => {
+      const { root, primary, config, target, run } = await worktreeFixture(shellPath)
+      await Bun.write(join(root, ".swiz/config.json"), JSON.stringify({ allowWorktrees: true }))
+      const add = [...target, "worktree", "add"]
+      const redirected = await run([
+        "--git-dir",
+        join(primary, ".git"),
+        "worktree",
+        "add",
+        "../new",
+      ])
+      expect(redirected.exitCode).toBe(1)
+      expect(redirected.stdout).toBe("")
+      const review = [
+        ...add,
+        "--lock",
+        "--reason",
+        "--trailer=PR; review",
+        "--",
+        "../PR review",
+        "review",
+      ]
+      for (const settings of [null, "{", '{"allowWorktrees":"true"}', '{"allowWorktrees":false}']) {
+        if (settings) await Bun.write(config, settings)
+        const denied = await run(review)
+        expect(denied.exitCode, denied.stderr).toBe(1)
+        expect(denied.stderr).toContain("allow-worktrees")
+        expect(denied.stdout).toBe("")
+      }
+
+      await Bun.write(join(root, ".swiz/config.json"), JSON.stringify({ trunkMode: true }))
+      await Bun.write(
+        config,
+        JSON.stringify({ allowWorktrees: true, trunkMode: true, defaultBranch: "trunk" })
+      )
+      for (const tail of [
+        ["../implicit"],
+        ["../review", "missing"],
+        ["-b", "new", "../new", "HEAD"],
+        ["-Breview", "../reset", "HEAD"],
+        ["--guess-remote", "../guess", "HEAD"],
+        ["-df", "../forced", "HEAD"],
+      ]) {
+        const denied = await run([...add, ...tail])
+        expect(denied.exitCode, tail.join(" ")).toBe(1)
+        expect(denied.stderr).toContain("verified existing ref")
+        expect(denied.stderr).toContain("git switch trunk")
+        expect(denied.stdout).toBe("")
+      }
+      for (const args of [review, [...add, "--detach", "../review", "HEAD"]]) {
+        const result = await run(args)
+        expect(result.exitCode, result.stderr).toBe(37)
+        expect(result.stdout).toBe(`${args.join("\n")}\n`)
+        expect(result.stderr).toBe("")
+      }
+      await Bun.write(config, JSON.stringify({ allowWorktrees: true }))
+      expect((await run([...add, "-b", "new", "../new"])).exitCode).toBe(37)
+      const explicit = ["--git-dir", join(primary, ".git"), "--work-tree", primary]
+      expect((await run([...explicit, "worktree", "add", "../new"])).exitCode).toBe(37)
+      const redirectedEnv = await run(review, root, { GIT_DIR: join(root, ".git") })
+      expect(redirectedEnv.exitCode).toBe(1)
+      expect(redirectedEnv.stdout).toBe("")
+      const credentials = {
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "credential.useHttpPath",
+        GIT_CONFIG_VALUE_0: "true",
+      }
+      expect((await run(review, root, credentials)).exitCode).toBe(37)
+      const configEnv = {
+        ...credentials,
+        GIT_CONFIG_KEY_0: "core.worktree",
+        GIT_CONFIG_VALUE_0: root,
+      }
+      expect((await run(review, root, configEnv)).exitCode).toBe(1)
+    }, 30_000)
+
+    test(`${shellPath} protects ignored files before native Git removes a detached checkout`, async () => {
+      const { root, primary, linked, config, target } = await worktreeFixture(shellPath)
+      const native = (...args: string[]) =>
+        runShell(
+          shellPath,
+          [
+            "-f",
+            "-c",
+            'source "$1"; shift; git "$@"',
+            "swiz",
+            SHIM_PATH,
+            ...target,
+            "worktree",
+            ...args,
+          ],
+          {
+            cwd: root,
+            env: { HOME: root, ZDOTDIR: root, BASH_ENV: "", SWIZ_BYPASS: "", SWIZ_SHIM: "strict" },
+          }
+        )
+      await Bun.write(
+        config,
+        JSON.stringify({ defaultBranch: "trunk", trunkMode: true, allowWorktrees: true })
+      )
+      const created = await native("add", "-qd", linked, "HEAD")
+      expect(created.exitCode, created.stderr).toBe(0)
+      expect(await Bun.file(join(linked, ".git")).exists()).toBe(true)
+      await Bun.write(config, JSON.stringify({ defaultBranch: "trunk" }))
+      const ignored = join(linked, ".env")
+      await Bun.write(ignored, "MODE=local")
+      const blocked = await native("remove", linked)
+      expect(blocked.exitCode).toBe(1)
+      expect(blocked.stderr).toContain("Preserve ignored file")
+      expect(blocked.stderr).not.toContain("MODE=local")
+      expect(await Bun.file(ignored).text()).toBe("MODE=local")
+      await Bun.write(join(primary, ".env"), "MODE=local")
+      const removed = await native("remove", linked)
+      expect(removed.exitCode, removed.stderr).toBe(0)
+      expect(await Bun.file(join(linked, ".git")).exists()).toBe(false)
+      expect(await Bun.file(join(primary, ".env")).text()).toBe("MODE=local")
+      expect((await native("list", "--porcelain")).stdout).not.toContain("linked checkout")
+    }, 20_000)
+
+    test(`${shellPath} keeps worktree warnings advisory in ordinary interactive shells`, async () => {
+      const { root, target, run } = await worktreeFixture(shellPath)
+      const args = [...target, "worktree", "add", "../new"]
+      const warned = await run(args, root, { CLAUDE_CODE: "1", SWIZ_SHIM: "" }, true)
+      expect(warned.exitCode, warned.stderr).toBe(37)
+      expect(warned.stderr).toContain("git worktree list")
+      const strict = await run(args, root, { SWIZ_SHIM: "strict" }, true)
+      expect(strict.exitCode, strict.stderr).toBe(1)
+      expect(strict.stdout).toBe("")
+    })
+
+    test(`${shellPath} verifies worktree removals independently of creation policy`, async () => {
+      const { primary, linked, config, target, run } = await worktreeFixture(shellPath)
+      await Bun.write(config, JSON.stringify({ allowWorktrees: true, defaultBranch: "trunk" }))
+      await gitAt(primary, "worktree", "add", "-q", linked, "review")
+      const remove = [...target, "worktree", "remove"]
+      const safe = [...remove, "--no-force", "--", "../../linked checkout"]
+      for (const tail of [["-f", linked], [linked, "--force"], [linked, "other"], [primary]]) {
+        const denied = await run([...remove, ...tail])
+        expect(denied.exitCode).toBe(1)
+        expect(denied.stderr).toContain("swiz worktree remove")
+        expect(denied.stdout).toBe("")
+      }
+      const inside = await run(["-C", primary, "worktree", "remove", linked], linked)
+      expect(inside.stderr).toContain("outside the linked checkout")
+      await Bun.write(config, JSON.stringify({ defaultBranch: "trunk", trunkMode: true }))
+      const allowed = await run(safe)
+      expect(allowed.exitCode, allowed.stderr).toBe(37)
+      expect(allowed.stdout).toBe(`${safe.join("\n")}\n`)
+
+      await Bun.write(join(linked, "draft"), "keep")
+      const dirty = await run(safe)
+      expect(dirty.exitCode).toBe(1)
+      expect(dirty.stderr).toContain("uncommitted changes")
+      await gitAt(linked, "add", "draft")
+      await gitAt(linked, "commit", "-qm", "local work")
+      const unmerged = await run(safe)
+      expect(unmerged.exitCode).toBe(1)
+      expect(unmerged.stderr).toContain("unmerged commits")
+      expect(await Bun.file(join(linked, "draft")).text()).toBe("keep")
+    }, 30_000)
+
+    test(`${shellPath} requires a positive worktree decision only for mutations`, async () => {
+      const { root, run } = await worktreeFixture(shellPath)
+      const bin = await createShimCommandStub(root, "bun", "#!/bin/sh\nexit 0\n")
+      const env = { PATH: `${bin}:${process.env.PATH}` }
+      for (const args of [
+        ["add", "../new"],
+        ["remove", "../old"],
+      ]) {
+        const result = await run(["worktree", ...args], root, env)
+        expect(result.exitCode).toBe(1)
+        expect(result.stdout).toBe("")
+        expect(result.stderr).toContain("verify")
+      }
+      for (const args of [
+        ["list", "--porcelain"],
+        ["remove", "--help"],
+        ["prune", "-n"],
+      ]) {
+        const result = await run(["worktree", ...args], root, env)
+        expect(result.exitCode, result.stderr).toBe(37)
+      }
+    })
+
     test(`${shellPath} runs installed Codex plugin hooks in a Bun workspace`, async () => {
       const project = await tmp.create("swiz-shim-codex-project-")
       const codexHome = await tmp.create("swiz-shim-codex-home-")
@@ -706,7 +917,7 @@ describe("shell shim runtime", () => {
     }
   })
 
-  testWithZsh("blocks branch and worktree creation in trunk mode", async () => {
+  testWithZsh("blocks branch creation in trunk mode", async () => {
     const project = await createTrunkShimProject()
     const commands = [
       "git checkout -b feat/new",
@@ -716,7 +927,6 @@ describe("shell shim runtime", () => {
       "git branch feat/direct",
       "git -C . branch --track feat/tracked origin/main",
       "git branch --copy main feat/copied",
-      "git worktree add ../feature",
     ]
 
     for (const command of commands) {
@@ -747,7 +957,7 @@ describe("shell shim runtime", () => {
       ["git -C", project, "worktree add ../feature"].join(" ")
     )
     expect(fromTarget.exitCode).toBe(1)
-    expect(fromTarget.stderr).toContain("Trunk mode")
+    expect(fromTarget.stderr).toContain("allow-worktrees")
 
     const unrelatedTarget = await runSourcedShim(
       project,

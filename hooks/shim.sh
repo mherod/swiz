@@ -23,7 +23,7 @@ builtin unalias \
   _swiz_detect_runtime _swiz_detect_runner _swiz_is_codex_plugin_hook \
   _swiz_is_agent_process _swiz_is_agent_env _swiz_project_dir _swiz_get_setting \
   _swiz_get_project_state _swiz_trunk_mode_enabled _swiz_guard \
-  _swiz_trunk_mode_branch_change _swiz_trunk_mode_git_guard \
+  _swiz_trunk_mode_branch_change _swiz_trunk_mode_git_guard _swiz_worktree_guard \
   _swiz_trunk_mode_has_review_checkout _swiz_trunk_mode_gh_guard \
   _swiz_codex_disk_start _swiz_check_disk_step \
   _swiz_pm_guard _swiz_has_function _swiz_chain_existing _swiz_run_git _swiz_run_gh _swiz_native_gh \
@@ -383,10 +383,25 @@ _swiz_guard() {
   fi
 }
 
-# ── Trunk-mode workflow guards ───────────────────────────────────────────────
-# The hook layer owns the canonical policy. These shell guards mirror the
-# shell-reachable subset so commands stay protected in agents without hook
-# event support: no branch/worktree creation and no new PR workflow.
+# ── Worktree and trunk-mode workflow guards ──────────────────────────────────
+# Use the hook's policy on the original argv, including every global Git option.
+# A missing or failed check must never authorize a worktree change.
+_swiz_worktree_guard() {
+  _swiz_is_agent_process || _swiz_is_agent_env || return 1
+  local action="$1" decision policy="${_SWIZ_SHIM_SOURCE%/*}/../src/utils/git-worktree-policy.ts"
+  shift
+  if [[ -f "$policy" ]] && decision="$(command bun "$policy" "$@" 2>/dev/null)"; then
+    case "$decision" in
+      allow) return 1 ;;
+      deny:?*)
+        _swiz_guard "git worktree $action" "git worktree list" "${decision#deny:}"
+        return $?
+        ;;
+    esac
+  fi
+  _swiz_guard "git worktree $action" "git worktree list" \
+    "Swiz could not verify this worktree change. Inspect the checkouts with \`git worktree list\`."
+}
 
 _swiz_trunk_mode_branch_change() {
   local arg flags
@@ -473,13 +488,6 @@ _swiz_trunk_mode_git_guard() {
       if _swiz_trunk_mode_branch_change "$@"; then
         _swiz_guard "git branch" "git switch $default_branch" \
           "Trunk mode keeps work on \`$default_branch\`; branch creation and reshaping are blocked. Continue with \`git switch $default_branch\`, or use \`git switch <existing-branch>\` for recovery." "$@"
-        return $?
-      fi
-      ;;
-    worktree)
-      if [[ "$1" == "add" ]]; then
-        _swiz_guard "git worktree add" "git switch $default_branch" \
-          "Trunk mode keeps work in the current working directory; \`git worktree add\` is blocked. Continue with \`git switch $default_branch\`." "$@"
         return $?
       fi
       ;;
@@ -887,21 +895,8 @@ git() {
   _swiz_check_disk_step "git" "$@" || return 1
   [[ -n "${SWIZ_BYPASS:-}" ]] && { command git "$@"; return $?; }
 
-  # Strip --trailer arguments (AI tools inject these to sign commits)
   local args=()
   local skip_next=false
-  for arg in "$@"; do
-    if $skip_next; then
-      skip_next=false
-      continue
-    fi
-    case "$arg" in
-      --trailer=*) continue ;;
-      --trailer) skip_next=true; continue ;;
-      *) args+=("$arg") ;;
-    esac
-  done
-  set -- "${args[@]}"
 
   # Identify the git subcommand after global options such as `-C <dir>`.
   # Iterate values directly: bash arrays are zero-based while zsh arrays are
@@ -913,7 +908,19 @@ git() {
   local skip_global_value=false
   local capture_git_context=false
   local git_cmd_args=()
-  for arg in "${args[@]}"; do
+  for arg in "$@"; do
+    # Keep trailer filtering out of global values, worktree paths and lock reasons.
+    if [[ -n "$git_cmd" && "$git_cmd" != "worktree" ]]; then
+      if $skip_next; then
+        skip_next=false
+        continue
+      fi
+      case "$arg" in
+        --trailer=*) continue ;;
+        --trailer) skip_next=true; continue ;;
+      esac
+    fi
+    args+=("$arg")
     if [[ -z "$git_cmd" ]]; then
       if $skip_global_value; then
         if $capture_git_context; then
@@ -952,7 +959,15 @@ git() {
     git_cmd_args+=("$arg")
   done
 
-  _swiz_trunk_mode_git_guard "$git_context_dir" "$git_cmd" "${git_cmd_args[@]}" && return 1
+  if [[ "$git_cmd" == "worktree" ]]; then
+    set -- "${git_cmd_args[@]}"
+    case "${1:-}:$#:${2:-}" in
+      remove:2:-h|remove:2:--help) ;;
+      add:*|remove:*) _swiz_worktree_guard "$1" "${args[@]}" && return 1 ;;
+    esac
+  else
+    _swiz_trunk_mode_git_guard "$git_context_dir" "$git_cmd" "${git_cmd_args[@]}" && return 1
+  fi
 
   # Block --no-verify on commit and push
   if [[ "$git_cmd" == "commit" || "$git_cmd" == "push" ]]; then

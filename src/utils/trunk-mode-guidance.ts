@@ -7,14 +7,20 @@ const worktreeRecovery =
   "Preview committed changes with `swiz worktree mainline <path>` before integrating them. " +
   "After integration, check whether the checkout can be removed with `swiz worktree remove <path>`."
 
-export function denyDisabledWorktreeCreation(): SwizHookOutput {
+export function disabledWorktreeGuidance(): { reason: string; summary: string } {
   const summary = "New Git worktrees are disabled for this project. Use the current checkout."
-  return preToolUseDenyWithSystemMessage(
-    `${summary}\n\n${worktreeRecovery}\n\n` +
+  return {
+    summary,
+    reason:
+      `${summary}\n\n${worktreeRecovery}\n\n` +
       "Use the target repository for these checks, preserving any git -C options. " +
       "Creating a worktree requires the project's explicit allow-worktrees opt-in.",
-    summary
-  )
+  }
+}
+
+export function denyDisabledWorktreeCreation(): SwizHookOutput {
+  const { reason, summary } = disabledWorktreeGuidance()
+  return preToolUseDenyWithSystemMessage(reason, summary)
 }
 
 /** Keep the visible summary and full denial aligned across trunk-mode gates. */

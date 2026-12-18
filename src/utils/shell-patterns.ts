@@ -364,12 +364,16 @@ function _parseGitInvocation(segment: string): _ParsedGitInvocation | null {
   if (wrapped) return { globalArgs: [], subcommand: wrapped.args[0]!, args: wrapped.args.slice(1) }
   const gitIndex = _commandStart(tokens, "git")
   if (gitIndex === null) return null
+  return parseGitArgv(tokens, gitIndex + 1)
+}
 
-  const subcommandIndex = _skipGitOpts(tokens, gitIndex + 1)
+/** Split Git's actual argv without interpreting quoted data as redirects or shell syntax. */
+export function parseGitArgv(tokens: string[], start = 0): ParsedGitInvocationTokens | null {
+  const subcommandIndex = _skipGitOpts(tokens, start)
   const subcommand = tokens[subcommandIndex]
   if (!subcommand) return null
   return {
-    globalArgs: tokens.slice(gitIndex + 1, subcommandIndex),
+    globalArgs: tokens.slice(start, subcommandIndex),
     subcommand,
     args: tokens.slice(subcommandIndex + 1),
   }
