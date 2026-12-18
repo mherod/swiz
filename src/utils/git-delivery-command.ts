@@ -16,17 +16,34 @@ export function isGitTransportCommand(value?: string): value is GitTransportComm
   return value === "fetch" || value === "ls-remote" || value === "pull" || value === "push"
 }
 
-type GitDeliveryCommand = { args: string[]; offline: boolean }
+type GithubDeliveryArgs = { args: string[]; account?: string; cwd?: string }
+type GitDeliveryCommand = GithubDeliveryArgs & { offline: boolean }
+
+/** Options belonging to the launcher, before the gh command or Git transport selector. */
+export function deliveryGithubArgs(args: string[]): GithubDeliveryArgs {
+  let account: string | undefined
+  let cwd: string | undefined
+  let index = 0
+  while (index < args.length) {
+    const option = args[index]
+    if (option === "--account") account = args[++index]
+    else if (option === "--cwd") cwd = args[++index]
+    else if (option !== "--incident-exit") break
+    index++
+  }
+  return { args: args.slice(index), account, cwd }
+}
 
 function wrappedGithubCommand(args: string[]): GitDeliveryCommand | null {
-  if (args[0] !== "gh" || !["--with-repo-account", "--with-active-account"].includes(args[1] ?? ""))
+  if (args[0] !== "gh") return null
+  const { args: command, account, cwd } = deliveryGithubArgs(args.slice(1))
+  if (!["--with-repo-account", "--with-active-account"].includes(command[0] ?? "")) return null
+  const index = command.indexOf("--")
+  const flags = command.slice(1, index)
+  if (index < 1 || flags.some((flag) => flag !== "--offline") || command[index + 1] !== "git")
     return null
-  const index = args.indexOf("--")
-  const flags = args.slice(2, index)
-  if (index < 2 || flags.some((flag) => flag !== "--offline") || args[index + 1] !== "git")
-    return null
-  return isGitTransportCommand(args[index + 2])
-    ? { args: args.slice(index + 2), offline: flags.includes("--offline") }
+  return isGitTransportCommand(command[index + 2])
+    ? { args: command.slice(index + 2), offline: flags.includes("--offline"), account, cwd }
     : null
 }
 

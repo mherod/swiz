@@ -108,6 +108,7 @@ test("a managed proxy denial never releases a saved credential or advances to an
 })
 
 test("Git can use its named saved credential during a connection cooldown", async () => {
+  process.env.GIT_COMMITTER_EMAIL = "42+other@users.noreply.github.com"
   recordGhIncident("GitHub connection failure", true)
   expect(await get(login)).toBe(`username=${login}\npassword=${token}\n\n`)
   await expect(get("other-user")).rejects.toThrow(/conflict|different|same/i)
@@ -171,6 +172,23 @@ test("an unrelated host never receives a GitHub credential", async () => {
   expect(getGhCallWindowStats().used).toBe(0)
 })
 
+test("the requested HTTPS path selects its scoped login on a second remote", async () => {
+  const remote = "https://github.com/team/fork.git"
+  await git("remote", "add", "fork", remote)
+  await git("config", `credential.${remote}.username`, "second")
+  await accounts({ [login]: { oauth_token: token }, second: { oauth_token: "fixture-second" } })
+  const requests: string[] = []
+  restore = installGithubFetchFixture("second", email, (url, init) => {
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-second")
+    requests.push(url.pathname)
+    return undefined
+  })
+  const input = "protocol=https\nhost=github.com\npath=team/fork.git\n\n"
+  expect(await githubCredential("get", input)).toBe("username=second\npassword=fixture-second\n\n")
+  expect(requests).toEqual(["/user", "/repos/team/fork"])
+  expect(await get()).toBe("quit=true\n\n")
+})
+
 test.each([
   "wrong login",
   "401",
@@ -189,7 +207,7 @@ test.each([
     throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })
   })
   await expect(get(login)).rejects.toThrow(
-    `GitHub did not verify the configured account ${login} for ${email}.`
+    `No verified pull access to github.com/org/example for ${login}.`
   )
   expect(namedRequests).toEqual(["/user"])
 })

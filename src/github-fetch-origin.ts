@@ -10,7 +10,6 @@ import {
 } from "./gh-call-window.ts"
 import type { FetchGuard } from "./github-fetch-process.ts"
 import {
-  effectiveCommitterEmail,
   githubCredentialHelper,
   githubRemoteHost,
   type IdentityOptions,
@@ -65,24 +64,6 @@ export async function configuredFetchOrigin(options: IdentityOptions): Promise<s
 }
 
 const LOGIN = /^[a-z\d][a-z\d-]*$/i
-
-function configuredLogin(
-  pin: string,
-  configured: string,
-  email: string,
-  host: string
-): string | undefined {
-  const noreply =
-    host === "github.com" && /^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$/i.exec(email)?.[1]
-  const logins = [pin, noreply, configured]
-    .filter((value): value is string => !!value)
-    .map((value) => value.toLowerCase())
-  if (logins.some((login) => !LOGIN.test(login)) || new Set(logins).size > 1)
-    throw new Error(
-      "The origin's credential username and the checkout's GitHub noreply identity must name the same valid account."
-    )
-  return pin || noreply ? logins[0] : undefined
-}
 
 async function matchesGitUrl(
   options: IdentityOptions,
@@ -151,8 +132,7 @@ async function fetchTransportConfig(options: IdentityOptions, origin: string, lo
 
 async function fetchBinding(options: IdentityOptions, origin: string, entry: FetchEntry) {
   const host = new URL(origin).hostname
-  const [email, pin, configured, directory] = await Promise.all([
-    effectiveCommitterEmail(options),
+  const [pin, configured, directory] = await Promise.all([
     // A generic credential.username must not act as an account pin for every host.
     configValue(options, [
       "-c",
@@ -165,8 +145,11 @@ async function fetchBinding(options: IdentityOptions, origin: string, entry: Fet
     configValue(options, ["config", "--get-urlmatch", "credential.username", origin]),
     configValue(options, ["rev-parse", "--absolute-git-dir"]),
   ])
-  const login = configuredLogin(pin, configured, email, host)
-  if (!login) return undefined
+  // Unpinned fetches go through normal repository access selection, even for noreply signers.
+  if (!pin) return undefined
+  const login = pin.toLowerCase()
+  if (!LOGIN.test(login) || login !== configured.toLowerCase())
+    throw new Error("Git's configured and selected credentials must name the same valid account.")
   const { helpers, headers } = await fetchTransportConfig(options, origin, login)
   if (headers.some((header) => /^\s*(?:proxy-)?authorization\s*:/im.test(header)))
     throw new Error("An HTTP authorization header overrides the configured Git fetch credential.")
@@ -175,9 +158,9 @@ async function fetchBinding(options: IdentityOptions, origin: string, entry: Fet
   if (entry !== "launcher" && (helpers.length !== 1 || helpers[0] !== githubCredentialHelper()))
     return undefined
   const binding = createHash("sha256")
-    .update(JSON.stringify([directory, origin, email, login]))
+    .update(JSON.stringify([directory, origin, login]))
     .digest("hex")
-  return { login, host, email, binding }
+  return { login, host, binding }
 }
 
 interface CredentialRequest {
@@ -249,7 +232,7 @@ export async function configuredOriginAccount(
 ): Promise<FetchAccount | undefined> {
   const identity = await fetchBinding(options, origin, entry)
   if (!identity) return undefined
-  const { login, host, email, binding } = identity
+  const { login, host, binding } = identity
   if (fields) checkCredentialRequest(fields, origin, login)
   const receipt = existingFetchTimeout(entry, binding, login, guard)
   const token = await savedFetchToken(host, login, options, receipt ? binding : undefined)
@@ -262,7 +245,8 @@ export async function configuredOriginAccount(
   }
   if (receipt) return { login, token, timedOut: true }
   try {
-    await verifyNamedFetchAccount({ host, email, login, token }, options)
+    const slug = new URL(origin).pathname.slice(1).replace(/(?:\.git)?\/?$/, "")
+    await verifyNamedFetchAccount({ host, login, token, slug }, options)
     return { login, token, timedOut: false }
   } catch (error) {
     if (!(error instanceof GithubIdentityTimeout) || !error.remote) throw error

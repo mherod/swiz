@@ -13,7 +13,12 @@ import { preToolUseDeny, runSwizHook } from "./SwizHook.ts"
 import { installGithubFetchFixture } from "./utils/github-auth-fixture.ts"
 
 const credentials = { host: "github.com", token: "fixture-credential" }
-const account = { ...credentials, login: "fixture", email: "test@example.com" }
+const account = {
+  ...credentials,
+  login: "fixture",
+  email: "test@example.com",
+  slug: "org/example",
+}
 let restoreFetch: (() => void) | undefined
 afterEach(() => {
   restoreFetch?.()
@@ -92,7 +97,7 @@ test("a proxy refusal takes priority over apparent quota and prevents credential
   const requests: string[] = []
   restoreFetch = installGithubFetchFixture(undefined, undefined, (url) => {
     requests.push(url.pathname)
-    if (url.pathname === "/user/emails")
+    if (url.pathname === "/repos/org/example")
       return Response.json(
         { message: "rate limit exceeded" },
         {
@@ -109,7 +114,7 @@ test("a proxy refusal takes priority over apparent quota and prevents credential
   await expect(verifyNamedFetchAccount(account, { cwd: import.meta.dir })).rejects.toThrow(
     GithubNetworkError
   )
-  expect(requests).toEqual(["/user", "/user/emails"])
+  expect(requests).toEqual(["/user", "/repos/org/example"])
   expect(getGhCallWindowStats().incident).toBeUndefined()
   expect((await requestGithub(credentials, "user")).response.status).toBe(200)
 })

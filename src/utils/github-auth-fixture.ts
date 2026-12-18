@@ -18,6 +18,17 @@ fi
 `
 }
 
+function repositoryGrant(url: URL, method = "GET") {
+  if (url.origin !== "https://api.github.com" || method !== "GET") return undefined
+  const repo = url.pathname.match(/^\/repos\/([\w.-]+)\/([\w.-]+)$/)
+  if (!repo) return undefined
+  return Response.json({
+    full_name: `${repo[1]}/${repo[2]}`,
+    owner: { login: repo[1], type: "User", id: 1 },
+    permissions: { pull: true, push: true, triage: true },
+  })
+}
+
 /** Restrict a test's GitHub traffic to fixture responses, while preserving loopback daemon calls. */
 export function installGithubFetchFixture(
   login = "fixture",
@@ -30,13 +41,14 @@ export function installGithubFetchFixture(
     init?: RequestInit
   ): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : input)
-    if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return original(input, init)
+    if (["127.0.0.1", "localhost"].includes(url.hostname)) return original(input, init)
     const custom = await respond?.(url, init)
     if (custom) return custom
-    if (url.origin === "https://api.github.com" && url.pathname === "/user")
-      return Response.json({ login, id: 1 })
-    if (url.origin === "https://api.github.com" && url.pathname === "/user/emails")
-      return Response.json([{ email, verified: true }])
+    const endpoint = url.origin === "https://api.github.com" ? url.pathname : undefined
+    if (endpoint === "/user") return Response.json({ login, id: 1 })
+    if (endpoint === "/user/emails") return Response.json([{ email, verified: true }])
+    const grant = repositoryGrant(url, init?.method)
+    if (grant) return grant
     throw new Error("Unexpected GitHub fixture request")
   }
   globalThis.fetch = Object.assign(fixture, { preconnect: original.preconnect })

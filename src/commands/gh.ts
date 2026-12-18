@@ -13,6 +13,7 @@ import {
   githubIdentities,
 } from "../github-identity.ts"
 import { githubTokenName } from "../github-identity-probe.ts"
+import { accountArgument } from "../github-repository-access.ts"
 import type { Command } from "../types.ts"
 
 const signingArgumentCounts = new Map([
@@ -40,22 +41,28 @@ async function runGithubOperation(
   process.exitCode = await runGhPassthrough(args, { cwd, env: account.environment() })
 }
 
-function validateArguments(args: string[]): number | undefined {
+function validateArguments(args: string[], login?: string): boolean {
   if (!args.length || args[0] === "auth")
     throw new Error("Use swiz gh <command> and manage saved logins with gh auth directly.")
   const expectedCount = signingArgumentCounts.get(args[0]!)
   if (expectedCount !== undefined && args.length !== expectedCount)
     throw new Error("Unexpected identity/signing arguments.")
-  return expectedCount
+  const signing = expectedCount !== undefined && args[0] !== "--identity"
+  if (signing && login) throw new Error("--account cannot override commit signing.")
+  return signing
 }
 
 export const ghCommand: Command = {
   name: "gh",
-  description: "Access GitHub over HTTPS with the account verified for this checkout's Git email",
+  description: "Access GitHub with an account verified for the target repository",
   usage:
-    "swiz gh [--identity | --enable-offline-signing | --check-signing | --verify-signature SHA | <gh arguments>]",
+    "swiz gh [--account LOGIN] [--identity | --enable-offline-signing | --check-signing | --verify-signature SHA | <gh arguments>]",
   passthroughOptions: true,
   options: [
+    {
+      flags: "--account <LOGIN>",
+      description: "Require this verified login for the repository operation",
+    },
     {
       flags: "--enable-offline-signing",
       description:
@@ -63,7 +70,7 @@ export const ghCommand: Command = {
     },
     {
       flags: "--identity",
-      description: "Show the verified host, account and effective committer email",
+      description: "Show verified repository access and the separate Git committer email",
     },
     {
       flags: "--check-signing",
@@ -74,9 +81,15 @@ export const ghCommand: Command = {
       description: "Verify an exact commit against the account's uploaded keys",
     },
   ],
-  async run(args) {
-    const options = { cwd: process.cwd(), signal: AbortSignal.timeout(25_000) }
-    const expectedCount = validateArguments(args)
+  async run(input) {
+    const { args, account: login } = accountArgument(input)
+    const signing = validateArguments(args, login)
+    const options = {
+      cwd: process.cwd(),
+      signal: AbortSignal.timeout(25_000),
+      account: login,
+      signing,
+    }
     if (isLocalGhCommand(args)) {
       reserveGhCall()
       process.exitCode = await runGhPassthrough(args, {
@@ -93,10 +106,16 @@ export const ghCommand: Command = {
       return
     }
     assertGhCallAvailable()
-    const account = await githubIdentities.resolve(expectedCount === undefined ? args : [], options)
-    if (args[0] === "--identity") {
+    const identity = args[0] === "--identity"
+    const account = await githubIdentities.resolve(signing || identity ? [] : args, options)
+    if (identity) {
       console.log(
-        JSON.stringify({ host: account.host, login: account.login, email: account.email })
+        JSON.stringify({
+          host: account.host,
+          login: account.login,
+          email: account.email,
+          repo: account.repository?.slug,
+        })
       )
       return
     }

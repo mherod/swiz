@@ -5,6 +5,7 @@ import pretool from "../hooks/pretooluse-github-identity.ts"
 import { abortGhCall, recordGhIncident } from "./gh-call-window.ts"
 import * as gitHelpers from "./git-helpers.ts"
 import { githubCredential } from "./github-credential.ts"
+import { githubTransportTargets } from "./github-git-transport.ts"
 import { githubInvocations, unverifiedIdentityResponse } from "./github-hook-identity.ts"
 import { githubIdentities } from "./github-identity.ts"
 import { GithubIdentityTimeout } from "./github-identity-probe.ts"
@@ -41,6 +42,69 @@ beforeEach(async () => {
   lookup = spyOn(githubIdentities, "resolve").mockImplementation(async () => abortGhCall())
 })
 afterEach(() => lookup.mockRestore())
+
+test("follows the effective fetch and push destinations, including the default push remote", async () => {
+  const upstream = "https://github.com/team/upstream.git"
+  const pushUrl = "https://github.com/wren/fork.git"
+  await git("remote", "set-url", "origin", https)
+  await git("remote", "set-url", "--push", "origin", pushUrl)
+  await git("remote", "add", "upstream", upstream)
+  await git("config", "remote.pushDefault", "upstream")
+  for (const [command, args, url] of [
+    ["fetch", ["origin"], https],
+    ["ls-remote", ["--heads", "upstream"], upstream],
+    ["push", ["origin", "main"], pushUrl],
+    ["push", [], upstream],
+  ] as const) {
+    const target = await githubTransportTargets({ command, args: [...args] }, { cwd })
+    expect(target).toEqual({ ssh: false, urls: [url] })
+  }
+  await check("git push origin main")
+  expect(lookup).toHaveBeenCalledWith(
+    [],
+    expect.objectContaining({ remote: pushUrl, permission: "push" })
+  )
+  lookup.mockClear()
+  await check(`${launcher} gh --cwd . --account wren --preflight --push-remote origin`)
+  expect(lookup).toHaveBeenCalledWith(
+    [],
+    expect.objectContaining({ account: "wren", cwd, remote: pushUrl, permission: "push" })
+  )
+  lookup.mockClear()
+  await check("swiz push-wait --cwd . upstream main")
+  expect(lookup).toHaveBeenCalledWith(
+    [],
+    expect.objectContaining({ cwd, remote: upstream, permission: "push" })
+  )
+})
+
+test("local Git destinations do not inherit the checkout's GitHub identity", async () => {
+  await git("remote", "set-url", "origin", https)
+  const response = await check("git fetch ../peer")
+  expect(response.hookSpecificOutput?.permissionDecision).not.toBe("deny")
+  expect(lookup).not.toHaveBeenCalled()
+})
+
+test("an online preflight verifies push access even for an SSH fork", async () => {
+  await check(`${launcher} gh --preflight --push-remote origin`)
+  expect(lookup).toHaveBeenCalledWith(
+    [],
+    expect.objectContaining({ remote: ssh, permission: "push" })
+  )
+})
+
+test("a scoped delivery launcher retains its account through Git and safety checks", () => {
+  const scoped = `${launcher} gh --account auk --with-repo-account -- git`
+  const [fetch] = githubInvocations(`${scoped} ls-remote --heads origin`, cwd)
+  expect(fetch?.options.account).toBe("auk")
+  expect(fetch?.transport?.command).toBe("ls-remote")
+  expect(isGitPushCommand(`${scoped} push origin main`)).toBe(true)
+  expect(hasUnsafeGitPushForceFlag(`${scoped} push --force origin main`)).toBe(true)
+  const [read] = githubInvocations("swiz gh --account wren pr list -R team/docs", cwd)
+  expect(read?.options.account).toBe("wren")
+  expect(read?.args).toEqual(["pr", "list", "-R", "team/docs"])
+  expect(githubInvocations("swiz gh --account wren --identity", cwd)).toEqual([])
+})
 
 test("post-tool keeps the committed SHA and reports missing signature verification", async () => {
   const sha = "a".repeat(40)

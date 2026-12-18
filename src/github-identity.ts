@@ -5,6 +5,7 @@ import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parse as parseYaml } from "yaml"
 import { z } from "zod"
+import { githubApiTarget } from "./gh-api-flags.ts"
 import { GhCallLimitReached, reserveGhCall } from "./gh-call-window.ts"
 import { GithubConnectionError } from "./github-http.ts"
 import {
@@ -17,16 +18,34 @@ import {
   runIdentityCommand,
 } from "./github-identity-probe.ts"
 import { GithubNetworkError } from "./github-network.ts"
+import {
+  type GithubPermission,
+  GithubRepositoryAccessError,
+  type RepositoryAccess,
+  repositoryAccess,
+  repositoryOperand,
+  repositoryRank,
+} from "./github-repository-access.ts"
 import { type SpawnWithTimeoutResult, spawnWithTimeout } from "./utils/process-utils.ts"
 import { quotePosixShellArg } from "./utils/shell-patterns.ts"
 
-export { type IdentityEnvironment, type IdentityRunner, runIdentityCommand }
+export {
+  GithubRepositoryAccessError,
+  type IdentityEnvironment,
+  type IdentityRunner,
+  runIdentityCommand,
+}
 export interface IdentityOptions {
   cwd: string
   env?: IdentityEnvironment
   signal?: AbortSignal
   gitArgs?: string[]
   refresh?: boolean
+  /** Only signing verification binds an account to the effective committer. */
+  signing?: boolean
+  account?: string
+  remote?: string
+  permission?: GithubPermission
 }
 
 export function identityCommandOutput(result: SpawnWithTimeoutResult, label: string): string {
@@ -49,7 +68,9 @@ export function cleanGithubEnvironment(env: IdentityEnvironment): IdentityEnviro
 export interface GithubAccount {
   host: string
   login: string
+  id?: number
   email: string
+  repository?: RepositoryAccess
   /** Keep credentials in a closure; serializing this object cannot expose them. */
   environment(base?: IdentityEnvironment): IdentityEnvironment
   api<T>(endpoint: string, signal?: AbortSignal): Promise<T>
@@ -133,24 +154,24 @@ export async function effectiveCommitterEmail(
 
 function hostFromApiUrl(args: string[]): string | undefined {
   if (args[0] !== "api") return undefined
-  const url = args.find((arg) => arg.startsWith("https://"))
-  const host = url && hostFromRepository(url)
+  const url = githubApiTarget(args)?.endpoint
+  const host = url?.startsWith("https://") ? hostFromRepository(url) : undefined
   if (host?.startsWith("api.") && (host === "api.github.com" || host.endsWith(".ghe.com")))
     return host.slice(4)
   return host
 }
 
 /** Resolve the destination before selecting any token, including explicit Enterprise hosts. */
-function requestedHost(args: string[], env: IdentityEnvironment): string | undefined {
+function requestedDestination(args: string[], env: IdentityEnvironment) {
   validateGithubArguments(args)
   const explicit = argumentValue(args, ["--hostname"]) ?? env.GH_HOST
-  const repository = argumentValue(args, ["--repo", "-R"]) ?? env.GH_REPO
+  const repository = argumentValue(args, ["--repo", "-R"]) ?? repositoryOperand(args) ?? env.GH_REPO
   const requested = repository ? hostFromRepository(repository) : undefined
   const apiHost = hostFromApiUrl(args)
   const hosts = [explicit && hostname(explicit), requested, apiHost].filter(Boolean) as string[]
   if (new Set(hosts).size > 1)
     throw new Error("GitHub command specifies conflicting destination hosts.")
-  return hosts[0]
+  return { host: hosts[0], repository }
 }
 
 async function sshHostname(
@@ -181,25 +202,55 @@ async function repositoryOrigin(
   return remote.exitCode === 0 ? remote.stdout.trim() : undefined
 }
 
-export async function githubHost(
-  args: string[],
+async function originDestination(
+  requested: { host?: string; repository?: string },
   options: IdentityOptions,
-  run: IdentityRunner = runIdentityCommand
-): Promise<string> {
-  const env = options.env ?? process.env
-  const requested = requestedHost(args, env)
-  if (requested) return requested
+  run: IdentityRunner
+) {
   const remote = await repositoryOrigin(options, run)
-  if (!remote) return "github.com"
+  if (!remote) return { host: requested.host ?? "github.com", repository: requested.repository }
   const host = hostFromRepository(remote)
   if (!host)
     throw new Error(
       "Cannot determine a GitHub host from origin. Specify --hostname or a host-qualified --repo."
     )
-  if (remote.includes("@") && !remote.startsWith("https:")) {
-    return sshHostname(host, options, run)
+  const actual = remote.includes("@") ? await sshHostname(host, options, run) : host
+  const destination = requested.host ?? actual
+  const repository = requested.repository ?? (destination === actual ? remote : undefined)
+  return { host: destination, repository }
+}
+
+async function githubDestination(
+  args: string[],
+  options: IdentityOptions,
+  run: IdentityRunner
+): Promise<{ host: string; repository?: string }> {
+  const env = options.env ?? process.env
+  if (options.remote) {
+    const host = await githubRemoteHost(options.remote, options, run)
+    if (!host) throw new Error("Cannot verify the GitHub destination of the Git operation.")
+    return { host, repository: options.remote }
   }
-  return host
+  const requested = requestedDestination(args, env)
+  const { host, repository } = requested
+  if (host && (repository || options.signing)) return { host, repository }
+  return await originDestination(requested, options, run)
+}
+
+async function destinationAccess(args: string[], options: IdentityOptions, run: IdentityRunner) {
+  const { host, repository: base } = await githubDestination(args, options, run)
+  const repository = options.signing
+    ? undefined
+    : await repositoryAccess(host, args, base, options, run)
+  return { host, repository }
+}
+
+export async function githubHost(
+  args: string[],
+  options: IdentityOptions,
+  run: IdentityRunner = runIdentityCommand
+): Promise<string> {
+  return (await githubDestination(args, options, run)).host
 }
 
 function githubConfigDirectory(env: IdentityEnvironment): string {
@@ -328,14 +379,28 @@ interface AccountCandidate {
 }
 interface SelectedCandidate extends AccountCandidate {
   login: string
+  id: number
+  rank: number
 }
 interface SelectionContext {
   host: string
   email: string
+  repository?: RepositoryAccess
   base: IdentityEnvironment
   clean: IdentityEnvironment
   verifiedKeyResponses: Map<string, z.infer<typeof emailKeySchema>[]>
   execute(args: string[], env?: IdentityEnvironment): Promise<SpawnWithTimeoutResult>
+}
+
+function includeEnvironmentTokens(ctx: SelectionContext, candidates: (AccountCandidate | null)[]) {
+  const publicHost = githubTokenName(ctx.host) === "GH_TOKEN"
+  const names = publicHost ? TOKEN_NAMES.slice(0, 2) : TOKEN_NAMES.slice(2)
+  const useAmbient = !ctx.repository?.login || !candidates.some(Boolean)
+  if (useAmbient && (ctx.host === "github.com" || ctx.base.GH_HOST === ctx.host)) {
+    for (const name of names) {
+      if (ctx.base[name]) candidates.unshift({ token: ctx.base[name]! })
+    }
+  }
 }
 
 async function accountCandidates(ctx: SelectionContext): Promise<AccountCandidate[]> {
@@ -351,6 +416,7 @@ async function accountCandidates(ctx: SelectionContext): Promise<AccountCandidat
   }
   const candidates = await Promise.all(
     accounts.map(async ({ login, token: savedToken }): Promise<AccountCandidate | null> => {
+      if (ctx.repository?.login && login.toLowerCase() !== ctx.repository.login) return null
       if (savedToken) return { login, token: savedToken }
       const token = await ctx.execute(["auth", "token", "--hostname", ctx.host, "--user", login])
       return token.exitCode === 0 && token.stdout.trim()
@@ -358,16 +424,10 @@ async function accountCandidates(ctx: SelectionContext): Promise<AccountCandidat
         : null
     })
   )
-  const publicHost = githubTokenName(ctx.host) === "GH_TOKEN"
-  const names = publicHost ? TOKEN_NAMES.slice(0, 2) : TOKEN_NAMES.slice(2)
-  for (const name of names)
-    if (ctx.base[name] && (publicHost || ctx.base.GH_HOST === ctx.host))
-      candidates.push({ token: ctx.base[name]! })
-  return [
-    ...new Map(
-      candidates.filter((item) => item !== null).map((item) => [item.token, item])
-    ).values(),
-  ]
+  includeEnvironmentTokens(ctx, candidates)
+  // Preserve the saved login check when a token is also present in the environment.
+  const available = candidates.filter((item) => item !== null)
+  return [...new Map(available.map((item) => [item.token, item])).values()]
 }
 
 async function candidateEmailMatches(
@@ -399,29 +459,93 @@ async function candidateEmailMatches(
   return matches
 }
 
+async function matchRepository(
+  ctx: SelectionContext,
+  target: RepositoryAccess,
+  account: Required<AccountCandidate> & { id: number },
+  env: IdentityEnvironment
+): Promise<SelectedCandidate | null> {
+  if (target.login && target.login !== account.login.toLowerCase()) return null
+  const result = await ctx.execute(["api", "--hostname", ctx.host, `repos/${target.slug}`], env)
+  if (result.exitCode !== 0) {
+    if (/\bHTTP 404\b/.test(result.stderr)) return null
+    throw new GithubRepositoryAccessError(
+      `Could not verify ${target.permission} access to ${ctx.host}/${target.slug} for ${account.login}.`
+    )
+  }
+  const rank = repositoryRank(target, account.login, result.stdout, account.id)
+  return rank === undefined ? null : { ...account, rank }
+}
+
+function verifiedProfile(candidate: AccountCandidate, result: SpawnWithTimeoutResult) {
+  if (result.exitCode !== 0) return null
+  try {
+    const user = profileSchema.parse(JSON.parse(result.stdout))
+    if (!candidate.login || user.login.toLowerCase() === candidate.login.toLowerCase()) return user
+  } catch {
+    // A missing or invalid profile cannot identify a credential.
+  }
+  return null
+}
+
+function isProbeFailure(error: Error): boolean {
+  return (
+    error instanceof GhCallLimitReached ||
+    error instanceof GithubIdentityTimeout ||
+    error instanceof GithubNetworkError ||
+    error instanceof GithubConnectionError
+  )
+}
+
 async function matchCandidate(
   ctx: SelectionContext,
   candidate: AccountCandidate
 ): Promise<SelectedCandidate | null> {
   const env = { ...ctx.clean, [githubTokenName(ctx.host)]: candidate.token }
   const profile = await ctx.execute(["api", "--hostname", ctx.host, "user"], env)
-  if (profile.exitCode !== 0) return null
-  try {
-    const user = profileSchema.parse(JSON.parse(profile.stdout))
-    if (candidate.login && user.login.toLowerCase() !== candidate.login.toLowerCase()) return null
-    return (await candidateEmailMatches(ctx, user, env))
-      ? { ...candidate, login: user.login }
-      : null
-  } catch (error) {
-    if (
-      error instanceof GhCallLimitReached ||
-      error instanceof GithubIdentityTimeout ||
-      error instanceof GithubNetworkError ||
-      error instanceof GithubConnectionError
-    )
-      throw error
+  const user = verifiedProfile(candidate, profile)
+  if (!user) {
+    if (ctx.repository && !ctx.repository.login)
+      throw new GithubRepositoryAccessError(
+        `Could not verify an authenticated account for ${ctx.host}/${ctx.repository.slug}.`
+      )
     return null
   }
+  const account = { token: candidate.token, login: user.login, id: user.id }
+  if (ctx.repository) return matchRepository(ctx, ctx.repository, account, env)
+  try {
+    return (await candidateEmailMatches(ctx, user, env)) ? { ...account, rank: 0 } : null
+  } catch (error) {
+    if (error instanceof Error && isProbeFailure(error)) throw error
+    return null
+  }
+}
+
+async function selectionInputs(args: string[], options: IdentityOptions, probe: IdentityRunner) {
+  const env = options.env ?? process.env
+  const config = githubConfigDirectory(env)
+  const [{ host, repository }, committer, modified] = await Promise.all([
+    destinationAccess(args, options, probe),
+    effectiveCommitterEmail(options, probe).catch((error: Error) => error),
+    stat(join(config, "hosts.yml"))
+      .then((value) => value.mtimeMs)
+      .catch(() => 0),
+  ])
+  checkIdentitySignal(options.signal)
+  if (!repository && committer instanceof Error) throw committer
+  const email = typeof committer === "string" ? committer : ""
+  const key = JSON.stringify([
+    host,
+    email,
+    repository,
+    options.cwd,
+    config,
+    modified,
+    TOKEN_NAMES.map((name) => Bun.hash(env[name] ?? "").toString()),
+    env.GH_HOST,
+    env.PATH,
+  ])
+  return { host, email, repository, key }
 }
 
 interface CacheEntry {
@@ -439,26 +563,10 @@ export class GithubIdentityResolver {
 
   async resolve(args: string[], options: IdentityOptions): Promise<GithubAccount> {
     const probe = createGithubIdentityProbe(this.run)
-    const [host, email] = await Promise.all([
-      githubHost(args, options, probe),
-      effectiveCommitterEmail(options, probe),
-    ])
-    const env = options.env ?? process.env
-    const config = githubConfigDirectory(env)
-    const modified = await stat(join(config, "hosts.yml"))
-      .then((value) => value.mtimeMs)
-      .catch(() => 0)
-    const key = JSON.stringify([
-      host,
-      email,
-      config,
-      modified,
-      TOKEN_NAMES.map((name) => Bun.hash(env[name] ?? "").toString()),
-      env.PATH,
-    ])
+    const { host, email, repository, key } = await selectionInputs(args, options, probe)
     const cached = this.cache.get(key)
     if (!options.refresh && cached && cached.expires > Date.now()) return cached.account
-    const account = this.select(host, email, options, probe)
+    const account = this.select(host, email, options, probe, repository)
     this.cache.set(key, { expires: Date.now() + 60_000, account })
     if (this.cache.size > 128) this.cache.delete(this.cache.keys().next().value!)
     try {
@@ -477,13 +585,15 @@ export class GithubIdentityResolver {
     host: string,
     email: string,
     options: IdentityOptions,
-    probe: IdentityRunner
+    probe: IdentityRunner,
+    repository?: RepositoryAccess
   ): Promise<GithubAccount> {
     const base = options.env ?? process.env
     const clean = { ...cleanGithubEnvironment(base), GH_HOST: host }
     const ctx: SelectionContext = {
       host,
       email,
+      repository,
       base,
       clean,
       execute: (args, env = clean) =>
@@ -492,14 +602,23 @@ export class GithubIdentityResolver {
     }
     const candidates = await accountCandidates(ctx)
     const matches = await Promise.all(candidates.map((candidate) => matchCandidate(ctx, candidate)))
+    const best = Math.max(...matches.map((account) => account?.rank ?? -1))
     const accounts = [
       ...new Map(
         matches
-          .filter((candidate) => candidate !== null)
+          .filter((candidate): candidate is SelectedCandidate => candidate?.rank === best)
           .map((candidate) => [candidate.login.toLowerCase(), candidate])
       ).values(),
     ]
     checkIdentitySignal(options.signal)
+    if (repository && accounts.length !== 1) {
+      const target = `${host}/${repository.slug}`
+      throw new GithubRepositoryAccessError(
+        accounts.length
+          ? `Ambiguous GitHub accounts for ${target}. Use swiz gh --account LOGIN or configure the credential username for this URL.`
+          : `No verified ${repository.permission} access to ${target} for ${repository.login ?? "any authenticated account"}.`
+      )
+    }
     if (accounts.length !== 1)
       throw new Error(
         accounts.length
@@ -517,7 +636,9 @@ export class GithubIdentityResolver {
     return {
       host,
       email,
+      repository,
       login: selected.login,
+      id: selected.id,
       environment,
       api: async <T>(endpoint: string, signal?: AbortSignal): Promise<T> => {
         const keys = selectedKeys
@@ -552,7 +673,7 @@ export const githubIdentities = new GithubIdentityResolver()
 
 export interface NamedFetchAccount {
   host: string
-  email: string
+  slug: string
   login: string
   token: string
 }
@@ -602,6 +723,8 @@ export async function verifyNamedFetchAccount(
   const match = await matchCandidate(
     {
       ...account,
+      email: "",
+      repository: { slug: account.slug, permission: "pull", login: account.login },
       base,
       clean,
       verifiedKeyResponses: new Map(),
@@ -619,7 +742,7 @@ export async function verifyNamedFetchAccount(
   )
   if (!match)
     throw new Error(
-      `GitHub did not verify the configured account ${account.login} for ${account.email}. Check the origin's credential username and the checkout's committer email.`
+      `GitHub did not verify the configured account ${account.login} for ${account.host}/${account.slug}. Check the origin's credential username and repository access.`
     )
 }
 
@@ -642,8 +765,19 @@ export async function verifyDirectGithubAccount(
   )
   if (result.exitCode !== 0 || result.stdout.trim().toLowerCase() !== account.login.toLowerCase())
     throw new Error(
-      `Plain gh is not verified as ${account.host}/${account.login} for ${account.email}. Retry this command as swiz gh with the same arguments; it selects the matching account automatically.`
+      `Plain gh is not verified as ${account.host}/${account.login} for ${account.repository?.slug ?? account.email}. Retry this command as swiz gh with the same arguments; it selects the matching account automatically.`
     )
+  if (account.repository) {
+    const repo = await createGithubIdentityProbe(run, true)(
+      ["gh", "api", "--hostname", account.host, `repos/${account.repository.slug}`],
+      { cwd: options.cwd, env, signal: options.signal }
+    )
+    if (
+      repo.exitCode !== 0 ||
+      repositoryRank(account.repository, account.login, repo.stdout, account.id) === undefined
+    )
+      throw new Error("Plain gh lacks verified repository access. Retry with swiz gh.")
+  }
 }
 
 /** Prepare one gh subprocess. Charge it after identity discovery, which counts its own calls. */
@@ -665,7 +799,7 @@ export async function githubEnvironment(
 
 export async function githubIdentityCacheKey(args: string[], cwd: string): Promise<string> {
   const account = await githubIdentities.resolve(args, { cwd, signal: AbortSignal.timeout(4_000) })
-  return JSON.stringify([account.host, account.login, account.email])
+  return JSON.stringify([account.host, account.login, account.email, account.repository?.slug])
 }
 
 /** Back up the owning config before changing repository settings; never touch managed hooks. */
@@ -742,7 +876,7 @@ export async function updateRepositoryGitConfig(
   }
 }
 
-/** Host-specific helper reselects by email on every Git invocation, including linked worktrees. */
+/** The helper verifies access for each requested Git destination, including linked worktrees. */
 export function githubCredentialHelper(): string {
   const entry = fileURLToPath(new URL("./github-credential.ts", import.meta.url))
   return `!${quotePosixShellArg(process.execPath)} ${quotePosixShellArg(entry)}`
@@ -761,16 +895,23 @@ export async function configureGithubCredentialHelper(
       env: options.env ?? process.env,
       signal: options.signal,
     })
-  const existing = await command(["--local", "--get-all", key])
-  if (existing.exitCode === 0 && existing.stdout.trim() === helper) return false
-  if (![0, 1].includes(existing.exitCode ?? -1))
-    identityCommandOutput(existing, "Read repository credential helper")
+  const pathKey = `credential.https://${account.host}.useHttpPath`
+  const [existing, paths] = await Promise.all([
+    command(["--local", "--get-all", key]),
+    command(["--local", "--bool", "--get", pathKey]),
+  ])
+  for (const result of [existing, paths]) {
+    if (![0, 1].includes(result.exitCode ?? -1))
+      identityCommandOutput(result, "Read repository credential helper")
+  }
+  if (existing.stdout.trim() === helper && paths.stdout.trim() === "true") return false
   await updateRepositoryGitConfig(
     options,
     run,
     [
       ["--replace-all", key, ""],
       ["--add", key, helper],
+      ["--replace-all", pathKey, "true"],
     ],
     "Configure repository host credential helper"
   )

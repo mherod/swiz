@@ -54,7 +54,7 @@ async function checkResult(
   signal: AbortSignal
 ): Promise<SwizHookOutput> {
   if (target.kind === "config") githubIdentities.clear()
-  const options = { ...target.options, signal }
+  const options = { ...target.options, signal, signing: target.kind === "commit" }
   if (target.repositoryOnly && !(await isGithubRepository(options))) return {}
   if (target.explicitSigning && !expected && sha && (await offlineSigningEnrolled(options))) {
     const commit = await verifyOfflineCommit(options, sha)
@@ -69,7 +69,7 @@ async function checkResult(
     await configureGithubCredentialHelper(account, options)
     return buildContextHookOutput(
       "PostToolUse",
-      `Git identity updated: ${account.email} → ${account.host}/${account.login}. Repository credentials and subsequent Swiz GitHub calls now use this account.`,
+      `Git identity updated. Verified repository access as ${account.host}/${account.login}. Commit signing is checked separately.`,
       { rephrase: false }
     )
   }

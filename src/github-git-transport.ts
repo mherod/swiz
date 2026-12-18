@@ -1,4 +1,4 @@
-import { parseRemoteUrl } from "./git-helpers.ts"
+import { parseRemoteUrl } from "./git/remote-url.ts"
 import {
   githubRemoteHost,
   type IdentityOptions,
@@ -11,6 +11,7 @@ export interface GitTransport {
   command: GitTransportCommand
   args: string[]
   offline?: boolean
+  preflight?: boolean
 }
 
 // Only select SSH for unambiguous single-destination operations. Git can change or
@@ -36,6 +37,12 @@ const SIMPLE_FLAGS = new Set([
   "--refs",
   "--exit-code",
   "--ff-only",
+  "--no-ff",
+  "--rebase",
+  "--no-rebase",
+  "--delete",
+  "--follow-tags",
+  "--mirror",
   "--no-recurse-submodules",
   "--no-write-fetch-head",
   "--force",
@@ -49,10 +56,10 @@ function remoteOperand(args: string[]): string | undefined {
   for (const arg of args) {
     if (arg === "--" && options) options = false
     else if (options && arg.startsWith("-")) {
-      if (!SIMPLE_FLAGS.has(arg)) return undefined
+      if (!SIMPLE_FLAGS.has(arg) && !arg.startsWith("--force-with-lease=")) return undefined
     } else operand ??= arg
   }
-  return operand
+  return operand ?? ""
 }
 
 function transportGit(options: IdentityOptions, args: string[]) {
@@ -85,18 +92,39 @@ async function explicitPushUrl(url: string, options: IdentityOptions): Promise<s
   return rewritten
 }
 
-async function transportUrls(request: GitTransport, options: IdentityOptions): Promise<string[]> {
-  const remote = remoteOperand(request.args)
-  if (!remote || /[\s$`]/.test(remote)) return []
-  const git = (args: string[]) => transportGit(options, args)
-  const flags = request.command === "push" ? ["--push", "--all"] : []
-  let result = await git(["remote", "get-url", ...flags, "--", remote])
-  if (result.exitCode !== 0 && parseRemoteUrl(remote)) {
-    const pushUrl = request.command === "push" && (await explicitPushUrl(remote, options))
-    if (pushUrl) return [pushUrl]
-    result = await git(["ls-remote", "--get-url", "--", remote])
+async function defaultRemote(request: GitTransport, options: IdentityOptions): Promise<string> {
+  const branch = await transportGit(options, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+  const name = branch.exitCode === 0 ? branch.stdout.trim() : undefined
+  const keys: string[] = []
+  if (request.command === "push") {
+    if (name) keys.push(`branch.${name}.pushRemote`)
+    keys.push("remote.pushDefault")
   }
-  if (result.exitCode !== 0) return []
+  if (name) keys.push(`branch.${name}.remote`)
+  for (const key of keys) {
+    const result = await transportGit(options, ["config", "--get", key])
+    if (result.exitCode !== 1) return identityCommandOutput(result, "Resolve Git remote")
+  }
+  const remotes = identityCommandOutput(await transportGit(options, ["remote"]), "List Git remotes")
+  return remotes && !remotes.includes("\n") ? remotes : "origin"
+}
+
+async function directTransportUrls(remote: string, push: boolean, options: IdentityOptions) {
+  const pushUrl = push && (await explicitPushUrl(remote, options))
+  if (pushUrl) return [pushUrl]
+  const result = await transportGit(options, ["ls-remote", "--get-url", "--", remote])
+  return [identityCommandOutput(result, "Resolve Git transport")].filter(Boolean)
+}
+
+async function transportUrls(request: GitTransport, options: IdentityOptions): Promise<string[]> {
+  const operand = remoteOperand(request.args)
+  if (operand === undefined || /[\s$`]/.test(operand)) return []
+  const remote = operand || (await defaultRemote(request, options))
+  const push = request.command === "push"
+  const flags = push ? ["--push", "--all"] : []
+  const result = await transportGit(options, ["remote", "get-url", ...flags, "--", remote])
+  if (result.exitCode !== 0 && !result.aborted && !result.timedOut)
+    return directTransportUrls(remote, push, options)
   return identityCommandOutput(result, "Resolve Git transport").split("\n").filter(Boolean)
 }
 
@@ -115,6 +143,10 @@ export async function usesGithubSsh(
   options: IdentityOptions
 ): Promise<boolean> {
   const urls = await transportUrls(request, options)
+  return await checkSsh(request, options, urls)
+}
+
+async function checkSsh(request: GitTransport, options: IdentityOptions, urls: string[]) {
   const ssh = await Promise.all(urls.map((url) => sshDestination(url, options)))
   if (ssh.length && ssh.every(Boolean)) return true
   if (request.offline) {
@@ -137,4 +169,27 @@ export async function usesGithubSsh(
     )
   }
   return false
+}
+
+/** Verify each effective HTTPS destination separately, including pushurl and insteadOf. */
+export async function githubTransportTargets(
+  request: GitTransport,
+  options: IdentityOptions
+): Promise<{ ssh: boolean; urls: string[] }> {
+  const urls = await transportUrls(request, options)
+  const ssh = await checkSsh(request, options, urls)
+  if (request.preflight) {
+    const [url, other] = [...new Set(urls)]
+    if (!url || other || !(await githubRemoteHost(url, options)))
+      throw new Error("Specify one GitHub push destination for the preflight.")
+    return { ssh, urls: [url] }
+  }
+  if (ssh) return { ssh, urls: [] }
+  if (!urls.length)
+    throw new Error("Cannot verify the Git destination. Specify a single configured remote.")
+  const https = new Set<string>()
+  for (const url of urls) {
+    if (url.startsWith("https://") && (await githubRemoteHost(url, options))) https.add(url)
+  }
+  return { ssh: false, urls: [...https] }
 }

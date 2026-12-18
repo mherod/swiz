@@ -139,14 +139,20 @@ test("the literal fetch uses only its named saved credential after an API timeou
   expect((await result("git push origin main"))?.permissionDecision).toBe("allow")
 })
 
-test("successful named checks retain live login and committer-email verification", async () => {
+test("an explicit fetch account needs verified access to the exact repository", async () => {
   const seen: string[] = []
+  process.env.GIT_COMMITTER_EMAIL = "2+other@users.noreply.github.com"
   api((url) => {
     seen.push(url.pathname)
-    return Response.json(url.pathname === "/user" ? { login, id: 7 } : [{ email, verified: true }])
+    if (url.pathname === "/user") return Response.json({ login, id: 7 })
+    return Response.json({
+      full_name: "org/fixture",
+      owner: { login: "org", type: "Organization" },
+      permissions: { pull: true },
+    })
   })
   expect((await configuredOriginAccount({ cwd }, origin, "native"))?.timedOut).toBe(false)
-  expect(seen).toEqual(["/user", "/user/emails"])
+  expect(seen).toEqual(["/user", "/repos/org/fixture"])
 })
 
 test.each([401, 403, 404])("HTTP %i never authorizes a named fetch", async (status) => {
@@ -160,15 +166,19 @@ test("HTTP 503 defers the hook without authorizing a credential", async () => {
   expect((await result())?.permissionDecision).toBe("allow")
 })
 
-test("a wrong account or unverified email blocks, including a denial followed by a timeout", async () => {
-  for (const negative of ["login", "email", "email scope"]) {
+test("a wrong login, substituted repository or denied permission cannot authorize a fetch", async () => {
+  for (const negative of ["login", "repository", "denied", "hidden"]) {
     api((url) => {
       if (url.pathname === "/user")
         return Response.json({ id: 7, login: negative === "login" ? "other" : login })
-      if (url.pathname === "/user/emails")
-        return negative === "email"
-          ? Response.json([{ email, verified: false }])
-          : new Response("", { status: 403 })
+      if (url.pathname === "/repos/org/fixture") {
+        if (negative === "hidden") return new Response("", { status: 404 })
+        return Response.json({
+          full_name: negative === "repository" ? "org/other" : "org/fixture",
+          owner: { login: "org" },
+          permissions: { pull: negative !== "denied" },
+        })
+      }
       return timeout()
     })
     expect((await result())?.permissionDecision).toBe("deny")
@@ -176,28 +186,35 @@ test("a wrong account or unverified email blocks, including a denial followed by
   }
 })
 
-test("unknown saved credentials and conflicting checkout identity are refused before REST", async () => {
+test("a missing scoped account cannot fall back to the commit email before REST", async () => {
   api(() => {
     throw new Error("Unexpected REST call")
   })
   await git("config", pin, "missing")
   expect((await result())?.permissionDecisionReason).toContain("saved GitHub credential")
   process.env.GIT_COMMITTER_EMAIL = `12+${login}@users.noreply.github.com`
-  expect((await result())?.permissionDecisionReason).toContain("same valid account")
+  expect((await result())?.permissionDecisionReason).toContain("saved GitHub credential")
   expect(getGhCallWindowStats().used).toBe(0)
 })
 
-test("a generic username never selects an account; a noreply login can select it", async () => {
+test("Git defaults and a noreply email cannot pin fetch to an unauthorized account", async () => {
   await git("config", "--unset", pin)
   await git("config", "credential.username", "other")
   expect(await configuredOriginAccount({ cwd }, origin, "native")).toBeUndefined()
-  process.env.GIT_COMMITTER_EMAIL = `42+${login}@users.noreply.github.com`
-  await expect(configuredOriginAccount({ cwd }, origin, "native")).rejects.toThrow(
-    "same valid account"
-  )
+  process.env.GIT_COMMITTER_EMAIL = "42+other@users.noreply.github.com"
+  expect(await configuredOriginAccount({ cwd }, origin, "native")).toBeUndefined()
   await git("config", "--unset", "credential.username")
-  api(timeout)
-  expect((await result())?.permissionDecision).toBe("allow")
+  const checked: string[] = []
+  restoreFetch = installGithubFetchFixture(login, email, (url, init) => {
+    const bearer = new Headers(init?.headers).get("authorization")
+    const user = bearer === `Bearer ${token}` ? login : "other"
+    if (url.pathname === "/user") return Response.json({ login: user, id: user === login ? 1 : 2 })
+    if (url.pathname !== "/repos/org/fixture") throw new Error("Unexpected endpoint")
+    checked.push(user)
+    return user === login ? undefined : new Response("", { status: 404 })
+  })
+  expect((await result())?.permissionDecision).not.toBe("deny")
+  expect(checked.sort()).toEqual(["other", login])
 })
 
 test("the global budget defers the hook without authorizing transport credentials", async () => {

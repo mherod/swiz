@@ -8,8 +8,9 @@ import {
 } from "../src/git-offline-signing.ts"
 import { signingPreflight } from "../src/git-signing.ts"
 import { checkConfiguredFetch } from "../src/github-fetch-origin.ts"
-import { type GitTransport, usesGithubSsh } from "../src/github-git-transport.ts"
+import { type GitTransport, githubTransportTargets } from "../src/github-git-transport.ts"
 import {
+  deliveryOptions,
   type GithubInvocation,
   identityHookSignal,
   identityHookTargets,
@@ -35,18 +36,36 @@ import {
 import type { ShellHookInput } from "../src/schemas.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
 
+async function verifyTransportAccounts(
+  transport: GitTransport,
+  urls: string[],
+  options: IdentityOptions
+) {
+  const permission = transport.command === "push" ? "push" : "pull"
+  const accounts = await Promise.all(
+    urls.map((remote) => githubIdentities.resolve([], { ...options, remote, permission }))
+  )
+  if (!accounts.length || transport.preflight) return
+  const identities = new Set(accounts.map(({ host, login }) => `${host}/${login.toLowerCase()}`))
+  if (identities.size > 1)
+    throw new Error("Verify push destinations that require different GitHub accounts separately.")
+  await configureGithubCredentialHelper(accounts[0]!, options)
+}
+
 async function checkTransport(
   transport: GitTransport,
   options: IdentityOptions,
   input: ShellHookInput
-): Promise<string | undefined> {
+): Promise<string> {
   if (transport.command === "fetch") {
     const checked = await checkConfiguredFetch(input.tool_input?.command ?? "", options)
     if (checked !== undefined) return checked
   }
-  if (transport.command === "push") await checkOfflinePushHook(options, transport.args)
-  if (!(await usesGithubSsh(transport, options))) return undefined
-  return transport.offline
+  if (transport.command === "push" && !transport.preflight)
+    await checkOfflinePushHook(options, transport.args)
+  const targets = await githubTransportTargets(transport, options)
+  await verifyTransportAccounts(transport, targets.urls, options)
+  return targets.ssh && transport.offline
     ? "Git will authenticate over SSH. PR and CI status require the GitHub API. Enrolled outgoing signatures are verified locally if GitHub verification is unavailable."
     : ""
 }
@@ -56,11 +75,14 @@ async function checkTarget(
   signal: AbortSignal,
   input: ShellHookInput
 ): Promise<string> {
-  const options = { ...target.options, signal }
-  if (target.transport) {
-    const result = await checkTransport(target.transport, options, input)
-    if (result !== undefined) return result
+  const options = { ...target.options, signal, signing: target.kind === "commit" }
+  if (target.pushWait) {
+    const { parsePushWaitArgs } = await import("../src/commands/push-wait.ts")
+    const { remote, extraArgs, cwd } = parsePushWaitArgs(target.pushWait)
+    const transport: GitTransport = { command: "push", args: [...extraArgs, remote] }
+    return await checkTransport(transport, deliveryOptions(options, { cwd }), input)
   }
+  if (target.transport) return await checkTransport(target.transport, options, input)
   if (target.repositoryOnly && !(await isGithubRepository(options))) return ""
   if (target.explicitSigning && (await offlineSigningEnrolled(options))) {
     const email = await prepareOfflineSigning(options)
@@ -68,15 +90,11 @@ async function checkTarget(
   }
   const account = await githubIdentities.resolve(target.args, options)
   if (target.directGh) await verifyDirectGithubAccount(account, options)
-  const configured = await configureGithubCredentialHelper(account, options)
-  if (target.kind === "commit") {
-    const receipt = await signingPreflight(account, options)
-    rememberSigningReceipt(input, receipt)
-    return `GPG signing verified for ${account.host}/${account.login} (${account.email}); key ${receipt.fingerprint}.`
-  }
-  return configured
-    ? `Repository HTTPS Git credentials now follow ${account.email} → ${account.host}/${account.login}. Swiz uses this account per command; use swiz gh for direct GitHub CLI calls.`
-    : ""
+  if (target.kind !== "commit") return ""
+  await configureGithubCredentialHelper(account, options)
+  const receipt = await signingPreflight(account, options)
+  rememberSigningReceipt(input, receipt)
+  return `GPG signing verified for ${account.host}/${account.login} (${account.email}); key ${receipt.fingerprint}.`
 }
 
 const hook: SwizShellHook = {

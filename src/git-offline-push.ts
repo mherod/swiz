@@ -105,6 +105,7 @@ export async function verifyOfflinePush(
     const scoped = {
       ...options,
       refresh: true,
+      signing: true,
       env: {
         ...(options.env ?? process.env),
         GH_REPO: undefined,

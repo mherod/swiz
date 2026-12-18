@@ -1,15 +1,14 @@
-import { GhCallLimitReached, reserveGhCall } from "./gh-call-window.ts"
+import { assertGhCallAvailable, GhCallLimitReached, reserveGhCall } from "./gh-call-window.ts"
 import { configuredFetchOrigin } from "./github-fetch-origin.ts"
 import {
   cleanGithubEnvironment,
-  effectiveCommitterEmail,
+  GithubRepositoryAccessError,
   githubIdentities,
   githubRemoteHost,
   type IdentityOptions,
   identityCommandOutput,
   runIdentityCommand,
   savedFetchToken,
-  verifyNamedFetchAccount,
 } from "./github-identity.ts"
 import { spawnWithTimeout } from "./utils/process-utils.ts"
 
@@ -84,13 +83,7 @@ async function configuredLogin(
   options: IdentityOptions
 ): Promise<string | undefined> {
   const configured = await configuredUsername(fields, host, options)
-  const email = await effectiveCommitterEmail(options).catch(() => {
-    options.signal?.throwIfAborted()
-    return ""
-  })
-  const noreply =
-    host === "github.com" && /^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$/i.exec(email)?.[1]
-  const names = [fields.username, configured, noreply]
+  const names = [fields.username, configured]
     .filter((name): name is string => !!name)
     .map((name) => name.toLowerCase())
   if (new Set(names).size > 1 || names.some((name) => !loginPattern.test(name)))
@@ -98,36 +91,44 @@ async function configuredLogin(
   return names[0]
 }
 
-/** Check the account Git selected before considering any unrelated saved account. */
+/** Older helper configurations omit the path. Never infer a target across multiple remotes. */
+async function credentialRemote(
+  fields: Record<string, string>,
+  host: string,
+  options: IdentityOptions
+) {
+  if (fields.path) {
+    if (!/^[\w.-]+\/[\w.-]+\/?$/.test(fields.path)) return undefined
+    return `https://${host}/${fields.path}`
+  }
+  const remotes = await httpsRemotes(host, options)
+  return remotes.size === 1 ? remotes.values().next().value : undefined
+}
+
+/** Verify Git's requested login and the actual destination before returning a credential. */
 export async function verifiedRequestedCredential(
   fields: Record<string, string>,
   host: string,
   options: IdentityOptions
 ): Promise<string> {
-  const login = await configuredLogin(fields, host, options)
-  if (!login) return verifiedEmailCredential(host, login, options)
-  let token: string
+  assertGhCallAvailable()
+  const remote = await credentialRemote(fields, host, options)
+  if (!remote) return "quit=true\n\n"
   try {
-    token = await savedFetchToken(host, login, options)
+    const account = await githubIdentities.resolve([], {
+      ...options,
+      account: fields.username,
+      remote,
+      permission: "pull",
+    })
+    if (fields.username && fields.username.toLowerCase() !== account.login.toLowerCase())
+      return "quit=true\n\n"
+    const env = account.environment()
+    return gitReply(account.login, env.GH_TOKEN ?? env.GH_ENTERPRISE_TOKEN ?? "")
   } catch (error) {
-    if (error instanceof GhCallLimitReached) throw error
-    options.signal?.throwIfAborted()
-    return verifiedEmailCredential(host, login, options)
+    if (error instanceof GithubRepositoryAccessError && !fields.username) return "quit=true\n\n"
+    throw error
   }
-  const email = await effectiveCommitterEmail(options)
-  await verifyNamedFetchAccount({ host, login, token, email }, options)
-  return gitReply(login, token)
-}
-
-async function verifiedEmailCredential(
-  host: string,
-  login: string | undefined,
-  options: IdentityOptions
-) {
-  const account = await githubIdentities.resolve(["--hostname", host], options)
-  if (login && login.toLowerCase() !== account.login.toLowerCase()) return "quit=true\n\n"
-  const env = account.environment()
-  return gitReply(account.login, env.GH_TOKEN ?? env.GH_ENTERPRISE_TOKEN ?? "")
 }
 
 /** Only reached when hosted verification is unavailable. Git still authenticates to the original host. */

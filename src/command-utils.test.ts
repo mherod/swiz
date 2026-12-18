@@ -48,6 +48,21 @@ describe("isSingleFileBunTestArgs", () => {
 })
 
 describe("findNonCanonicalGitInvocation", () => {
+  test("allows account inspection in substitutions while keeping wrapped writes blocked", () => {
+    const query = "git config --get-urlmatch credential.username https://github.com/team/notes.git"
+    expect(findNonCanonicalGitInvocation(`LOGIN=$(${query})`)).toBeNull()
+    expect(findNonCanonicalGitInvocation("IDENT=$(git var GIT_COMMITTER_IDENT)")).toBeNull()
+    for (const body of [
+      "git config credential.username changed",
+      "git config --get-urlmatch --unset credential.username",
+      "git var GIT_COMMITTER_IDENT && git push origin main",
+      `env ${query}`,
+      `GIT_CONFIG_COUNT=1 ${query}`,
+    ]) {
+      expect(findNonCanonicalGitInvocation(`LOGIN=$(${body})`), body).not.toBeNull()
+    }
+  })
+
   test("accepts canonical Git commands at shell segment boundaries", () => {
     expect(
       findNonCanonicalGitInvocation(

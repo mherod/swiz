@@ -139,7 +139,14 @@ const READ_ONLY_GIT_SUBCOMMANDS = new Set([
   "status",
   "symbolic-ref",
 ])
-const GIT_CONFIG_READ_FLAGS = new Set(["--get", "--get-all", "--get-regexp", "--list", "-l"])
+const GIT_CONFIG_READ_FLAGS = new Set([
+  "--get",
+  "--get-all",
+  "--get-regexp",
+  "--get-urlmatch",
+  "--list",
+  "-l",
+])
 const GIT_CONFIG_WRITE_FLAGS = new Set([
   "--add",
   "--edit",
@@ -189,6 +196,7 @@ function isReadOnlyGitBranchArgs(args: string[]): boolean {
 function isReadOnlyGitInvocation(invocation: ParsedGitInvocationTokens): boolean {
   const { subcommand, args } = invocation
   if (READ_ONLY_GIT_SUBCOMMANDS.has(subcommand)) return true
+  if (subcommand === "var") return /^(?:GIT_COMMITTER_IDENT|GIT_AUTHOR_IDENT)$/.test(args.join(" "))
   if (subcommand === "branch") return isReadOnlyGitBranchArgs(args)
   if (subcommand === "remote") {
     return args.length === 0 || ["-v", "get-url", "show"].includes(args[0] ?? "")

@@ -14,6 +14,7 @@ import { currentEnv } from "./gh-rate-limit"
 import { acquireGhSlot, observeGhApiIncludeOutput } from "./gh-rate-limit.ts"
 import { readGhResult } from "./gh-response.ts"
 import { type GitRunOptions, getGitClient } from "./git/client.ts"
+import { isGithubRepoSlug, parseRemoteUrl, type RemoteInfo } from "./git/remote-url.ts"
 import {
   configuredGithubHost,
   githubEnvironment,
@@ -32,6 +33,8 @@ import { swizGhCacheDir } from "./temp-paths.ts"
 
 export const GIT_DIR_NAME = ".git"
 export const GIT_INDEX_LOCK = "index.lock"
+
+export { isGithubRepoSlug, parseRemoteUrl, type RemoteInfo }
 
 // Capture the real Bun.spawn at module-load time. Some tests
 // (issue-store.test.ts et al.) monkey-patch the global `Bun.spawn` inside a
@@ -439,10 +442,6 @@ export async function getHeadCommitAgeMs(cwd: string, nowMs = Date.now()): Promi
   return Math.max(0, nowMs - timestampSeconds * 1000)
 }
 
-export function isGithubRepoSlug(slug: string): boolean {
-  return /^[\w.-]+\/[\w.-]+$/.test(slug) && !slug.split("/").some((s) => s === "." || s === "..")
-}
-
 function githubRemoteCandidate(url: string): RemoteInfo | null {
   const remote = parseRemoteUrl(url)
   if (!remote || url.startsWith("http:") || !isGithubRepoSlug(remote.slug)) return null
@@ -585,38 +584,6 @@ export function forkSyncGuidance(defaultBranch: string, fork: ForkTopology | nul
 export function forkRemoteRef(branch: string, fork: ForkTopology | null): string {
   if (fork?.hasUpstreamRemote) return `upstream/${branch}`
   return `origin/${branch}`
-}
-
-export interface RemoteInfo {
-  host: string
-  slug: string // "owner/repo"
-}
-
-/**
- * Parse a git remote URL into {host, slug} for HTTPS, SSH colon, SSH slash,
- * and git+ssh:// formats. Returns null if the URL cannot be recognised.
- *
- * Handled formats:
- *   https://host/owner/repo[.git][/]
- *   [git+]ssh://[user@]host/owner/repo[.git]
- *   [user@]host:owner/repo[.git]     (SSH colon / SCP-like notation)
- */
-const REMOTE_URL_PATTERNS: RegExp[] = [
-  // HTTPS: https://host/owner/repo[.git][/]
-  /^https?:\/\/([^/:]+)\/([^/\s]+\/[^/\s]+?)(?:\.git)?(?:\/)?$/,
-  // SSH slash notation: [git+]ssh://[user@]host/owner/repo[.git]
-  /^(?:git\+)?ssh:\/\/(?:[^@/]+@)?([^/]+)\/([^/\s]+\/[^/\s]+?)(?:\.git)?$/,
-  // SSH colon notation: [user@]host:owner/repo[.git]
-  /^(?:[^@\s:]+@)?([^:/\s]+):([^/\s]+\/[^/\s]+?)(?:\.git)?$/,
-]
-
-export function parseRemoteUrl(url: string): RemoteInfo | null {
-  if (!url) return null
-  for (const pattern of REMOTE_URL_PATTERNS) {
-    const m = url.match(pattern)
-    if (m?.[1] && m?.[2]) return { host: m[1], slug: m[2] }
-  }
-  return null
 }
 
 /**

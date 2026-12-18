@@ -29,10 +29,9 @@ export function apiMethod(flags: ApiFlags): string {
   )
 }
 
-/** Only cache a known GET. Flags unsupported by the native client can still
- * be used through gh, without implicitly applying a cache to a write. */
-export function isReadOnlyGhApiArgs(args: string[]): boolean {
-  if (args[0] !== "api") return false
+/** Read the endpoint without mistaking a filter, field or header value for a repository. */
+export function githubApiTarget(args: string[]): { endpoint: string; flags: ApiFlags } | undefined {
+  if (args[0] !== "api") return undefined
   try {
     const { values, positionals } = parseArgs({
       args: args.slice(1),
@@ -45,10 +44,17 @@ export function isReadOnlyGhApiArgs(args: string[]): boolean {
       },
       allowPositionals: true,
     })
-    return positionals.length === 1 && apiMethod(values) === "GET" && !values.input
+    return positionals.length === 1 ? { endpoint: positionals[0]!, flags: values } : undefined
   } catch {
-    return false
+    return undefined
   }
+}
+
+/** Only cache a known GET. Flags unsupported by the native client can still
+ * be used through gh, without implicitly applying a cache to a write. */
+export function isReadOnlyGhApiArgs(args: string[]): boolean {
+  const api = githubApiTarget(args)
+  return !!api && apiMethod(api.flags) === "GET" && !api.flags.input
 }
 
 /** The daemon query cache only serves reads used by hooks. */

@@ -1,5 +1,5 @@
 /** Narrow shell recognition and shared pre/post signing receipts. */
-import { basename } from "node:path"
+import { basename, resolve } from "node:path"
 import { GITHUB_IDENTITY_HOOK_TIMEOUT_SEC } from "./dispatch/timeouts.ts"
 import { isLocalGhCommand } from "./gh-local.ts"
 import type { SigningReceipt } from "./git-signing.ts"
@@ -8,10 +8,15 @@ import type { IdentityOptions } from "./github-identity.ts"
 import { GithubIdentityTimeout } from "./github-identity-probe.ts"
 import { identityTimingSummary } from "./github-identity-timing.ts"
 import { GithubNetworkError } from "./github-network.ts"
+import { accountArgument } from "./github-repository-access.ts"
 import { type HookOutput, hookSpecificOutputSchema, type JsonLike } from "./schemas.ts"
 import { isShellTool } from "./tool-matchers.ts"
 import { shellInvocations } from "./utils/dependency-commands.ts"
-import { gitDeliveryCommand, isGitTransportCommand } from "./utils/git-delivery-command.ts"
+import {
+  deliveryGithubArgs,
+  gitDeliveryCommand,
+  isGitTransportCommand,
+} from "./utils/git-delivery-command.ts"
 import { hsoPreToolUseAdvisory } from "./utils/hook-specific-output.ts"
 
 export interface GithubInvocation {
@@ -23,6 +28,7 @@ export interface GithubInvocation {
   directGh?: boolean
   explicitSigning?: boolean
   transport?: GitTransport
+  pushWait?: string[]
 }
 
 const IDENTITY_CONFIG =
@@ -136,34 +142,62 @@ function gitInvocation(args: string[], options: IdentityOptions): GithubInvocati
     : null
 }
 
+export function deliveryOptions(
+  options: IdentityOptions,
+  scope: { account?: string; cwd?: string }
+): IdentityOptions {
+  if (scope.cwd && /[$`]/.test(scope.cwd))
+    throw new Error("Use a literal checkout directory for GitHub account verification.")
+  return { ...options, account: scope.account, cwd: resolve(options.cwd, scope.cwd ?? ".") }
+}
+
+function deliveryInvocation(input: string[], options: IdentityOptions): GithubInvocation {
+  const parsed = deliveryGithubArgs(input)
+  const scoped = deliveryOptions(options, parsed)
+  const [action, flag, remote] = parsed.args
+  if (action !== "--preflight" || flag !== "--push-remote")
+    return { kind: "github", args: parsed.args, options: scoped }
+  if (!remote || remote.startsWith("-") || parsed.args.length !== 3)
+    throw new Error("Use --preflight --push-remote REMOTE.")
+  return {
+    kind: "github",
+    args: [],
+    options: scoped,
+    transport: { command: "push", args: [remote], preflight: true },
+  }
+}
+
 function helperInvocation(args: string[], options: IdentityOptions): GithubInvocation | null {
   const delivery = gitDeliveryCommand(args)
   if (delivery) {
-    const git = gitInvocation(["git", ...delivery.args], options)
+    const git = gitInvocation(["git", ...delivery.args], deliveryOptions(options, delivery))
     if (git?.transport) git.transport.offline = delivery.offline
     return git
   }
   const helper = args.findIndex((arg) => basename(arg) === "github-delivery.sh")
   if (helper < 0) return null
-  if (args[helper + 1] === "gh") return { kind: "github", args: args.slice(helper + 2), options }
+  if (args[helper + 1] === "gh") return deliveryInvocation(args.slice(helper + 2), options)
   if (args[helper + 1] === "commit" && args[helper + 2] === "commit")
     return { kind: "commit", args: [], options, repositoryOnly: true }
   return null
 }
 
 function swizInvocation(args: string[], options: IdentityOptions): GithubInvocation | null {
-  if (args[0] === "gh" && isLocalGhCommand(args.slice(1))) return null
-  if (
-    args[0] === "gh" &&
-    ["--identity", "--check-signing", "--verify-signature", "--enable-offline-signing"].includes(
-      args[1] ?? ""
-    )
-  )
-    return null
-  if (
-    ["gh", "issue", "ci-wait", "push-wait", "push-ci", "cross-repo-issue"].includes(args[0] ?? "")
-  )
-    return { kind: "github", args: args[0] === "gh" ? args.slice(1) : [], options }
+  if (args[0] === "gh") {
+    const parsed = accountArgument(args.slice(1))
+    const local = [
+      "--identity",
+      "--check-signing",
+      "--verify-signature",
+      "--enable-offline-signing",
+    ]
+    if (isLocalGhCommand(parsed.args) || local.includes(parsed.args[0] ?? "")) return null
+    return { kind: "github", args: parsed.args, options: { ...options, account: parsed.account } }
+  }
+  if (args[0] === "push-wait" || args[0] === "push-ci")
+    return { kind: "github", args: [], options, pushWait: args.slice(1) }
+  if (["issue", "ci-wait", "cross-repo-issue"].includes(args[0] ?? ""))
+    return { kind: "github", args: [], options }
   return null
 }
 

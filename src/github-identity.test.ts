@@ -111,8 +111,8 @@ function fixture(
   return { resolver: new GithubIdentityResolver(run), calls, run, credentials }
 }
 
-describe("GitHub identity selection", () => {
-  const lookup = { cwd: "/work", env: {} }
+describe("GitHub signing identity selection", () => {
+  const lookup = { cwd: "/work", env: {}, signing: true }
   const timeout = { ...success(""), exitCode: null, timedOut: true }
   const unavailable = /GitHub identity verification is unavailable.*timed out/i
 
@@ -223,16 +223,15 @@ describe("GitHub identity selection", () => {
       "github.com:\n  user: personal\n  users:\n    personal: {}\n    work: {}\n"
     )
     const { resolver, calls } = fixture()
-    expect(
-      (await resolver.resolve([], { cwd: "/work", env: { GH_CONFIG_DIR: config } })).login
-    ).toBe("work")
+    const account = await resolver.resolve([], { ...lookup, env: { GH_CONFIG_DIR: config } })
+    expect(account.login).toBe("work")
     expect(calls.some(({ args }) => args[1] === "auth" && args[2] === "status")).toBe(false)
     expect(calls.filter(({ args }) => args[1] === "auth" && args[2] === "token")).toHaveLength(2)
     expect(calls.filter(({ args }) => args[4] === "user")).toHaveLength(2)
     expect(calls.filter(({ args }) => args[4] === "user/emails?per_page=100")).toHaveLength(2)
     for (const options of [{ unverified: true }, { mismatch: true }, { duplicate: true }]) {
       await expect(
-        fixture(options).resolver.resolve([], { cwd: "/work", env: { GH_CONFIG_DIR: config } })
+        fixture(options).resolver.resolve([], { ...lookup, env: { GH_CONFIG_DIR: config } })
       ).rejects.toThrow(/No authenticated|More than one/)
     }
   })
@@ -242,7 +241,7 @@ describe("GitHub identity selection", () => {
       const config = await savedLoginConfig(contents)
       const { resolver, calls } = fixture()
       expect(
-        (await resolver.resolve([], { cwd: "/work", env: { GH_CONFIG_DIR: config } })).login
+        (await resolver.resolve([], { ...lookup, env: { GH_CONFIG_DIR: config } })).login
       ).toBe("work")
       expect(calls.some(({ args }) => args[1] === "auth" && args[2] === "status")).toBe(true)
     }
@@ -251,7 +250,7 @@ describe("GitHub identity selection", () => {
   test("reuses verified public keys once within the same attempt and refreshes later checks", async () => {
     const { resolver, calls } = fixture({ emailFailure: true })
     const controller = new AbortController()
-    const account = await resolver.resolve([], { cwd: "/work", env: {}, signal: controller.signal })
+    const account = await resolver.resolve([], { ...lookup, signal: controller.signal })
     const endpoint = "users/work/gpg_keys?per_page=100"
     const countKeyReads = () =>
       calls.filter(({ args }) => args.some((arg) => arg.includes("gpg_keys"))).length
@@ -278,7 +277,7 @@ describe("GitHub identity selection", () => {
     const { resolver, calls } = fixture({ emailFailure: true })
     const first = new AbortController()
     const second = new AbortController()
-    const account = await resolver.resolve([], { cwd: "/work", env: {}, signal: first.signal })
+    const account = await resolver.resolve([], { ...lookup, signal: first.signal })
     const endpoint = "users/work/gpg_keys?per_page=100"
     await account.api(endpoint, second.signal)
     await account.api(endpoint, first.signal)
@@ -289,7 +288,7 @@ describe("GitHub identity selection", () => {
     for (const cancelled of [false, true]) {
       const { resolver, calls } = fixture({ emailFailure: true })
       const original = new AbortController()
-      const account = await resolver.resolve([], { cwd: "/work", env: {}, signal: original.signal })
+      const account = await resolver.resolve([], { ...lookup, signal: original.signal })
       const endpoint = "users/work/gpg_keys?per_page=100"
       if (cancelled) {
         original.abort(new Error("Original verification cancelled"))
@@ -311,7 +310,7 @@ describe("GitHub identity selection", () => {
 
   test("bare gh must already use the selected account without replacing its credentials", async () => {
     const { resolver } = fixture()
-    const account = await resolver.resolve([], { cwd: "/work", env: {} })
+    const account = await resolver.resolve([], lookup)
     const env = { GH_TOKEN: "original-fixture", GH_DEBUG: "api" }
     for (const [login, allowed] of [
       ["work", true],
@@ -376,8 +375,8 @@ describe("GitHub identity selection", () => {
   test("concurrent checkouts select different accounts without switching global auth", async () => {
     const { resolver, calls, credentials } = fixture()
     const [work, personal] = await Promise.all([
-      resolver.resolve([], { cwd: "/work", env: {} }),
-      resolver.resolve([], { cwd: "/personal", env: {} }),
+      resolver.resolve([], lookup),
+      resolver.resolve([], { ...lookup, cwd: "/personal" }),
     ])
     expect(work.login).toBe("work")
     expect(personal.login).toBe("personal")
@@ -391,6 +390,7 @@ describe("GitHub identity selection", () => {
     const { resolver, credentials } = fixture()
     const saved = await savedLoginConfig("github.com:\n  users:\n    personal: {}\n    work: {}\n")
     const account = await resolver.resolve([], {
+      ...lookup,
       cwd: "/personal",
       env: {
         GH_CONFIG_DIR: saved,
@@ -413,12 +413,10 @@ describe("GitHub identity selection", () => {
 
   test("cached account probes are single-flight and changing email selects again", async () => {
     const { resolver, calls } = fixture()
-    await Promise.all(
-      Array.from({ length: 6 }, () => resolver.resolve([], { cwd: "/work", env: {} }))
-    )
+    await Promise.all(Array.from({ length: 6 }, () => resolver.resolve([], lookup)))
     expect(calls.filter(({ args }) => args[1] === "auth" && args[2] === "status")).toHaveLength(1)
     await resolver.resolve([], {
-      cwd: "/work",
+      ...lookup,
       env: { GIT_COMMITTER_EMAIL: "personal@example.com" },
     })
     expect(calls.filter(({ args }) => args[1] === "auth" && args[2] === "status")).toHaveLength(2)
@@ -427,9 +425,7 @@ describe("GitHub identity selection", () => {
   test("unverified, ambiguous and mismatched logins fail closed", async () => {
     for (const options of [{ unverified: true }, { duplicate: true }, { mismatch: true }]) {
       const { resolver } = fixture(options)
-      await expect(resolver.resolve([], { cwd: "/work", env: {} })).rejects.toThrow(
-        /No authenticated|More than one/
-      )
+      await expect(resolver.resolve([], lookup)).rejects.toThrow(/No authenticated|More than one/)
     }
   })
 
@@ -457,9 +453,9 @@ describe("GitHub identity selection", () => {
 
   test("uses verified GPG email only when the email endpoint is unavailable", async () => {
     const fallback = fixture({ emailFailure: true })
-    expect((await fallback.resolver.resolve([], { cwd: "/work", env: {} })).login).toBe("work")
+    expect((await fallback.resolver.resolve([], lookup)).login).toBe("work")
     const available = fixture({ unverified: true })
-    await expect(available.resolver.resolve([], { cwd: "/work", env: {} })).rejects.toThrow()
+    await expect(available.resolver.resolve([], lookup)).rejects.toThrow()
     expect(available.calls.some(({ args }) => args.some((arg) => arg.includes("gpg_keys")))).toBe(
       false
     )
@@ -468,7 +464,7 @@ describe("GitHub identity selection", () => {
   test("noreply numeric id remains valid after a login rename", async () => {
     const { resolver } = fixture()
     const account = await resolver.resolve([], {
-      cwd: "/work",
+      ...lookup,
       env: { GIT_COMMITTER_EMAIL: "22+old-name@users.noreply.github.com" },
     })
     expect(account.login).toBe("work")
