@@ -1,6 +1,8 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import {
   GithubIdentityResolver,
+  githubIdentities,
+  githubIdentityCacheKey,
   type IdentityRunner,
   verifyDirectGithubAccount,
 } from "./github-identity.ts"
@@ -132,6 +134,19 @@ describe("repository account selection", () => {
     const { resolver } = fixture({ "team/docs": { wren: "push", auk: "push" } })
     await expect(resolver.resolve([], checkout)).rejects.toThrow(/ambiguous/i)
     expect((await resolver.resolve([], { ...checkout, account: "wren" })).login).toBe("wren")
+  })
+
+  test("the same login cannot share cached responses across repositories", async () => {
+    const { resolver } = fixture({ "team/a": { wren: "pull" }, "team/b": { wren: "pull" } })
+    using lookup = spyOn(githubIdentities, "resolve").mockImplementation((args) =>
+      resolver.resolve(args, checkout)
+    )
+    const key = (slug: string) =>
+      githubIdentityCacheKey(["issue", "list", "-R", slug], checkout.cwd)
+    const first = await key("team/a")
+    expect(await key("team/b")).not.toBe(first)
+    expect(await key("team/a")).toBe(first)
+    expect(lookup).toHaveBeenCalledTimes(3)
   })
 
   test("repository access does not require a signing email", async () => {

@@ -799,7 +799,9 @@ export async function githubEnvironment(
 
 export async function githubIdentityCacheKey(args: string[], cwd: string): Promise<string> {
   const account = await githubIdentities.resolve(args, { cwd, signal: AbortSignal.timeout(4_000) })
-  return JSON.stringify([account.host, account.login, account.email, account.repository?.slug])
+  const identity = [account.host, account.login, account.email]
+  if (account.repository) identity.push(account.repository.slug)
+  return JSON.stringify(identity)
 }
 
 /** Back up the owning config before changing repository settings; never touch managed hooks. */
