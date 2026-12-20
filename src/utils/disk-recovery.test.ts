@@ -3,6 +3,12 @@ import { commandDirectories, isDiskRecoveryCommand } from "./disk-recovery.ts"
 
 describe("disk recovery at low space", () => {
   test.each([
+    "df -h",
+    "command df -h .",
+    "command -p /bin/df -k /",
+    'df -h "$PWD" "$HOME" "${TMPDIR}"',
+    'command du -sh "$TMPDIR" | sort -hr | head -10',
+    'df -h "$HOME" && du -sh "$HOME/Library/Caches"',
     "df -h . && du -sh dist .next",
     'du -sh "$HOME/Library/Caches"/* 2>/dev/null | sort -hr | head -20',
     "du -sh ~/.codex/worktrees/*/*/.next",
@@ -39,6 +45,11 @@ describe("disk recovery at low space", () => {
   })
 
   test.each([
+    "command ./df -h",
+    'command df -h "$HOME" && bun run build',
+    'du -sh "${TMPDIR:-$(pnpm build)}"',
+    'df -h "$PWD" > report',
+    'command df -h "$HOME" && "$TMPDIR"',
     "df -h && pnpm typecheck",
     "pnpm store prune; npm link",
     "pnpm cache prune && pnpm run compile",

@@ -139,8 +139,18 @@ function inspectionAllowed(bin: string, tokens: string[], segment: string): bool
 }
 
 const SHELL = new Set(["sh", "bash", "zsh", "dash", "ksh"])
+const VOLUME_QUERY = /^(?:command\s+(?:-p\s+)?)?(?:\/(?:usr\/)?bin\/)?(?:df|du)(?:\s|$)/
 
 function lightweightSegment(segment: string, depth: number): boolean {
+  // Directory variables are safe operands for these queries, never command names.
+  if (VOLUME_QUERY.test(segment)) {
+    const query = segment.replace(
+      /\$(?:HOME|TMPDIR|PWD|\{(?:HOME|TMPDIR|PWD)\})(?=["\s/]|$)/g,
+      "/dir"
+    )
+    return !mayExpand(query)
+  }
+  if (mayExpand(segment)) return false
   const tokens = tokenizeShellSegment(segment)
   const name = tokens[0]
   if (!name) return true
@@ -183,7 +193,6 @@ export function isDiskRecoveryCommand(command: string, depth = 0): boolean {
   const normalized = command
     .replace(/\$(?:HOME|TMPDIR|\{HOME\}|\{TMPDIR\})(?=\/)/g, "/home")
     .replace(/[ \t]+2>(?:\/dev\/null|&1)(?=[\s;|&]|$)/g, " ")
-  if (mayExpand(normalized)) return false
   const segments = splitShellSegments(normalized)
   return segments.length > 0 && segments.every((segment) => lightweightSegment(segment, depth))
 }

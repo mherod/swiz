@@ -5,6 +5,7 @@ import {
   type ResourceReadings,
 } from "../utils/launch-resources.ts"
 import { quotePosixShellArg } from "../utils/shell-patterns.ts"
+import { unwrapCodexSnapshot } from "./codex-shell-snapshot.ts"
 import { recordDiskDecision } from "./disk-decision.ts"
 
 // A running Codex thread may have loaded its hook list before approval. The
@@ -13,7 +14,9 @@ import { recordDiskDecision } from "./disk-decision.ts"
 async function checkLaunch(): Promise<void> {
   const args = Bun.argv.slice(2)
   const step = args.length > 0
-  const command = step ? args.map(quotePosixShellArg).join(" ") : await Bun.stdin.text()
+  const command = step
+    ? args.map(quotePosixShellArg).join(" ")
+    : unwrapCodexSnapshot(await Bun.stdin.text())
   const cwd = process.cwd()
   const payload = {
     cwd,

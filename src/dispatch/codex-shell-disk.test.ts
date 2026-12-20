@@ -61,11 +61,13 @@ async function shellProbe(shell: string) {
     low = "initial",
     extra: Record<string, string | undefined> = {}
   ) => {
-    const result = await spawnWithTimeout([shell, "-c", command], {
+    const request = command.replace("<fixture-home>", cwd)
+    const result = await spawnWithTimeout([shell, "-c", request], {
       cwd,
       timeoutMs: 10000,
       env: neutralAgentEnv({
         HOME: cwd,
+        CODEX_HOME: join(cwd, ".codex"),
         ZDOTDIR: cwd,
         BASH_ENV: startup,
         PATH: `${cwd}:${process.env.PATH}`,
@@ -85,6 +87,55 @@ async function shellProbe(shell: string) {
 
 for (const shell of [Bun.which("bash"), Bun.which("zsh")]) {
   if (!shell) continue
+  test(`${shell} checks the whole command inside a Codex snapshot launch`, async () => {
+    const run = await shellProbe(shell)
+    const snapshot = [
+      '__CODEX_SNAPSHOT_OVERRIDE_SET_0="${CODEX_THREAD_ID+x}"',
+      '__CODEX_SNAPSHOT_OVERRIDE_0="${CODEX_THREAD_ID-}"',
+      '__CODEX_SNAPSHOT_PROXY_ENV_SET="${CODEX_NETWORK_PROXY_ACTIVE+x}"',
+      '__CODEX_SNAPSHOT_PROXY_GIT_SSH_COMMAND="${GIT_SSH_COMMAND-}"',
+      'case "$__CODEX_SNAPSHOT_PROXY_GIT_SSH_COMMAND" in',
+      "  CODEX_PROXY_GIT_SSH_COMMAND=1\\ *) __CODEX_SNAPSHOT_PROXY_GIT_SSH_COMMAND_LIVE_MARKED=1 ;;",
+      "  *) __CODEX_SNAPSHOT_PROXY_GIT_SSH_COMMAND_LIVE_MARKED= ;;",
+      "esac",
+      "",
+      "if . '<fixture-home>/.codex/shell_snapshots/swiz-shell-test.123.sh' >/dev/null 2>&1; then :; fi",
+      "",
+      'if [ -n "${__CODEX_SNAPSHOT_OVERRIDE_SET_0}" ]; then',
+      '  if [ -z "${CODEX_THREAD_ID+x}" ] || [ "${CODEX_THREAD_ID-}" != "${__CODEX_SNAPSHOT_OVERRIDE_0}" ]; then export CODEX_THREAD_ID="${__CODEX_SNAPSHOT_OVERRIDE_0}"; else export CODEX_THREAD_ID; fi',
+      "else builtin unset CODEX_THREAD_ID 2>/dev/null || command unset CODEX_THREAD_ID; fi",
+      "builtin unset __CODEX_SNAPSHOT_OVERRIDE_SET_0 __CODEX_SNAPSHOT_OVERRIDE_0 2>/dev/null || command unset __CODEX_SNAPSHOT_OVERRIDE_SET_0 __CODEX_SNAPSHOT_OVERRIDE_0",
+      `if [ -n "\${PATH:-}" ]; then export PATH='/fixture/codex-path':"$PATH"; else export PATH='/fixture/codex-path'; fi`,
+      "",
+    ].join("\n")
+    const wrap = (body: string) => `${snapshot}\nexec '/bin/sh' -c ${quotePosixShellArg(body)}`
+    for (const body of [
+      "df -h .",
+      'command df -h "$HOME"',
+      "du -sh . | head -1",
+      "df -h '.' && pnpm store prune",
+    ]) {
+      const result = await run(wrap(body))
+      expect(result.exitCode, result.stderr).toBe(0)
+      expect(result.stdout).not.toBe("")
+    }
+    for (const request of [
+      wrap("df -h && pnpm build"),
+      wrap("df -h\npnpm build"),
+      wrap("df -h $(pnpm build)"),
+      wrap("df -h").replace("swiz-shell-test.123.sh", "other.123.sh"),
+      wrap("df -h").replace("${CODEX_THREAD_ID-}", "$(pnpm build)"),
+      wrap("df -h").replace("\n\nexec", "\npnpm build\n\nexec"),
+      wrap("df -h").replace("'df -h'", '"df -h $(pnpm build)"'),
+      `${wrap("df -h")} && pnpm build`,
+    ]) {
+      const result = await run(request)
+      expect(result.exitCode, result.stderr).toBe(1)
+      expect(result.stderr).toContain("Low disk space")
+      expect(result.stdout).toBe("")
+    }
+  }, 30000)
+
   test.each([
     "printf already-started && command tsc",
     "git push origin main",
