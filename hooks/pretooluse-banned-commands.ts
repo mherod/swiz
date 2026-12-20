@@ -5,7 +5,7 @@
 // Rules with severity "deny" (default) block the command entirely.
 
 import type { Stats } from "node:fs"
-import { lstat, realpath, stat } from "node:fs/promises"
+import { lstat, realpath } from "node:fs/promises"
 import { basename, resolve } from "node:path"
 import {
   extractExecutableSubcommands,
@@ -30,6 +30,17 @@ import {
   skillExistsForHookPayload,
 } from "../src/skill-utils.ts"
 import { isBannedBrowserTool, isShellTool } from "../src/tool-matchers.ts"
+import {
+  type GitRestoreExtraction,
+  isPermittedRestoreExtraction,
+  restoreTargets,
+} from "../src/utils/git-restore-policy.ts"
+
+export {
+  type GitRestoreExtraction,
+  isEmptyOrNonExistentFile,
+} from "../src/utils/git-restore-policy.ts"
+
 import { packagePolicyContext } from "../src/utils/bun-command-policy.ts"
 import { detectPackageManagerDetails } from "../src/utils/package-detection.ts"
 import {
@@ -735,17 +746,6 @@ export const isGitRestoreCommand = (command: string): boolean =>
     (segment) => parseGitInvocationTokens(segment)?.subcommand === "restore"
   ) || /git\s+restore(\s|$)/.test(stripQuotedShellStrings(command))
 
-export async function isEmptyOrNonExistentFile(filePath: string): Promise<boolean> {
-  try {
-    const s = await stat(filePath)
-    if (!s.isFile()) return false
-    return s.size === 0
-  } catch (err: unknown) {
-    const code = (err as { code?: string })?.code
-    return code === "ENOENT" || code === "ENOTDIR"
-  }
-}
-
 const GIT_GLOBAL_VALUE_FLAGS = new Set([
   "-c",
   "--work-tree",
@@ -753,102 +753,6 @@ const GIT_GLOBAL_VALUE_FLAGS = new Set([
   "--namespace",
   "--config-env",
 ])
-
-const RESTORE_VALUE_FLAGS = new Set([
-  "--source",
-  "-s",
-  "--pathspec-from-file",
-  "--conflict",
-  "--unified",
-  "--inter-hunk-context",
-])
-const RESTORE_SWITCH_FLAGS = new Set([
-  "--patch",
-  "--ours",
-  "--theirs",
-  "--merge",
-  "--quiet",
-  "--progress",
-  "--no-progress",
-  "--ignore-unmerged",
-  "--overlay",
-  "--no-overlay",
-  "--ignore-skip-worktree-bits",
-  "--pathspec-file-nul",
-  "--recurse-submodules",
-  "--no-recurse-submodules",
-])
-
-interface RestoreLocations {
-  staged: boolean
-  worktree: boolean
-}
-
-function restoreShortFlags(token: string, locations: RestoreLocations): number | null {
-  for (let index = 1; index < token.length; index++) {
-    const flag = token[index]
-    if (flag === "S") locations.staged = true
-    else if (flag === "W") locations.worktree = true
-    else if (flag === "s" || flag === "U") return index === token.length - 1 ? 1 : 0
-    else if (!"pqm".includes(flag ?? "")) return null
-  }
-  return 0
-}
-
-function applyRestoreLongFlag(arg: string, locations: RestoreLocations): "next" | "ok" | "invalid" {
-  if (arg === "--staged") {
-    locations.staged = true
-    return "ok"
-  }
-  if (arg === "--no-staged") {
-    locations.staged = false
-    return "ok"
-  }
-  if (arg === "--worktree") {
-    locations.worktree = true
-    return "ok"
-  }
-  if (arg === "--no-worktree") {
-    locations.worktree = false
-    return "ok"
-  }
-  const name = arg.split("=")[0]!
-  if (RESTORE_VALUE_FLAGS.has(name)) return arg.includes("=") ? "ok" : "next"
-  return RESTORE_SWITCH_FLAGS.has(arg) ? "ok" : "invalid"
-}
-
-function consumeRestoreFlag(
-  arg: string,
-  locations: RestoreLocations
-): { valid: boolean; consumeNext: boolean } {
-  if (arg.startsWith("--")) {
-    const outcome = applyRestoreLongFlag(arg, locations)
-    return { valid: outcome !== "invalid", consumeNext: outcome === "next" }
-  }
-  const consumed = restoreShortFlags(arg, locations)
-  return { valid: consumed !== null, consumeNext: consumed === 1 }
-}
-
-function isIndexOnlyRestore(args: string[]): boolean {
-  const locations: RestoreLocations = { staged: false, worktree: false }
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index]!
-    if (arg === "--") break
-    if (!arg.startsWith("-")) continue
-    const result = consumeRestoreFlag(arg, locations)
-    if (!result.valid) return false
-    if (result.consumeNext) index++
-  }
-  return locations.staged && !locations.worktree
-}
-
-export interface GitRestoreExtraction {
-  isGitRestore: boolean
-  targets: string[]
-  segmentCwd: string
-  hasDynamicTarget: boolean
-  indexOnly: boolean
-}
 
 function skipCommandPrefixes(tokens: string[]): number {
   let i = 0
@@ -891,40 +795,6 @@ function skipGitGlobalOptions(
   return { index: i, segmentCwd }
 }
 
-function collectRestoreTargetPaths(
-  tokens: string[],
-  startIndex: number
-): { targets: string[]; hasDynamicTarget: boolean } {
-  let i = startIndex
-  const targets: string[] = []
-  let inOptions = true
-
-  while (i < tokens.length) {
-    const token = tokens[i]!
-    if (inOptions && token === "--") {
-      inOptions = false
-      i++
-      continue
-    }
-
-    if (inOptions && token.startsWith("-")) {
-      if (token === "--pathspec-from-file" || token.startsWith("--pathspec-from-file=")) {
-        return { targets: [], hasDynamicTarget: true }
-      }
-      if (RESTORE_VALUE_FLAGS.has(token)) {
-        i++
-      }
-      i++
-      continue
-    }
-
-    targets.push(token)
-    i++
-  }
-
-  return { targets, hasDynamicTarget: false }
-}
-
 export function extractGitRestoreTargets(segment: string, baseCwd: string): GitRestoreExtraction {
   const tokens = tokenizeShellSegment(segment)
   const cmdIndex = skipCommandPrefixes(tokens)
@@ -954,16 +824,8 @@ export function extractGitRestoreTargets(segment: string, baseCwd: string): GitR
     }
   }
 
-  const { targets, hasDynamicTarget } = collectRestoreTargetPaths(tokens, subcmdIndex + 1)
   const uncertainSyntax = ["$", "`", "#", "*", "?", "["].some((char) => segment.includes(char))
-
-  return {
-    isGitRestore: true,
-    targets,
-    segmentCwd,
-    hasDynamicTarget: hasDynamicTarget || uncertainSyntax,
-    indexOnly: !uncertainSyntax && isIndexOnlyRestore(tokens.slice(subcmdIndex + 1)),
-  }
+  return restoreTargets(tokens.slice(subcmdIndex + 1), segmentCwd, uncertainSyntax)
 }
 
 export async function isPermittedGitRestore(command: string, cwd: string): Promise<boolean> {
@@ -986,16 +848,6 @@ export async function isPermittedGitRestore(command: string, cwd: string): Promi
   }
 
   return foundAnyRestore
-}
-
-async function isPermittedRestoreExtraction(extraction: GitRestoreExtraction): Promise<boolean> {
-  if (extraction.indexOnly && (extraction.targets.length > 0 || extraction.hasDynamicTarget))
-    return true
-  if (extraction.hasDynamicTarget || extraction.targets.length === 0) return false
-  for (const target of extraction.targets) {
-    if (!(await isEmptyOrNonExistentFile(resolve(extraction.segmentCwd, target)))) return false
-  }
-  return true
 }
 
 function parseHookInput(input: Record<string, any>): {

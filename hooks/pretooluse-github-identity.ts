@@ -55,9 +55,9 @@ async function verifyTransportAccounts(
 async function checkTransport(
   transport: GitTransport,
   options: IdentityOptions,
-  input: ShellHookInput
+  input?: ShellHookInput
 ): Promise<string> {
-  if (transport.command === "fetch") {
+  if (input && transport.command === "fetch") {
     const checked = await checkConfiguredFetch(input.tool_input?.command ?? "", options)
     if (checked !== undefined) return checked
   }
@@ -70,10 +70,10 @@ async function checkTransport(
     : ""
 }
 
-async function checkTarget(
+export async function checkTarget(
   target: GithubInvocation,
   signal: AbortSignal,
-  input: ShellHookInput
+  input?: ShellHookInput
 ): Promise<string> {
   const options = { ...target.options, signal, signing: target.kind === "commit" }
   if (target.pushWait) {
@@ -93,7 +93,7 @@ async function checkTarget(
   if (target.kind !== "commit") return ""
   await configureGithubCredentialHelper(account, options)
   const receipt = await signingPreflight(account, options)
-  rememberSigningReceipt(input, receipt)
+  if (input) rememberSigningReceipt(input, receipt)
   return `GPG signing verified for ${account.host}/${account.login} (${account.email}); key ${receipt.fingerprint}.`
 }
 

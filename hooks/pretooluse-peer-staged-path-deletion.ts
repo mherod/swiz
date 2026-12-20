@@ -14,11 +14,11 @@
  */
 
 import {
-  extractDeletionTargets,
-  findStagedPaths,
+  deletionRequests,
   findUntrackedPaths,
   formatPeerCreatedDenial,
-  formatStagedPathDenial,
+  removalOperands,
+  stagedRemovalProblem,
 } from "../src/peer-staged-paths.ts"
 import {
   preToolUseDeny,
@@ -28,6 +28,7 @@ import {
 } from "../src/SwizHook.ts"
 import type { ShellHookInput } from "../src/schemas.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
+import { gitInvocationDirectory } from "../src/utils/git-invocation.ts"
 import { resolveSessionFileOwnership } from "../src/utils/session-file-ownership.ts"
 
 /**
@@ -54,18 +55,15 @@ export async function evaluatePeerStagedPathDeletion(
   if (!isShellTool(input.tool_name ?? "")) return {}
 
   const command = input.tool_input?.command ?? ""
-  if (!command) return {}
 
-  const targets = extractDeletionTargets(command)
-  if (targets.length === 0) return {}
-
-  const cwd = input.cwd ?? process.cwd()
-  const staged = await findStagedPaths(targets, cwd)
-  if (staged.length > 0) return preToolUseDeny(formatStagedPathDenial(staged))
-
-  const peerCreated = await findPeerCreatedPaths(targets, cwd, input.session_id)
-  if (peerCreated.length > 0) return preToolUseDeny(formatPeerCreatedDenial(peerCreated))
-
+  for (const { args, globalArgs } of deletionRequests(command)) {
+    const cwd = await gitInvocationDirectory(globalArgs, input.cwd ?? process.cwd())
+    if (!cwd) continue
+    const problem = await stagedRemovalProblem(args, cwd)
+    if (problem) return preToolUseDeny(problem)
+    const peerCreated = await findPeerCreatedPaths(removalOperands(args), cwd, input.session_id)
+    if (peerCreated.length > 0) return preToolUseDeny(formatPeerCreatedDenial(peerCreated))
+  }
   return {}
 }
 

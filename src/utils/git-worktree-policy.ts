@@ -13,7 +13,10 @@ export interface TrunkModeWorktreeCreationRuntime {
   refExists: typeof gitCheckoutRefExists
 }
 
-async function resolveWorktreeRepository(invocation: ParsedGitInvocationTokens, cwd: string) {
+export async function resolveWorktreeRepository(
+  invocation: ParsedGitInvocationTokens,
+  cwd: string
+): Promise<string | null> {
   const target = await resolveGitRepository(invocation, cwd)
   const globals = invocation.globalArgs
   if (!target || !globals.some((arg) => /^--(?:git-dir|work-tree)(?:=|$)/.test(arg))) return target
@@ -187,7 +190,7 @@ const targetOverrides = [
   "GIT_CONFIG_PARAMETERS",
 ]
 
-function overridesGitTarget(): boolean {
+export function overridesGitTarget(): boolean {
   if (targetOverrides.some((key) => process.env[key] !== undefined)) return true
   // Codex supplies credential helpers via GIT_CONFIG_COUNT. Those don't redirect a checkout.
   return Object.entries(process.env).some(

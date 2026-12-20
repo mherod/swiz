@@ -24,7 +24,7 @@ const commitMsgHookInputSchema = z.looseObject({
 const SESSION_ATTRIBUTION_RE =
   /^(?:Claude-Session|Generated-With|Assisted-By):|claude\.ai\/code\/session/i
 
-function isProhibitedAttributionLine(line: string): boolean {
+export function isProhibitedAttributionLine(line: string): boolean {
   const normalized = line.normalize("NFKC")
   return (
     /^Co-authored-by:.*$/i.test(normalized) ||

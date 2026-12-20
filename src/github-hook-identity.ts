@@ -121,7 +121,7 @@ function isLocalUrlQuery(subcommand: string | undefined, args: string[]): boolea
   return args.length === 1 || (args.length === 2 && /^[\w./@:][\w./@:-]*$/.test(args[1]!))
 }
 
-function gitInvocation(args: string[], options: IdentityOptions): GithubInvocation | null {
+export function gitInvocation(args: string[], options: IdentityOptions): GithubInvocation | null {
   const { globals, subcommand, rest } = gitArguments(args)
   const scoped = { ...options, gitArgs: globals }
   if (subcommand === "config")

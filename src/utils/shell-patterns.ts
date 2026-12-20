@@ -842,10 +842,14 @@ export function hasGitNoVerifyFlag(command: string): boolean {
 
 /** Detect Git's trailer injection flag before the `--` argument separator. */
 export function hasGitTrailerFlag(command: string): boolean {
-  return _gitInvocations(command).some(({ args }) => _hasLongFlag(args, "--trailer"))
+  return _gitInvocations(command).some(({ args }) => hasTrailerOption(args))
 }
 
-function _collectCommitMessages(args: string[]): string[] {
+export function hasTrailerOption(args: string[]): boolean {
+  return _hasLongFlag(args, "--trailer")
+}
+
+export function inlineCommitMessages(args: string[]): string[] {
   const messages: string[] = []
   const commandArgs = _argsBeforeDoubleDash(args)
 
@@ -860,7 +864,7 @@ function _collectCommitMessages(args: string[]): string[] {
       messages.push(arg.slice("--message=".length))
       continue
     }
-    const shortMessage = arg.match(/^-[^-]*m(.*)$/)
+    const shortMessage = arg.match(/^-[^-]*?m(.*)$/s)
     if (!shortMessage) continue
     const inlineValue = shortMessage[1]
     if (inlineValue) {
@@ -876,13 +880,19 @@ function _collectCommitMessages(args: string[]): string[] {
 
 export type GitCommitAttribution = "co-author" | "claude-code"
 
+export function commitAttribution(message: string): GitCommitAttribution | null {
+  const text = message.normalize("NFKC")
+  if (/co-authored-by:/i.test(text)) return "co-author"
+  if (/generated[\s\S]*with[\s\S]*claude[\s\S]*code/i.test(text)) return "claude-code"
+  return null
+}
+
 /** Find prohibited attribution in inline `git commit` message arguments. */
 export function findGitCommitAttribution(command: string): GitCommitAttribution | null {
   for (const { subcommand, args } of _gitInvocations(command)) {
     if (subcommand !== "commit") continue
-    const message = _collectCommitMessages(args).join("\n\n")
-    if (/co-authored-by:/i.test(message)) return "co-author"
-    if (/generated[\s\S]*with[\s\S]*claude[\s\S]*code/i.test(message)) return "claude-code"
+    const found = commitAttribution(inlineCommitMessages(args).join("\n\n"))
+    if (found) return found
   }
   return null
 }

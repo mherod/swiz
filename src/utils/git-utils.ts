@@ -12,6 +12,7 @@ import {
   isGitRepo,
 } from "../git-helpers.ts"
 import { readProjectSettings } from "../settings.ts"
+import { checkoutCreatesImplicitBranch } from "./git-checkout.ts"
 import { SWIZ_CMD_RE } from "./inline-hook-helpers.ts"
 import {
   GIT_GLOBAL_OPTS,
@@ -695,7 +696,9 @@ function flagTarget(args: string[], shortFlag: string, longFlag: string): string
 
 function checkoutOrSwitchChange(command: ParsedGitInvocationTokens): GitBranchChange | null {
   const { subcommand } = command
-  const args = command.args.map((arg) => arg.replace(/^-[qfdl]+(?=[bBcC])/, "-"))
+  const separator = command.args.indexOf("--")
+  const options = separator === -1 ? command.args : command.args.slice(0, separator)
+  const args = options.map((arg) => arg.replace(/^-[qfdl]+(?=[bBcC])/, "-"))
   if (subcommand === "checkout") {
     const orphan = flagTarget(args, "--orphan", "--orphan")
     if (orphan) return { kind: "orphan", target: orphan }
@@ -791,6 +794,24 @@ function branchChange(args: string[]): GitBranchChange | null {
   return { kind: "create", target: positionals[0] ?? null }
 }
 
+export function gitBranchChange(invocation: ParsedGitInvocationTokens): GitBranchChange | null {
+  if (invocation.subcommand === "branch") return branchChange(invocation.args)
+  if (invocation.subcommand === "worktree" && invocation.args[0] === "add")
+    return { kind: "worktree-add", target: null }
+  return checkoutOrSwitchChange(invocation)
+}
+
+export async function trunkBranchChange(
+  invocation: ParsedGitInvocationTokens,
+  cwd: string
+): Promise<GitBranchChange | null> {
+  const change = gitBranchChange(invocation)
+  if (change) return change
+  return (await checkoutCreatesImplicitBranch(invocation, cwd))
+    ? { kind: "create", target: null }
+    : null
+}
+
 /**
  * Collect branch/worktree operations that can move a repository away from trunk compliance.
  * Plain checkout/switch commands and cleanup operations are intentionally excluded.
@@ -802,21 +823,8 @@ export function collectGitBranchChanges(command: string): GitBranchChange[] {
     const parsed = parseGitInvocationTokens(segment)
     if (!parsed) continue
 
-    const checkoutSwitch = checkoutOrSwitchChange(parsed)
-    if (checkoutSwitch) {
-      changes.push(checkoutSwitch)
-      continue
-    }
-
-    if (parsed.subcommand === "branch") {
-      const change = branchChange(parsed.args)
-      if (change) changes.push(change)
-      continue
-    }
-
-    if (parsed.subcommand === "worktree" && parsed.args[0] === "add") {
-      changes.push({ kind: "worktree-add", target: null })
-    }
+    const change = gitBranchChange(parsed)
+    if (change) changes.push(change)
   }
 
   return changes

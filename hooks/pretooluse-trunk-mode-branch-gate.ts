@@ -23,17 +23,16 @@ import { readProjectSettings, readProjectState } from "../src/settings.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
 import { preservationAdvice } from "../src/utils/detached-head-context.ts"
 import {
-  checkoutCreatesImplicitBranch,
   readWorktreeHead,
   resolveGitRepository,
   resolveTrunkGitRepository,
 } from "../src/utils/git-checkout.ts"
 import {
-  collectGitBranchChanges,
   GH_PR_CHECKOUT_RE,
   GH_PR_CREATE_RE,
   type GitBranchChange,
   getDefaultBranch,
+  trunkBranchChange,
 } from "../src/utils/git-utils.ts"
 import { parseGitInvocationTokens, splitShellSegments } from "../src/utils/shell-patterns.ts"
 import { trunkModeGuidance } from "../src/utils/trunk-mode-guidance.ts"
@@ -233,13 +232,10 @@ async function evaluateGitBranchChanges(
     if (!invocation || !["branch", "checkout", "switch"].includes(invocation.subcommand)) continue
     const cwd = await resolveTrunkGitRepository(invocation, request.cwd, runtime)
     if (!cwd) continue
-    const changes = collectGitBranchChanges(segment)
-    if (changes.length === 0 && (await checkoutCreatesImplicitBranch(invocation, request.cwd))) {
-      changes.push({ kind: "create", target: null })
-    }
-    if (changes.length > 0) {
+    const change = await trunkBranchChange(invocation, request.cwd)
+    if (change) {
       const guidance = await checkoutGuidance(cwd, request.cwd, await runtime.getDefaultBranch(cwd))
-      return denyBranchChangesWhenTrunk(changes, guidance)
+      return denyBranchChangesWhenTrunk([change], guidance)
     }
   }
   return null

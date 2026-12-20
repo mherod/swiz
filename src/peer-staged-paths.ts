@@ -18,7 +18,13 @@
  * So this checks the one signal that settles it, and only that one.
  */
 
-import { gitAttempt } from "./git-helpers.ts"
+import { getGitClient } from "./git/client.ts"
+import {
+  type ParsedGitInvocationTokens,
+  parseGitInvocationTokens,
+  splitShellSegments,
+  tokenizeShellSegment,
+} from "./utils/shell-patterns.ts"
 
 /** Status codes in the index that mean "someone put this here on purpose". */
 const DELIBERATE_INDEX_CODES = new Set(["A", "M", "R", "C"])
@@ -49,11 +55,11 @@ export function isDeliberatelyStaged(status: string): boolean {
  * invocation. An unanswerable check is not evidence of ownership and must not block.
  */
 export async function readPathStatus(path: string, cwd: string): Promise<string | null> {
-  const result = await gitAttempt(["--no-optional-locks", "status", "--porcelain", "--", path], cwd)
-  // `ran` alone is not enough: it stays true for exit 1, which `status` never uses for success.
-  if (!result.ran || result.exitCode !== 0) return null
-  const line = result.stdout.split("\n").find((entry) => entry.trim().length > 0)
-  return line ? line.slice(0, 2) : null
+  const result = await getGitClient().run(
+    ["--no-optional-locks", "status", "--porcelain", "--", path],
+    { cwd }
+  )
+  return result.exitCode === 0 && result.stdout ? result.stdout.slice(0, 2) : null
 }
 
 /**
@@ -82,80 +88,59 @@ export async function findStagedPaths(
   paths: readonly string[],
   cwd: string
 ): Promise<StagedPathFinding[]> {
+  if (!paths.length) return []
+  const result = await getGitClient().run(
+    [
+      "--no-optional-locks",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=no",
+      "--",
+      ...paths,
+    ],
+    { cwd }
+  )
+  if (result.exitCode !== 0) return []
+  const entries = result.stdout.split("\0")
   const findings: StagedPathFinding[] = []
-  for (const path of paths) {
-    const status = await readPathStatus(path, cwd)
-    if (status && isDeliberatelyStaged(status)) findings.push({ path, status })
+  for (let index = 0; index < entries.length; index++) {
+    const line = entries[index]!
+    const status = line.slice(0, 2)
+    if (isDeliberatelyStaged(status)) findings.push({ path: line.slice(3), status })
+    // In -z mode a rename/copy has a second, unprefixed source pathname.
+    if (/[RC]/.test(status)) index++
   }
   return findings
 }
 
-/** Split a command into tokens, unwrapping single and double quotes. */
-function tokenize(command: string): string[] {
-  const tokens: string[] = []
-  const pattern = /"([^"]*)"|'([^']*)'|(\S+)/g
-  let match = pattern.exec(command)
-  while (match) {
-    tokens.push(match[1] ?? match[2] ?? match[3] ?? "")
-    match = pattern.exec(command)
-  }
-  return tokens
+/** Keep literal dash-prefixed paths following Git's option separator. */
+export function removalOperands(args: string[]): string[] {
+  const separator = args.indexOf("--")
+  return args.filter((arg, index) => (separator >= 0 && index > separator) || !arg.startsWith("-"))
 }
 
-/** Operands after a subcommand: flags dropped, `--` separator dropped, values kept. */
-function operandsAfter(tokens: readonly string[], startIndex: number): string[] {
-  const operands: string[] = []
-  for (let i = startIndex; i < tokens.length; i++) {
-    const token = tokens[i]
-    if (!token || token === "--") continue
-    if (token.startsWith("-")) continue
-    operands.push(token)
-  }
-  return operands
+export function deletionRequests(command: string): ParsedGitInvocationTokens[] {
+  return splitShellSegments(command).flatMap((segment) => {
+    const git = parseGitInvocationTokens(segment)
+    if (git?.subcommand === "rm") return [git]
+    const [program, ...args] = tokenizeShellSegment(segment)
+    return program === "trash" ? [{ subcommand: program, globalArgs: [], args }] : []
+  })
 }
 
-/** Index of the git subcommand, skipping global options and the values they consume. */
-function gitSubcommandIndex(tokens: readonly string[]): number {
-  const valueTaking = new Set(["-C", "--git-dir", "--work-tree"])
-  let i = 1
-  while (i < tokens.length) {
-    const token = tokens[i] ?? ""
-    if (valueTaking.has(token)) {
-      i += 2
-      continue
-    }
-    if (!token.startsWith("-")) break
-    i += 1
-  }
-  return i
-}
-
-/**
- * Paths a single command would delete or unstage.
- *
- * Covers `trash` and `git rm` (including `--cached`). `rm`, `git clean`, `git restore`, and
- * `git checkout -- <path>` are already refused outright elsewhere, so they never reach a
- * provenance question.
- */
 export function extractDeletionTargets(command: string): string[] {
-  const segments = command.split(/(?:&&|\|\||;|\|)/)
-  const targets: string[] = []
+  return deletionRequests(command).flatMap(({ args }) => removalOperands(args))
+}
 
-  for (const segment of segments) {
-    const tokens = tokenize(segment.trim())
-    if (tokens.length === 0) continue
-
-    if (tokens[0] === "trash") {
-      targets.push(...operandsAfter(tokens, 1))
-      continue
-    }
-
-    if (tokens[0] !== "git") continue
-    const subcommand = gitSubcommandIndex(tokens)
-    if (tokens[subcommand] === "rm") targets.push(...operandsAfter(tokens, subcommand + 1))
+export async function stagedRemovalProblem(args: string[], cwd: string): Promise<string | null> {
+  for (const arg of args) {
+    if (arg === "--") break
+    if (/^--pathspec-from-file(?:=|$)/.test(arg))
+      return "Specify literal git rm paths so Swiz can check the index before removing them."
   }
-
-  return targets
+  const staged = await findStagedPaths(removalOperands(args), cwd)
+  return staged.length ? formatStagedPathDenial(staged) : null
 }
 
 /** The refusal text for a deletion that would destroy deliberately staged work. */

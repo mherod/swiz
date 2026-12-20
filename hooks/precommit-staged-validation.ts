@@ -94,6 +94,20 @@ function formatReason(findings: Finding[]): string {
   return parts.join("\n")
 }
 
+/** Check the current index from its root. The native hook repeats this on Git's final snapshot. */
+export async function stagedSnapshotProblem(cwd: string): Promise<string | null> {
+  const stagedFiles = await getStagedAddedOrModifiedPaths(cwd)
+  if (stagedFiles.length === 0) return null
+  const homePath = resolveAbsoluteHomePath(process.env.HOME)
+  const [homePathMatches, diff] = await Promise.all([
+    homePath ? findStagedHomePathMatches(cwd, homePath, stagedFiles) : Promise.resolve([]),
+    getStagedDiff(cwd),
+  ])
+  if (homePathMatches.length) return formatStagedHomePathDenyReason(homePathMatches)
+  const findings = scanDiff(diff)
+  return findings.length ? formatReason(findings) : null
+}
+
 export async function evaluatePrecommitStagedValidation(
   input: unknown,
   resolveGitRepo?: GitRepoResolver
@@ -104,24 +118,8 @@ export async function evaluatePrecommitStagedValidation(
 
     if (!(await isGitRepoForHookPayload(parsed, cwd, resolveGitRepo))) return {}
 
-    const stagedFiles = await getStagedAddedOrModifiedPaths(cwd)
-    if (stagedFiles.length === 0) return {}
-
-    const homePath = resolveAbsoluteHomePath(process.env.HOME)
-    const [homePathMatches, diff] = await Promise.all([
-      homePath ? findStagedHomePathMatches(cwd, homePath, stagedFiles) : Promise.resolve([]),
-      getStagedDiff(cwd),
-    ])
-
-    if (homePathMatches.length > 0) {
-      return blockStopObj(formatStagedHomePathDenyReason(homePathMatches))
-    }
-
-    const findings = scanDiff(diff)
-
-    if (findings.length === 0) return {}
-
-    return blockStopObj(formatReason(findings))
+    const reason = await stagedSnapshotProblem(cwd)
+    return reason ? blockStopObj(reason) : {}
   } catch {
     return {}
   }
