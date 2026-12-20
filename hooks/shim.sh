@@ -23,7 +23,7 @@ builtin unalias \
   _swiz_detect_runtime _swiz_detect_runner _swiz_is_codex_plugin_hook \
   _swiz_is_agent_process _swiz_is_agent_env _swiz_project_dir _swiz_get_setting \
   _swiz_get_project_state _swiz_trunk_mode_enabled _swiz_guard \
-  _swiz_trunk_mode_branch_change _swiz_trunk_mode_git_guard _swiz_worktree_guard \
+  _swiz_git_guard _swiz_worktree_guard \
   _swiz_trunk_mode_has_review_checkout _swiz_trunk_mode_gh_guard \
   _swiz_codex_disk_start _swiz_check_disk_step \
   _swiz_pm_guard _swiz_has_function _swiz_chain_existing _swiz_run_git _swiz_run_gh _swiz_native_gh \
@@ -403,97 +403,23 @@ _swiz_worktree_guard() {
     "Swiz could not verify this worktree change. Inspect the checkouts with \`git worktree list\`."
 }
 
-_swiz_trunk_mode_branch_change() {
-  local arg flags
-  local has_positionals=false
-  local has_delete=false
-  local has_mutation=false
-  local has_safe_action=false
-
-  for arg in "$@"; do
-    [[ "$arg" == "--" ]] && continue
-
-    if [[ "$arg" == -[^-]* ]]; then
-      flags="$arg"
-      flags="${flags#-}"
-      [[ "$flags" == *d* || "$flags" == *D* ]] && has_delete=true
-      [[ "$flags" == *m* || "$flags" == *M* || "$flags" == *c* || "$flags" == *C* || "$flags" == *f* ]] && has_mutation=true
-      [[ "$flags" == *a* || "$flags" == *l* || "$flags" == *r* || "$flags" == *u* ]] && has_safe_action=true
-      continue
-    fi
-
-    case "$arg" in
-      --delete|--delete=*)
-        has_delete=true
-        ;;
-      --move|--move=*|--copy|--copy=*|--force|--force=*)
-        has_mutation=true
-        ;;
-      --all|--all=*|--color|--color=*|--column|--column=*|--contains|--contains=*|--edit-description|--edit-description=*|--format|--format=*|--ignore-case|--list|--list=*|--merged|--merged=*|--no-color|--no-column|--no-contains|--no-contains=*|--no-merged|--no-merged=*|--omit-empty|--points-at|--points-at=*|--remotes|--set-upstream-to|--set-upstream-to=*|--show-current|--sort|--sort=*|--unset-upstream)
-        has_safe_action=true
-        ;;
-      -*)
-        ;;
-      *)
-        has_positionals=true
-        ;;
-    esac
-  done
-
-  $has_delete && return 1
-  $has_mutation && return 0
-  $has_safe_action && return 1
-  $has_positionals
-}
-
-_swiz_trunk_mode_git_guard() {
-  local project_dir="$1"
-  local git_cmd="$2"
+_swiz_git_guard() {
+  local subcommand="$1" dir="$2" decision project
+  local policy="${_SWIZ_SHIM_SOURCE%/*}/../src/utils/git-shim-policy.ts"
   shift 2
-
-  _swiz_trunk_mode_enabled "$project_dir" || return 1
-
-  local default_branch
-  default_branch="$(_swiz_get_setting "defaultBranch" "$project_dir" "project")"
-  [[ -n "$default_branch" ]] || default_branch="main"
-
-  case "$git_cmd" in
-    checkout)
-      local arg
-      for arg in "$@"; do
-        [[ "$arg" == "--" ]] && break
-        case "$arg" in
-          -b|-b*|-B|-B*|--create|--create=*|--force-create|--force-create=*|--orphan|--orphan=*)
-            _swiz_guard "git checkout" "git switch $default_branch" \
-              "Trunk mode keeps work on \`$default_branch\`; branch creation and reshaping are blocked. Continue with \`git switch $default_branch\`, or use \`git switch <existing-branch>\` for recovery." "$@"
-            return $?
-            ;;
-        esac
-      done
-      ;;
-    switch)
-      local arg
-      for arg in "$@"; do
-        [[ "$arg" == "--" ]] && break
-        case "$arg" in
-          -c|-c*|-C|-C*|--create|--create=*|--force-create|--force-create=*|--orphan|--orphan=*)
-            _swiz_guard "git switch" "git switch $default_branch" \
-              "Trunk mode keeps work on \`$default_branch\`; branch creation and reshaping are blocked. Continue with \`git switch $default_branch\`, or use \`git switch <existing-branch>\` for recovery." "$@"
-            return $?
-            ;;
-        esac
-      done
-      ;;
-    branch)
-      if _swiz_trunk_mode_branch_change "$@"; then
-        _swiz_guard "git branch" "git switch $default_branch" \
-          "Trunk mode keeps work on \`$default_branch\`; branch creation and reshaping are blocked. Continue with \`git switch $default_branch\`, or use \`git switch <existing-branch>\` for recovery." "$@"
+  project="$(_swiz_project_dir "$dir")"
+  if [[ -f "$policy" ]] && decision="$(command bun --no-env-file --config=/dev/null "$policy" "$project" "$@")"; then
+    case "$decision" in
+      allow) return 1 ;;
+      guard:?*)
+        _swiz_guard "git $subcommand" "git status" "${decision#guard:}"
         return $?
-      fi
-      ;;
-  esac
-
-  return 1
+        ;;
+      deny:?*) printf 'swiz: %s\n' "${decision#deny:}" >&2; return 0 ;;
+    esac
+  fi
+  printf 'swiz: Could not verify git %s. Inspect the checkout with git status.\n' "$subcommand" >&2
+  return 0
 }
 
 _swiz_trunk_mode_has_review_checkout() {
@@ -895,8 +821,7 @@ git() {
   _swiz_check_disk_step "git" "$@" || return 1
   [[ -n "${SWIZ_BYPASS:-}" ]] && { command git "$@"; return $?; }
 
-  local args=()
-  local skip_next=false
+  local args=("$@")
 
   # Identify the git subcommand after global options such as `-C <dir>`.
   # Iterate values directly: bash arrays are zero-based while zsh arrays are
@@ -909,18 +834,6 @@ git() {
   local capture_git_context=false
   local git_cmd_args=()
   for arg in "$@"; do
-    # Keep trailer filtering out of global values, worktree paths and lock reasons.
-    if [[ -n "$git_cmd" && "$git_cmd" != "worktree" ]]; then
-      if $skip_next; then
-        skip_next=false
-        continue
-      fi
-      case "$arg" in
-        --trailer=*) continue ;;
-        --trailer) skip_next=true; continue ;;
-      esac
-    fi
-    args+=("$arg")
     if [[ -z "$git_cmd" ]]; then
       if $skip_global_value; then
         if $capture_git_context; then
@@ -965,8 +878,6 @@ git() {
       remove:2:-h|remove:2:--help) ;;
       add:*|remove:*) _swiz_worktree_guard "$1" "${args[@]}" && return 1 ;;
     esac
-  else
-    _swiz_trunk_mode_git_guard "$git_context_dir" "$git_cmd" "${git_cmd_args[@]}" && return 1
   fi
 
   # Block --no-verify on commit and push
@@ -1008,7 +919,7 @@ git() {
     done
 
     local default_branch
-    default_branch="$(_swiz_get_setting "defaultBranch")"
+    default_branch="$(_swiz_get_setting "defaultBranch" "$git_context_dir")"
     : "${default_branch:=main}"
 
     if $is_delete; then
@@ -1021,10 +932,10 @@ git() {
     fi
 
     local strict_mode
-    strict_mode="$(_swiz_get_setting "strictNoDirectMain")"
+    strict_mode="$(_swiz_get_setting "strictNoDirectMain" "$git_context_dir")"
     if [[ "$strict_mode" == "true" && "$is_delete" != "true" ]]; then
       local current_branch
-      current_branch="$(command git branch --show-current 2>/dev/null)"
+      current_branch="$(command git -C "$git_context_dir" branch --show-current 2>/dev/null)"
       local pushed_to_default=false
       local has_refspec=false
       
@@ -1086,57 +997,6 @@ git() {
           ;;
       esac
       ;;
-    restore)
-      local has_targets=false
-      local target_empty_or_missing=true
-      local in_opts=true
-      local skip_next=false
-
-      for arg in "${git_cmd_args[@]}"; do
-        if $skip_next; then
-          skip_next=false
-          continue
-        fi
-        if $in_opts && [[ "$arg" == "--" ]]; then
-          in_opts=false
-          continue
-        fi
-        if $in_opts && [[ "$arg" == -* ]]; then
-          case "$arg" in
-            --source|-s|--pathspec-from-file|--conflict)
-              skip_next=true
-              ;;
-            --source=*|-s*|--pathspec-from-file=*|--conflict=*)
-              ;;
-            *)
-              ;;
-          esac
-          continue
-        fi
-        has_targets=true
-        # Pathspecs are relative to the -C directory, not the shell's cwd.
-        local target_path="$arg"
-        [[ "$target_path" == /* ]] || target_path="$git_context_dir/$target_path"
-        if [[ -d "$target_path" ]]; then
-          target_empty_or_missing=false
-          break
-        elif [[ -f "$target_path" ]]; then
-          if [[ -s "$target_path" ]]; then
-            target_empty_or_missing=false
-            break
-          fi
-        elif [[ -e "$target_path" ]]; then
-          target_empty_or_missing=false
-          break
-        fi
-      done
-
-      if ! $has_targets || ! $target_empty_or_missing; then
-        printf 'swiz: Do not use `git restore` directly on files with existing content. It silently discards uncommitted changes without recovery.\n' >&2
-        printf 'To discard changes safely, trash the file first with `trash <file>` (recoverable), then run `git restore <file>` to restore the clean revision. Run them as separate commands: this check reads the files before any part of the command runs.\n' >&2
-        return 1
-      fi
-      ;;
     clean)
       printf 'swiz: Do not use `git clean`. It permanently deletes untracked files.\n' >&2
       printf 'Inspect `git status --short --untracked-files=all`. Use `trash <path>` only for a confirmed disposable file you own.\n' >&2
@@ -1187,89 +1047,11 @@ git() {
     done
   fi
 
-  # Block committing staged files containing absolute home directory path
-  if [[ "$git_cmd" == "commit" ]]; then
-    local home_path="${HOME:-}"
-    home_path="${home_path%/}"
-    if [[ -n "$home_path" && "$home_path" != "/" ]]; then
-      if command git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        local staged_files
-        staged_files="$(command git diff --cached --name-only --diff-filter=ACMR 2>/dev/null)"
-        if [[ -n "$staged_files" ]]; then
-          local home_matches
-          home_matches="$(command git diff --cached --name-only --diff-filter=ACMR -z 2>/dev/null | command xargs -0 git grep --cached -F -l -z -e "$home_path" -- 2>/dev/null | tr '\0' '\n' | command grep -v '^$')"
-          if [[ -n "$home_matches" ]]; then
-            printf 'swiz: BLOCKED: staged file content contains your absolute home directory.\n\n' >&2
-            printf 'Affected staged files:\n' >&2
-            echo "$home_matches" | command sed 's/^/  - /' >&2
-            printf '\nReplace the absolute path with `~`, `$HOME`, or a repository-relative path.\n' >&2
-            printf 'Then re-stage every affected file with `git add` and retry the commit.\n' >&2
-            return 1
-          fi
-        fi
-      fi
-    fi
-  fi
-
-  # Block co-authored and AI-signed commits
-  if [[ "$git_cmd" == "commit" ]]; then
-    local commit_msg=""
-    local message_value=""
-    set -- "${git_cmd_args[@]}"
-    while [[ $# -gt 0 ]]; do
-      arg="$1"
-      shift
-      [[ "$arg" == "--" ]] && break
-      message_value=""
-      case "$arg" in
-        -m|--message)
-          if [[ $# -gt 0 ]]; then
-            message_value="$1"
-            shift
-          fi
-          ;;
-        --message=*)
-          message_value="${arg#--message=}"
-          ;;
-        -[^-]*m*)
-          message_value="${arg#*m}"
-          if [[ -z "$message_value" && $# -gt 0 ]]; then
-            message_value="$1"
-            shift
-          fi
-          ;;
-        -F|--file|-C|--reuse-message|-c|--reedit-message)
-          if [[ $# -gt 0 ]]; then
-            local val="$1"
-            shift
-            if [[ -f "$val" ]] && [[ "$arg" == "-F" || "$arg" == "--file" ]]; then
-              message_value="$(command cat "$val" 2>/dev/null)"
-            else
-              message_value="[EXTERNAL_MSG_SOURCE]"
-            fi
-          fi
-          ;;
-      esac
-      if [[ -n "$message_value" ]]; then
-        commit_msg="${commit_msg}${commit_msg:+$'\n\n'}${message_value}"
-      fi
-    done
-
-    if [[ -n "$commit_msg" ]]; then
-      if printf '%s' "$commit_msg" | command grep -qi "Co-authored-by:"; then
-        printf 'swiz: Co-authored commits are blocked.\n' >&2
-        printf 'Create commits without co-author attribution.\n' >&2
-        return 1
-      fi
-      if printf '%s' "$commit_msg" | command grep -qisE "generated.*with.*claude.*code"; then
-        printf 'swiz: AI-generation signatures in commit messages are blocked.\n' >&2
-        printf 'Write your own commit messages.\n' >&2
-        return 1
-      fi
-    else
-      printf 'swiz: Warning: Co-authored commits are not allowed. Please ensure your commit message doesn'\''t contain '\''Co-authored-by:'\'' lines.\n' >&2
-    fi
-  fi
+  case "$git_cmd" in
+    branch|checkout|switch|restore|rm|commit|push|fetch|pull|ls-remote)
+      _swiz_git_guard "$git_cmd" "$git_context_dir" "${args[@]}" && return 1
+      ;;
+  esac
 
   # Delegate to chained wrapper or raw git
   _swiz_run_git "${args[@]}"

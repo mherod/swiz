@@ -20,47 +20,72 @@ import { type ToolHookInput, toolHookInputSchema } from "../src/schemas.ts"
 import { readProjectSettings } from "../src/settings.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
 import { gitCheckoutRefExists } from "../src/utils/git-checkout.ts"
-import { collectGitBranchChanges } from "../src/utils/git-utils.ts"
-import { parseGitInvocationTokens, splitShellSegments } from "../src/utils/shell-patterns.ts"
-
-// Detect commands that create or fetch from main/default branch
-const GIT_FETCH_FROM_MAIN_RE = /\bgit\s+(?:pull|fetch)\s+(?:origin\s+)?main(?=\s|$)/
-const GIT_BRANCH_FROM_MAIN_RE =
-  /\bgit\s+(?:checkout\s+-[bB]|branch)\s+(?:\S+\s+)?(?:origin\/)?main(?=\s|$)/
-const GIT_CHECKOUT_TO_MAIN_RE =
-  /\bgit\s+(?:checkout|switch)\s+(?:origin\/)?main(?=\s|$)(?!\s+-[bB])/
+import { gitInvocationDirectory } from "../src/utils/git-invocation.ts"
+import { collectGitBranchChanges, gitBranchChange } from "../src/utils/git-utils.ts"
+import {
+  type ParsedGitInvocationTokens,
+  parseGitInvocationTokens,
+  splitShellSegments,
+} from "../src/utils/shell-patterns.ts"
 
 // Keywords that indicate hotfix, release, or production workflows
 const HOTFIX_RELEASE_KEYWORDS_RE =
   /\b(?:hotfix|release|production|backport|emergency|critical|patch)\b/i
 
-async function detectIntegrationBase(cwd: string): Promise<string | null> {
+export async function detectIntegrationBase(cwd: string): Promise<string | null> {
   // Explicit project policy takes precedence over an old remote-tracking dev ref.
   if ((await readProjectSettings(cwd))?.trunkMode) return null
   for (const branch of ["dev", "develop"]) {
-    if (await Bun.file(`${cwd}/.git/refs/remotes/origin/${branch}`).exists()) return branch
+    const ref = `refs/remotes/origin/${branch}`
+    if (
+      (await Bun.file(`${cwd}/.git/${ref}`).exists()) ||
+      (await gitCheckoutRefExists({ globalArgs: [], subcommand: "", args: [] }, cwd, ref))
+    )
+      return branch
   }
   return null
 }
 
-function branchesFromMain(segment: string): boolean {
-  return GIT_BRANCH_FROM_MAIN_RE.test(segment) && collectGitBranchChanges(segment).length > 0
+function syncsMain(operands: string[]): boolean {
+  return operands[0] === "main" || (operands[0] === "origin" && operands.slice(1).includes("main"))
 }
 
-async function usesMainAsBase(command: string, cwd: string): Promise<boolean> {
+/** Keep recovery on an existing local main possible in a Git-flow repository. */
+export async function usesMainAsBase(
+  invocation: ParsedGitInvocationTokens,
+  cwd: string,
+  chainedChange = false
+): Promise<boolean> {
+  const { subcommand, args } = invocation
+  const operands = args.filter((arg) => !arg.startsWith("-"))
+  if (["fetch", "pull"].includes(subcommand)) return syncsMain(operands)
+  if (!["checkout", "switch", "branch"].includes(subcommand)) return false
+  if (subcommand === "checkout" && args.includes("--")) return false
+  return await checkoutBasedOnMain(invocation, cwd, operands.at(-1), chainedChange)
+}
+
+async function checkoutBasedOnMain(
+  invocation: ParsedGitInvocationTokens,
+  cwd: string,
+  last: string | undefined,
+  chainedChange: boolean
+) {
+  const { subcommand } = invocation
+  if (!["main", "origin/main"].includes(last ?? "")) return false
+  if (gitBranchChange(invocation)) return true
+  if (subcommand === "branch") return false
+  if (chainedChange || last !== "main") return true
+  return !(await gitCheckoutRefExists(invocation, cwd, "refs/heads/main"))
+}
+
+async function mainBaseDirectory(command: string, cwd: string): Promise<string | null> {
+  const chainedChange = collectGitBranchChanges(command).length > 0
   for (const segment of splitShellSegments(command)) {
     const invocation = parseGitInvocationTokens(segment)
-    if (!invocation) continue
-    if (GIT_FETCH_FROM_MAIN_RE.test(segment) || branchesFromMain(segment)) return true
-    if (!GIT_CHECKOUT_TO_MAIN_RE.test(segment)) continue
-
-    // Returning to the existing local default branch is part of stop recovery.
-    // A remote ref, implicit branch creation or a chained branch change is different.
-    if (invocation.args.length !== 1 || invocation.args[0] !== "main") return true
-    if (collectGitBranchChanges(command).length > 0) return true
-    if (!(await gitCheckoutRefExists(invocation, cwd, "refs/heads/main"))) return true
+    if (invocation && (await usesMainAsBase(invocation, cwd, chainedChange)))
+      return await gitInvocationDirectory(invocation.globalArgs, cwd)
   }
-  return false
+  return null
 }
 
 function isHotfixOrReleaseIntent(transcript: string): boolean {
@@ -86,8 +111,9 @@ export async function evaluateGitFlowGate(input: unknown): Promise<SwizHookOutpu
   // Only applies to shell commands
   if (!isShellTool(toolName) || !command.includes("main")) return {}
 
-  if (!(await usesMainAsBase(command, cwd))) return {}
-  const integrationBase = await detectIntegrationBase(cwd)
+  const target = await mainBaseDirectory(command, cwd)
+  if (!target) return {}
+  const integrationBase = await detectIntegrationBase(target)
   if (!integrationBase) {
     return preToolUseAllow(
       "Trunk-based workflow applies by project settings or absence of a Git-flow integration branch."

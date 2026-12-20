@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { join } from "node:path"
-import { $ } from "bun"
+import { dirname, join } from "node:path"
+import { gitAt } from "../src/utils/git-worktree-state.ts"
 import { useTempDir } from "../src/utils/test-utils.ts"
 
 const SHIM_PATH = join(import.meta.dir, "shim.sh")
@@ -13,32 +13,17 @@ async function runShim(
   exitCode: number
   stderr: string
   stdout: string
-  gitCalls: string
 }> {
   const cwd = await tmp.create()
-  const gitLog = join(cwd, "git-calls")
-  await Bun.write(gitLog, "")
-  const mocks = {
-    git: `#!/bin/sh
-printf '%s\\n' "$*" >> "$GIT_CALL_LOG"
-case "$*" in
-  'rev-parse --is-inside-work-tree') [ -n "$STAGED_FILE" ] ;;
-  'diff --cached --name-only --diff-filter=ACMR') printf '%s\\n' "$STAGED_FILE" ;;
-  'diff --cached --name-only --diff-filter=ACMR -z') printf '%s\\0' "$STAGED_FILE" ;;
-  "grep --cached -F -l -z -e $HOME -- $STAGED_FILE")
-    [ "$MATCHES_HOME" = 1 ] || exit 1
-    printf '%s\\0' "$STAGED_FILE" ;;
-  *) echo "Unexpected Git invocation: $*" >&2; exit 97 ;;
-esac
-`,
-    // Linux normally provides command only as a shell builtin.
-    command: "#!/bin/sh\nexit 127\n",
-    bun: "#!/bin/sh\nexit 0\n",
-    swiz: "#!/bin/sh\nexit 0\n",
-  }
-  for (const [name, script] of Object.entries(mocks)) {
-    await Bun.write(join(cwd, name), script)
-    await $`chmod 755 ${join(cwd, name)}`
+  const home = join(cwd, "home")
+  if (opts.stagedFile) {
+    await gitAt(cwd, "init", "-q", "-b", "main")
+    await gitAt(cwd, "config", "user.name", "Taylor Reader")
+    await gitAt(cwd, "config", "user.email", "taylor@fixture.dev")
+    await Bun.write(join(cwd, opts.stagedFile), opts.matchesHome ? `${home}/a` : "~/a")
+    await gitAt(cwd, "add", "--", opts.stagedFile)
+    // Only the index is authoritative, even if the file on disk now differs.
+    await Bun.write(join(cwd, opts.stagedFile), opts.matchesHome ? "~/a" : `${home}/a`)
   }
   const script = [
     "git() { printf 'git:%s\\n' \"$*\"; }",
@@ -51,11 +36,9 @@ esac
     cwd,
     env: {
       ...process.env,
-      HOME: join(cwd, "home"),
-      PATH: `${cwd}:/usr/bin:/bin`,
-      GIT_CALL_LOG: gitLog,
-      STAGED_FILE: opts.stagedFile ?? "",
-      MATCHES_HOME: opts.matchesHome ? "1" : "0",
+      HOME: home,
+      PATH: `${dirname(process.execPath)}:${process.env.PATH}`,
+      SWIZ_NO_DAEMON: "1",
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -65,7 +48,7 @@ esac
     new Response(proc.stderr).text(),
     proc.exited,
   ])
-  return { exitCode, stderr, stdout, gitCalls: await Bun.file(gitLog).text() }
+  return { exitCode, stderr, stdout }
 }
 
 describe("shell shim Git and GitHub security", () => {
@@ -83,13 +66,14 @@ describe("shell shim Git and GitHub security", () => {
     expect(result.stdout).toContain("git:push --force-with-lease origin main")
   })
 
-  test("strips trailer arguments before delegating", async () => {
+  test("denies trailer options without rewriting the message", async () => {
     const result = await runShim(
       "git commit -m 'fix: message' --trailer 'Co-authored-by: Bot <bot@example.com>'"
     )
 
-    expect(result.exitCode).toBe(0)
-    expect(result.stdout).toBe("git:commit -m fix: message\n")
+    expect(result.exitCode).toBe(1)
+    expect(result.stderr).toContain("--trailer")
+    expect(result.stdout).toBe("")
   })
 
   test("blocks --no-verify after Git global options", async () => {
@@ -149,7 +133,6 @@ describe("shell shim Git and GitHub security", () => {
     expect(result.exitCode).toBe(1)
     expect(result.stderr).toContain("staged file content contains your absolute home directory")
     expect(result.stderr).toContain(stagedFile)
-    expect(result.gitCalls).toContain("grep --cached -F -l -z -e ")
   })
 
   test("allows git commit when staged files use relative home paths", async () => {
@@ -159,7 +142,5 @@ describe("shell shim Git and GitHub security", () => {
 
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toContain("git:commit -m test")
-
-    expect(result.gitCalls).toContain("grep --cached -F -l -z -e ")
   })
 })

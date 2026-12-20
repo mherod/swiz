@@ -119,6 +119,38 @@ export async function checkGitIdentity(
   return { ok: problems.length === 0, isGitRepo: true, identity, problems, readable: true }
 }
 
+/** Check the configured author separately from repository access and signing. */
+export async function commitIdentityProblem(
+  globals: string[],
+  cwd: string,
+  input: object = {}
+): Promise<string | null> {
+  for (let i = 0; i < globals.length; i++) {
+    const flag = globals[i]!
+    if (["-C", "--git-dir", "--work-tree", "--namespace"].includes(flag)) {
+      i++
+      continue
+    }
+    const entry =
+      flag === "-c" || flag === "--config-env"
+        ? globals[++i]
+        : flag.replace(/^(?:-c|--config-env=)/, "")
+    if (/^user\.(?:name|email)=/i.test(entry ?? "")) {
+      return (
+        "BLOCKED: git commit cannot override user.name or user.email with `git -c`.\n\n" +
+        "Use the repository or global git config identity for commits, then retry without per-command author overrides."
+      )
+    }
+  }
+  const result = await checkGitIdentity(cwd, input)
+  if (!result.isGitRepo || result.ok) return null
+  return (
+    "BLOCKED: git commit author identity is not valid.\n\n" +
+    `Problems:\n${result.problems.map((problem) => `  - ${problem}`).join("\n")}\n\n` +
+    "Fix the repository or global git config user.name/user.email, then retry the commit."
+  )
+}
+
 function identitiesMatch(left: GitIdentity, right: GitIdentity): boolean {
   return (
     normalize(left.name) === normalize(right.name) &&

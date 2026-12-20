@@ -1,0 +1,165 @@
+/** Evaluate the original Git argv. No shell parsing or fabricated agent session. */
+import { stat } from "node:fs/promises"
+import { resolve } from "node:path"
+import { isProhibitedAttributionLine } from "../../hooks/commitmsg-scrub-coauthors.ts"
+import { stagedSnapshotProblem } from "../../hooks/precommit-staged-validation.ts"
+import {
+  detectIntegrationBase,
+  usesMainAsBase,
+} from "../../hooks/pretooluse-gitflow-integration-base-gate.ts"
+import { resolveGitPaths } from "../git-helpers.ts"
+import { commitIdentityProblem } from "../git-identity.ts"
+import { stagedRemovalProblem } from "../peer-staged-paths.ts"
+import { readProjectSettings } from "../settings.ts"
+import { gitInvocationDirectory } from "./git-invocation.ts"
+import { isPermittedRestoreExtraction, restoreTargets } from "./git-restore-policy.ts"
+import { trunkBranchChange } from "./git-utils.ts"
+import { overridesGitTarget, resolveWorktreeRepository } from "./git-worktree-policy.ts"
+import {
+  commitAttribution,
+  hasTrailerOption,
+  inlineCommitMessages,
+  type ParsedGitInvocationTokens,
+  parseGitArgv,
+} from "./shell-patterns.ts"
+import { trunkModeGuidance } from "./trunk-mode-guidance.ts"
+
+async function fileMessage(args: string[], directory: string): Promise<string> {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === "--") break
+    if (["-m", "--message", "--author", "-C", "-c"].includes(arg)) {
+      i++
+      continue
+    }
+    const name = ["-F", "--file"].includes(arg)
+      ? args[++i]
+      : arg.match(/^(?:-F|--file=)(.+)$/s)?.[1]
+    if (!name || name === "-") continue
+    const path = resolve(directory, name)
+    // Never consume Git's stdin or a pipe while inspecting the message.
+    if ((await stat(path).catch(() => null))?.isFile()) return Bun.file(path).text()
+  }
+  return ""
+}
+
+async function commitProblem(
+  invocation: ParsedGitInvocationTokens,
+  directory: string,
+  root?: string
+): Promise<string | null> {
+  const { args, globalArgs } = invocation
+  const message = [...inlineCommitMessages(args), await fileMessage(args, directory)].join("\n\n")
+  const attribution = commitAttribution(message)
+  if (attribution === "co-author") return "Co-authored commits are blocked."
+  if (attribution === "claude-code")
+    return "AI-generation signatures in commit messages are blocked."
+  if (message.split(/\r?\n/).some(isProhibitedAttributionLine))
+    return "Remove prohibited attribution from the commit message."
+  const problem = await commitIdentityProblem(globalArgs, root ?? directory)
+  return problem ?? (root ? await stagedSnapshotProblem(root) : null)
+}
+
+async function checkIdentity(argv: string[], cwd: string): Promise<string | null> {
+  const { gitInvocation, identityHookSignal, identityRecovery } = await import(
+    "../github-hook-identity.ts"
+  )
+  const { isGithubIncidentError } = await import("../github-incident.ts")
+  const { checkTarget } = await import("../../hooks/pretooluse-github-identity.ts")
+  let target: ReturnType<typeof gitInvocation> = null
+  try {
+    target = gitInvocation(["git", ...argv], { cwd, env: process.env })
+    if (target) await checkTarget(target, identityHookSignal())
+    return null
+  } catch (error) {
+    if (isGithubIncidentError(error)) {
+      process.stderr.write(
+        "swiz: GitHub verification is unavailable. Local Git checks remain active.\n"
+      )
+      return null
+    }
+    return identityRecovery(
+      error instanceof Error ? error : new Error("Could not verify Git identity."),
+      target?.transport
+    )
+  }
+}
+
+async function branchProblem(
+  invocation: ParsedGitInvocationTokens,
+  cwd: string,
+  root: string
+): Promise<string | null> {
+  const settings = await readProjectSettings(root, { strict: true })
+  if (settings?.trunkMode) {
+    if (!(await trunkBranchChange(invocation, cwd))) return null
+    return trunkModeGuidance(settings.defaultBranch).summary
+  }
+  if (!(await usesMainAsBase(invocation, cwd))) return null
+  const branch = await detectIntegrationBase(root)
+  return branch ? `Use origin/${branch} as the integration base for feature work.` : null
+}
+
+async function checkLocal(
+  invocation: ParsedGitInvocationTokens,
+  directory: string,
+  root?: string
+): Promise<string | null> {
+  const { subcommand, args } = invocation
+  if (hasTrailerOption(args))
+    return "The --trailer option is blocked. Write the commit message directly."
+  if (subcommand === "commit") return commitProblem(invocation, directory, root)
+  if (subcommand === "rm") return stagedRemovalProblem(args, directory)
+  if (
+    subcommand === "restore" &&
+    !(await isPermittedRestoreExtraction(restoreTargets(args, directory)))
+  )
+    return "Do not use `git restore` on populated or uncertain paths. To recover a file, move it to Trash first, then restore its clean revision in separate commands."
+  return null
+}
+
+async function verifiedLocation(invocation: ParsedGitInvocationTokens, cwd: string) {
+  const { globalArgs } = invocation
+  const directory = await gitInvocationDirectory(globalArgs, cwd)
+  if (!directory || overridesGitTarget()) return null
+  if (
+    globalArgs.some((arg) =>
+      /^(?:-c|--config-env=)?(?:core\.(?:worktree|bare)|include(?:if)?\..+)=/i.test(arg)
+    )
+  )
+    return null
+  const root = (await resolveGitPaths(directory))?.workTree
+  if (globalArgs.some((arg) => /^--(?:git-dir|work-tree)(?:=|$)/.test(arg))) {
+    if (!root || (await resolveWorktreeRepository(invocation, cwd)) !== root) return null
+  }
+  return { directory, root }
+}
+
+async function decide(argv: string[], project: string): Promise<string> {
+  const invocation = parseGitArgv(argv)
+  if (!invocation) throw new Error("Expected a Git operation")
+  const { subcommand } = invocation
+  const cwd = process.cwd()
+  const location = await verifiedLocation(invocation, cwd)
+  if (!location) return "deny:Use git -C to select a single verified worktree."
+  const { directory, root } = location
+  const problem = await checkLocal(invocation, directory, root)
+  if (problem) return `deny:${problem}`
+  if (["branch", "checkout", "switch", "pull", "fetch"].includes(subcommand)) {
+    const reason = await branchProblem(invocation, cwd, root ?? project)
+    if (reason) return `guard:${reason}`
+  }
+  if (["commit", "push", "pull", "fetch", "ls-remote"].includes(subcommand)) {
+    const identity = await checkIdentity(argv, cwd)
+    if (identity) return `deny:${identity}`
+  }
+  return "allow"
+}
+
+if (import.meta.main) {
+  void decide(process.argv.slice(3), process.argv[2]!)
+    .then((result) => process.stdout.write(result))
+    .catch(() => {
+      process.exitCode = 1
+    })
+}

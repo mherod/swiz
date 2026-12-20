@@ -33,7 +33,12 @@ const STAGED_SOURCE_RE = /\.(ts|tsx|js|jsx|mjs|cjs)$/
 const FOCUSED_TEST_EXCLUDE_RE = /^hooks\/|\.test\.(ts|tsx|js|jsx)$|__tests__\//
 
 async function getStagedDiff(cwd: string): Promise<string> {
-  return (await git(["diff", "--cached", "-U0"], cwd)) ?? ""
+  return (
+    (await git(
+      ["diff", "--cached", "--no-ext-diff", "--no-color", "--dst-prefix=b/", "-U0"],
+      cwd
+    )) ?? ""
+  )
 }
 
 interface Finding {
@@ -48,7 +53,8 @@ function scanDiff(diff: string): Finding[] {
 
   for (const line of diff.split("\n")) {
     if (line.startsWith("+++ b/")) {
-      currentFile = line.slice(6)
+      // Git appends a tab to unquoted paths containing spaces.
+      currentFile = line.slice(6).replace(/\t$/, "")
       continue
     }
     if (!line.startsWith("+") || line.startsWith("+++")) continue

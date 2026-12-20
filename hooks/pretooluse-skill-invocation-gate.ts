@@ -35,7 +35,7 @@
 
 import { agentHasTaskListToolForHookPayload } from "../src/agent-paths.ts"
 import { GATE_REQUIRED_SKILLS } from "../src/gate-required-skills.ts"
-import { checkGitIdentity } from "../src/git-identity.ts"
+import { commitIdentityProblem } from "../src/git-identity.ts"
 import { READINESS_GUIDANCE } from "../src/issue-refinement.ts"
 import {
   preToolUseAllow,
@@ -60,6 +60,7 @@ import {
 } from "../src/skill-utils.ts"
 import { SWIZ_INCOMING_ROOT, skillRequirementCooldownPath } from "../src/temp-paths.ts"
 import { isAnyProviderTaskListTool, isShellTool } from "../src/tool-matchers.ts"
+import { gitInvocationDirectory } from "../src/utils/git-invocation.ts"
 import {
   GH_ISSUE_ADD_TRIAGED_LABEL_RE,
   GH_ISSUE_LABEL_CHANGE_RE,
@@ -77,7 +78,11 @@ import {
   readNativeTaskToolAvailability,
   shouldEnforceTaskGovernance,
 } from "../src/utils/inline-hook-helpers.ts"
-import { stripQuotedShellStrings } from "../src/utils/shell-patterns.ts"
+import {
+  parseGitInvocationTokens,
+  splitShellSegments,
+  stripQuotedShellStrings,
+} from "../src/utils/shell-patterns.ts"
 
 const SKILL_REQUIREMENT_COOLDOWN_MS = 2 * 60 * 1000
 
@@ -357,30 +362,18 @@ function getShellCommand(rawInput: Record<string, any>): string {
   return ((toolInput.command as string) ?? (toolInput.cmd as string)) || ""
 }
 
-function hasGitCommitIdentityOverride(command: string): boolean {
-  return GIT_COMMIT_RE.test(command) && /\s-c\s+user\.(?:name|email)=/i.test(command)
-}
-
 async function checkCommitIdentityPreflight(
   input: Record<string, any>,
   cwd: string
 ): Promise<SwizHookOutput | null> {
-  const command = getShellCommand(input)
-  if (hasGitCommitIdentityOverride(command)) {
-    return preToolUseDeny(
-      "BLOCKED: git commit cannot override user.name or user.email with `git -c`.\n\n" +
-        "Use the repository or global git config identity for commits, then retry without per-command author overrides."
-    )
+  for (const segment of splitShellSegments(getShellCommand(input))) {
+    const invocation = parseGitInvocationTokens(segment)
+    if (invocation?.subcommand !== "commit") continue
+    const directory = await gitInvocationDirectory(invocation.globalArgs, cwd)
+    const problem = await commitIdentityProblem(invocation.globalArgs, directory ?? cwd, input)
+    if (problem) return preToolUseDeny(problem)
   }
-
-  const result = await checkGitIdentity(cwd, input)
-  if (!result.isGitRepo || result.ok) return null
-
-  return preToolUseDeny(
-    "BLOCKED: git commit author identity is not valid.\n\n" +
-      `Problems:\n${result.problems.map((problem) => `  - ${problem}`).join("\n")}\n\n` +
-      "Fix the repository or global git config user.name/user.email, then retry the commit."
-  )
+  return null
 }
 
 async function checkSkillSpecificPreflight(
