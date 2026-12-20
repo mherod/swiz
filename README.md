@@ -6,7 +6,7 @@ One manifest of TypeScript hook scripts gets installed across Claude Code, Curso
 
 When `swiz idea` and `swiz continue` are used together, the system can enter a **self-directed loop** — a closed-loop state where the agent's own outputs become the next inputs, expanding the project without external prompts. See [docs/ai-providers.md](docs/ai-providers.md#self-directed-loop) for the canonical terminology.
 
-**183 hooks. 19 event routes. Every agent. Zero compromises.**
+**184 hooks. 19 event routes. Every agent. Zero compromises.**
 
 ## Install
 
@@ -143,7 +143,7 @@ Stop hooks run before the agent is allowed to end a session. They're the last li
 | `stop-git-status.ts` | Modular git workflow validation — detects uncommitted changes, unpushed commits, branch divergence. Blocks stop until git state is clean. Separated into independent validators (context, uncommitted-changes, remote-state, push-cooldown, background-push-detector, action-plan, evaluate) for testability and reusability. See [hook-extraction-pattern.md](docs/hook-extraction-pattern.md) for modular architecture details. |
 | `stop-personal-repo-issues.ts` | Blocks stop if there are unassigned issues on a personal repository. |
 
-### PreToolUse (91)
+### PreToolUse (92)
 
 PreToolUse hooks intercept tool calls *before* they execute. A blocking hook here prevents the action entirely — the agent has to find another way.
 
@@ -160,6 +160,7 @@ PreToolUse hooks intercept tool calls *before* they execute. A blocking hook her
 | `pretooluse-no-cp.ts`                          | Blocks `cp` usage and redirects to `ditto` for reliable file and directory copying with metadata preservation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `pretooluse-git-index-lock.ts`                 | Blocks git commands when `.git/index.lock` exists. Prevents wasting turns on operations that will fail because another git process is running or a stale lock was left behind.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `pretooluse-no-npm.ts`                         | Intercepts `npm` and `yarn` commands and redirects to the project's actual package manager. No more lock file corruption from the wrong tool.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `pretooluse-low-battery.ts` | Blocks builds, lint and typechecks below **10% battery**, including while charging. Stop and SubagentStop can finish without prompting for retries. |
 | `pretooluse-low-disk-space.ts` | Requires **5 GiB free disk space and 2 GiB available RAM** before a launch. Checks shell, terminal, skill and permission requests before daemon dispatch. If either reading is low or unavailable, Swiz blocks work including opaque scripts and Git commands that can run hooks. Recognized inspection and cleanup commands stay available. Low disk warnings suggest up to four ignored worktree outputs on the affected volume, or one for Codex. Swiz leaves files and running processes alone. |
 | `pretooluse-no-git-checks.ts`                  | Blocks `--no-git-checks` (and the `npm_config_no_git_checks=1` env-var equivalent) when used with `npm` or `pnpm`. These flags suppress the dirty-worktree / branch-sync checks around `publish` — fix the underlying state instead of bypassing the guard.                                                                                                                                                                                                                                                                                                                                                       |
 | `pretooluse-no-home-paths.ts`                  | Blocks `git commit` when any staged file snapshot contains the current user's absolute home-directory path. Reports affected files and requires portable paths plus re-staging. Also separates index mutations (`git add`/`rm`/`mv`) from commits; the scheduled pre-commit validation repeats the same staged-snapshot check so `git commit -a` cannot bypass it. |
@@ -693,6 +694,8 @@ Shimmed commands: `git`, `gh`, `grep`, `egrep`, `fgrep`, `find`, `sed`, `awk`, `
 The shim provides shell-command enforcement for clients whose native hook coverage is incomplete. It cannot intercept editor tools or replace session, prompt, and stop events. Check the running Cursor host's event support separately.
 
 For direct, noninteractive Codex commands, Bash and Zsh check both resource minimums when they source the shim. The check sees the whole command before the first step. Wrapped package managers, runtimes and Git check again before each invocation. A shell that never sources the shim has no shell-level check.
+
+On macOS and Linux, Swiz checks the system battery before recognized builds, lint commands and typechecks. Below **10%**, it blocks those commands and lets the agent stop even with unfinished work. Connect power and resume at 10% or higher. If the battery level is unavailable, normal command and Stop rules apply. Low disk space or memory alone never relaxes Stop.
 
 Each guarded launch needs at least **5 GiB free on every detected target filesystem** and **2 GiB of available RAM**. Exactly meeting both minimums passes. Swiz checks dev servers, builds, linking, typechecks, lint, tests and other commands that can start work. The same policy runs before this repository's Lefthook lint, typecheck and pre-push test commands. The existing `pretooluse-low-disk-space.ts` setting controls both checks on agent launches.
 

@@ -11,6 +11,7 @@ const indexPath = join(import.meta.dir, "../../index.ts")
 const dispatchPath = join(import.meta.dir, "../commands/dispatch.ts")
 const hookPath = join(import.meta.dir, "../../hooks/pretooluse-low-disk-space.ts")
 const memoryPath = join(import.meta.dir, "../utils/available-memory.ts")
+const batteryPath = join(import.meta.dir, "../utils/battery-level.ts")
 
 interface Scenario {
   name: string
@@ -27,6 +28,8 @@ interface Scenario {
   ram?: number | null
   deny?: boolean
   denyOnLowRam?: boolean
+  battery?: number | null
+  batteryDisabled?: boolean
 }
 
 const scenarios: Scenario[] = [
@@ -158,6 +161,8 @@ async function fixture(scenario: Scenario) {
     `import { spyOn } from "bun:test"
      import * as fs from "node:fs/promises"
      import * as memory from ${JSON.stringify(memoryPath)}
+     import * as power from ${JSON.stringify(batteryPath)}
+     spyOn(power, "getBatteryLevel").mockResolvedValue(${scenario.battery === undefined ? 100 : scenario.battery})
      spyOn(memory, "getAvailableMemoryBytes").mockResolvedValue(${
        scenario.ram === undefined ? MIN_AVAILABLE_MEMORY_BYTES : scenario.ram
      })
@@ -170,10 +175,14 @@ async function fixture(scenario: Scenario) {
        spyOn(hook, "evaluateLowDiskSpace").mockRejectedValue(new Error("simulated failure"))
      }`
   )
-  if (scenario.disabled) {
+  if (scenario.disabled || scenario.batteryDisabled) {
     await Bun.write(
       join(cwd, ".swiz/config.json"),
-      JSON.stringify({ disabledHooks: ["pretooluse-low-disk-space.ts"] })
+      JSON.stringify({
+        disabledHooks: [
+          scenario.batteryDisabled ? "pretooluse-low-battery.ts" : "pretooluse-low-disk-space.ts",
+        ],
+      })
     )
   }
   const full = join(cwd, "full.ts")
@@ -187,7 +196,37 @@ async function fixture(scenario: Scenario) {
   return { cwd, preload, entry: scenario.full ? [full] : [indexPath, "dispatch"] }
 }
 
-const cases = [...scenarios, ...memoryScenarios]
+const batteryScenarios: Scenario[] = [
+  { name: "low battery before thin dispatch", battery: 9, deny: true },
+  { name: "low battery before full dispatch", full: true, battery: 0, deny: true },
+  { name: "low battery with disk guard disabled", disabled: true, battery: 9, deny: true },
+  { name: "low battery with battery guard disabled", batteryDisabled: true, battery: 9 },
+  { name: "battery at minimum", battery: 10 },
+  { name: "unavailable battery", battery: null },
+  { name: "low battery permits dev servers", battery: 9, input: { cmd: "bun run dev" } },
+  { name: "battery check does not run after a tool", battery: 9, event: "postToolUse" },
+  {
+    name: "low battery in a nested command",
+    battery: 9,
+    tool: "functions.exec",
+    input: { code: 'await tools.exec_command({cmd:"bun link && bun run build"})' },
+    deny: true,
+  },
+  {
+    name: "low battery in a Cursor shell",
+    battery: 8,
+    agent: "cursor",
+    alias: "beforeShellExecution",
+    tool: "Shell",
+    input: { command: "bun run lint" },
+    deny: true,
+  },
+]
+const cases = [
+  ...scenarios,
+  ...memoryScenarios,
+  ...batteryScenarios.map((s) => ({ ...s, free: MIN_FREE_DISK_BYTES })),
+]
 test.each(cases)("resource preflight — $name", async (scenario) => {
   const { cwd, preload, entry } = await fixture(scenario)
   let requests = 0
@@ -238,6 +277,11 @@ test.each(cases)("resource preflight — $name", async (scenario) => {
     const response = JSON.parse(result.stdout)
     if (scenario.deny) {
       expect(requests).toBe(0)
+      if (scenario.battery !== undefined) {
+        assertDenial(response, event, "Low battery", "10%")
+        expect(JSON.stringify(response)).not.toContain("Do not try to stop")
+        return
+      }
       const ram = scenario.ram !== undefined
       const shortage = ram ? "Low memory" : "Low disk space"
       const reason = scenario.failure || scenario.ram === null ? "could not verify" : shortage

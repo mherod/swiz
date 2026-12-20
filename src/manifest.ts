@@ -89,6 +89,7 @@ import pretooluseIssueWorkflowGate from "../hooks/pretooluse-issue-workflow-gate
 import pretoolusJsonValidation from "../hooks/pretooluse-json-validation.ts"
 import pretooluseLargeFiles from "../hooks/pretooluse-large-files.ts"
 import pretooluseLongSleep from "../hooks/pretooluse-long-sleep.ts"
+import pretooluseLowBattery from "../hooks/pretooluse-low-battery.ts"
 import pretooluseLowDiskSpace from "../hooks/pretooluse-low-disk-space.ts"
 import pretooluseMainBranchScopeGate from "../hooks/pretooluse-main-branch-scope-gate.ts"
 import pretoolUseManiOrderValidation from "../hooks/pretooluse-manifest-order-validation.ts"
@@ -325,7 +326,11 @@ export const bundledHookManifest: HookGroup[] = [
   {
     event: "preToolUse",
     matcher: "Bash|exec|functions.exec",
-    hooks: [{ hook: pretooluseLowDiskSpace }, { hook: pretooluseTrunkModeWorktreeCreation }],
+    hooks: [
+      { hook: pretooluseLowDiskSpace },
+      { hook: pretooluseLowBattery },
+      { hook: pretooluseTrunkModeWorktreeCreation },
+    ],
   },
   {
     event: "preToolUse",

@@ -30,6 +30,7 @@ import {
   shouldCaptureIncomingPayloads,
 } from "../dispatch/incoming-capture.ts"
 import { tryInstallRegistryFastPath } from "../dispatch/install-registry-fast-path.ts"
+import { tryLowBatteryFastPath } from "../dispatch/low-battery-fast-path.ts"
 import { tryLowDiskSpaceFastPath } from "../dispatch/low-disk-space-fast-path.ts"
 import { normalizeAgentHookPayload } from "../dispatch/payload-normalize.ts"
 import { formatRecoveryOutput } from "../dispatch/recovery-output.ts"
@@ -456,6 +457,7 @@ export async function runThinDispatch(
     enrichDispatchPayload(payload, parsedArgs.agentId, processStartedAt)
 
     const block =
+      (await tryLowBatteryFastPath(canonicalEvent, hookEventName, payload)) ??
       (await tryLowDiskSpaceFastPath(canonicalEvent, hookEventName, payload)) ??
       (await tryInstallRegistryFastPath(canonicalEvent, hookEventName, payload))
     if (block) {

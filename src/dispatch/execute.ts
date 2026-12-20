@@ -49,6 +49,7 @@ import {
   releaseDispatchSessionLines,
   type TranscriptSummary,
 } from "../transcript-summary.ts"
+import { type BatteryReader, lowBatteryLevel, MIN_BATTERY_PERCENT } from "../utils/battery-level.ts"
 import { getEffectiveSwizSettingsForToolHook } from "../utils/hook-effective-settings.ts"
 import { releaseSessionBranches, stopBranchLookups } from "../utils/session-branch-ownership.ts"
 import { checkIncompleteTasks } from "../utils/stop-incomplete-tasks-core.ts"
@@ -441,6 +442,8 @@ export interface DispatchRequest {
   lifecycleStopAdvisory?: string
   /** Injectable device input idle probe; production samples macOS at each stop event. */
   idleSecondsProvider?: IdleSecondsProvider
+  /** Trusted system probe. Never take battery readings from the agent payload. */
+  batteryReader?: BatteryReader
 }
 
 export interface DispatchResult {
@@ -638,9 +641,32 @@ function buildLifecycleEvent(
   }
 }
 
+/** Only the user can connect power. Return a normal Stop allowance before
+ * incomplete-task checks, auto-continuation or message rewriting can run. */
+async function allowLowBatteryStop(req: DispatchRequest, level: number): Promise<DispatchResult> {
+  const stages: DispatchStageDurations = {}
+  const ctx = await buildDispatchContext(req, stages)
+  req.signal?.throwIfAborted()
+  const response = {
+    reason: `Battery at ${level}%. Stop allowed. Checks resume at ${MIN_BATTERY_PERCENT}%.`,
+  }
+  normalizeDispatchResponse(response, ctx)
+  assertDispatchResponseMatchesWire(response, ctx.canonicalEvent, ctx.hookEventName, ctx.agentId)
+  return {
+    response,
+    timing: { route: DISPATCH_ROUTES[ctx.canonicalEvent] ?? "blocking", stages, hookCount: 0 },
+  }
+}
+
 export function executeDispatch(req: DispatchRequest): Promise<DispatchResult> {
   return withLogBuffer(async () => {
-    const result = isStopLikeDispatchEvent(req.canonicalEvent)
+    const stopping = isStopLikeDispatchEvent(req.canonicalEvent)
+    if (stopping) {
+      const level = await lowBatteryLevel(req.signal, req.batteryReader)
+      req.signal?.throwIfAborted()
+      if (level !== null) return allowLowBatteryStop(req, level)
+    }
+    const result = stopping
       ? await stopBranchLookups.run(new Map(), () => performDispatch(req))
       : await performDispatch(req)
     mergeLifecycleStopAdvisory(result.response, req.lifecycleStopAdvisory)

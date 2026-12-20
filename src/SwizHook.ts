@@ -418,9 +418,12 @@ You must act on this now. Do not try to stop again without completing the requir
 /** Build a PreToolUse deny response with a distinct visible UI preview. */
 export function preToolUseDenyWithSystemMessage(
   reason: string,
-  systemMessage: string
+  systemMessage: string,
+  options?: { requiresUserAction?: boolean }
 ): SwizHookOutput {
-  const fullReason = `${reason}
+  const fullReason = options?.requiresUserAction
+    ? reason
+    : `${reason}
 
 You must act on this now. Do not try to stop again without completing the required action.`
 

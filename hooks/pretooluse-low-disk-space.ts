@@ -531,13 +531,29 @@ function classifyWranglerArgs(args: string[], posIdx: number): DiskHeavyCategory
   return null
 }
 
-function classifyGradleArgs(args: string[]): DiskHeavyCategory | null {
+// Carry the category filter through nested shells and multi-target runners so
+// an unrelated first task cannot hide a later match.
+interface CommandSearch {
+  depth: number
+  accepts(category: DiskHeavyCategory): boolean
+}
+
+function nested(search: CommandSearch): CommandSearch {
+  return { ...search, depth: search.depth + 1 }
+}
+
+function classifyGradleArgs(
+  args: string[],
+  _posIdx: number,
+  search: CommandSearch
+): DiskHeavyCategory | null {
   for (let i = 0; i < args.length; i++) {
     i = skipOptions(args, i, PM_VALUE_FLAGS.gradle)
     const task = args[i]?.split(":").at(-1) ?? ""
-    if (/^(?:build|assemble|compile|bundle|package)/i.test(task)) return "build"
-    if (/^(?:lint|check$)/i.test(task)) return "lint"
-    if (/^link/i.test(task)) return "link"
+    if (search.accepts("build") && /^(?:build|assemble|compile|bundle|package)/i.test(task))
+      return "build"
+    if (search.accepts("lint") && /^(?:lint|check$)/i.test(task)) return "lint"
+    if (search.accepts("link") && /^link/i.test(task)) return "link"
   }
   return null
 }
@@ -550,7 +566,10 @@ function classifyXcodeBuild(args: string[]): DiskHeavyCategory | null {
 }
 
 const TOOL_CLASSIFIERS: Readonly<
-  Record<string, (args: string[], posIdx: number) => DiskHeavyCategory | null>
+  Record<
+    string,
+    (args: string[], posIdx: number, search: CommandSearch) => DiskHeavyCategory | null
+  >
 > = {
   vite: (args, posIdx) => (args[posIdx]?.toLowerCase() === "build" ? "build" : "dev"),
   parcel: (args, posIdx) => (args[posIdx]?.toLowerCase() === "build" ? "build" : "dev"),
@@ -570,15 +589,23 @@ const TOOL_CLASSIFIERS: Readonly<
       : (SUBCOMMAND_TOOL_RULES.swift?.[args[posIdx] ?? ""] ?? null),
 }
 
-function classifyToolArgs(cmd: string, args: string[]): DiskHeavyCategory | null {
+function classifyToolArgs(
+  cmd: string,
+  args: string[],
+  search: CommandSearch
+): DiskHeavyCategory | null {
   const start = cmd === "cargo" && args[0]?.startsWith("+") ? 1 : 0
   const idx = skipOptions(args, start, PM_VALUE_FLAGS[cmd])
   const classifier = TOOL_CLASSIFIERS[cmd]
-  if (classifier) return classifier(args, idx)
+  if (classifier) return classifier(args, idx, search)
   return SUBCOMMAND_TOOL_RULES[cmd]?.[args[idx]?.toLowerCase() ?? ""] ?? null
 }
 
-function classifyDirectTool(cmd: string, args: string[]): DiskHeavyCategory | null {
+function classifyDirectTool(
+  cmd: string,
+  args: string[],
+  search: CommandSearch
+): DiskHeavyCategory | null {
   if (isHelpOrVersionQuery(args, true)) return null
   if (ALWAYS_TYPECHECK_TOOLS.has(cmd)) return "typecheck"
   if (ALWAYS_LINT_TOOLS.has(cmd)) return "lint"
@@ -586,10 +613,10 @@ function classifyDirectTool(cmd: string, args: string[]): DiskHeavyCategory | nu
   if (ALWAYS_BUILD_TOOLS.has(cmd)) return "build"
   if (ALWAYS_DEV_TOOLS.has(cmd)) return "dev"
 
-  return classifyToolArgs(cmd, args)
+  return classifyToolArgs(cmd, args, search)
 }
 
-function classifyTurboArgs(args: string[]): DiskHeavyCategory | null {
+function classifyTurboArgs(args: string[], search: CommandSearch): DiskHeavyCategory | null {
   if (isHelpOrVersionQuery(args, true)) return null
   let idx = skipOptions(args, 0, PM_VALUE_FLAGS.turbo)
   if (args[idx]?.toLowerCase() === "run") {
@@ -604,17 +631,17 @@ function classifyTurboArgs(args: string[]): DiskHeavyCategory | null {
     }
     const taskPart = token.includes("#") ? token.slice(token.lastIndexOf("#") + 1) : token
     const category = classifyScriptName(taskPart, { allowBareCheck: true })
-    if (category) return category
+    if (category && search.accepts(category)) return category
     idx++
   }
   return null
 }
 
-function classifyNxTargetList(rawTargets: string): DiskHeavyCategory | null {
+function classifyNxTargetList(rawTargets: string, search: CommandSearch): DiskHeavyCategory | null {
   for (const part of rawTargets.split(",")) {
     const target = part.includes(":") ? part.split(":")[1]! : part
     const category = classifyScriptName(target, { allowBareCheck: true })
-    if (category) return category
+    if (category && search.accepts(category)) return category
   }
   return null
 }
@@ -629,23 +656,29 @@ function extractNxTargetFlag(args: string[], start: number): string | null {
   return null
 }
 
-function classifyNxSubcommand(sub: string, args: string[], idx: number): DiskHeavyCategory | null {
+function classifyNxSubcommand(
+  sub: string,
+  args: string[],
+  idx: number,
+  search: CommandSearch
+): DiskHeavyCategory | null {
   if (sub === "run") {
-    return classifyNxTargetList(args[skipOptions(args, idx + 1, PM_VALUE_FLAGS.nx)] ?? "")
+    return classifyNxTargetList(args[skipOptions(args, idx + 1, PM_VALUE_FLAGS.nx)] ?? "", search)
   }
-  if (sub.startsWith("affected:")) return classifyNxTargetList(sub.slice("affected:".length))
+  if (sub.startsWith("affected:"))
+    return classifyNxTargetList(sub.slice("affected:".length), search)
   if (sub === "run-many" || sub === "affected") {
     const rawTargets = extractNxTargetFlag(args, idx + 1)
-    return rawTargets ? classifyNxTargetList(rawTargets) : null
+    return rawTargets ? classifyNxTargetList(rawTargets, search) : null
   }
   return classifyScriptName(sub, { allowBareCheck: true })
 }
 
-function classifyNxArgs(args: string[]): DiskHeavyCategory | null {
+function classifyNxArgs(args: string[], search: CommandSearch): DiskHeavyCategory | null {
   if (isHelpOrVersionQuery(args, true)) return null
   const idx = skipOptions(args, 0, PM_VALUE_FLAGS.nx)
   const sub = args[idx]?.toLowerCase()
-  return sub ? classifyNxSubcommand(sub, args, idx) : null
+  return sub ? classifyNxSubcommand(sub, args, idx, search) : null
 }
 
 function classifyLernaArgs(args: string[]): DiskHeavyCategory | null {
@@ -656,18 +689,19 @@ function classifyLernaArgs(args: string[]): DiskHeavyCategory | null {
   return classifyScriptName(script, { allowBareCheck: true })
 }
 
-function classifyMoonArgs(args: string[]): DiskHeavyCategory | null {
+function classifyMoonArgs(args: string[], search: CommandSearch): DiskHeavyCategory | null {
   if (isHelpOrVersionQuery(args, true)) return null
   const idx = skipOptions(args, 0, PM_VALUE_FLAGS.moon)
   const sub = args[idx]?.toLowerCase() ?? ""
   if (sub === "check") return "lint"
   if (sub !== "run") return null
-  return classifyNxTargetList(args[skipOptions(args, idx + 1, PM_VALUE_FLAGS.moon)] ?? "")
+  return classifyNxTargetList(args[skipOptions(args, idx + 1, PM_VALUE_FLAGS.moon)] ?? "", search)
 }
 
 function classifyTaskRunnerArgs(
   cmd: "make" | "just" | "task",
-  args: string[]
+  args: string[],
+  search: CommandSearch
 ): DiskHeavyCategory | null {
   if (isHelpOrVersionQuery(args, true)) return null
   let idx = skipOptions(args, 0, PM_VALUE_FLAGS[cmd])
@@ -678,47 +712,51 @@ function classifyTaskRunnerArgs(
       continue
     }
     const category = classifyScriptName(token)
-    if (category) return category
+    if (category && search.accepts(category)) return category
     idx++
   }
   return null
 }
 
 const ORCHESTRATOR_CLASSIFIERS: Readonly<
-  Record<string, (args: string[]) => DiskHeavyCategory | null>
+  Record<string, (args: string[], search: CommandSearch) => DiskHeavyCategory | null>
 > = {
   turbo: classifyTurboArgs,
   nx: classifyNxArgs,
   lerna: classifyLernaArgs,
   moon: classifyMoonArgs,
-  make: (args) => classifyTaskRunnerArgs("make", args),
-  just: (args) => classifyTaskRunnerArgs("just", args),
-  task: (args) => classifyTaskRunnerArgs("task", args),
+  make: (args, search) => classifyTaskRunnerArgs("make", args, search),
+  just: (args, search) => classifyTaskRunnerArgs("just", args, search),
+  task: (args, search) => classifyTaskRunnerArgs("task", args, search),
 }
 
-function classifyOrchestrator(cmd: string, args: string[]): DiskHeavyCategory | null {
+function classifyOrchestrator(
+  cmd: string,
+  args: string[],
+  search: CommandSearch
+): DiskHeavyCategory | null {
   const classifier = ORCHESTRATOR_CLASSIFIERS[cmd]
-  return classifier ? classifier(args) : null
+  return classifier ? classifier(args, search) : null
 }
 
 function classifyRunnerTokens(
   tokens: string[],
   valueFlags: ReadonlySet<string>,
-  depth: number
+  search: CommandSearch
 ): MatchedDiskHeavyCommand | null {
   if (isHelpOrVersionQuery(tokens, true)) return null
   const callBody = extractCallOptionBody(tokens, 0)
-  if (callBody) return findDiskHeavyCommand(callBody, depth + 1)
+  if (callBody) return searchCommand(callBody, nested(search))
 
   const targetIdx = skipOptions(tokens, 0, valueFlags)
   const rawTarget = tokens[targetIdx]
   if (!rawTarget) return null
   const tool = normalizePackageBinary(rawTarget)
   const rest = tokens.slice(targetIdx + 1)
-  return classifyCommandTokens([tool, ...rest], depth + 1)
+  return classifyCommandTokens([tool, ...rest], nested(search))
 }
 
-function classifyYarnTokens(args: string[], depth: number): MatchedDiskHeavyCommand | null {
+function classifyYarnTokens(args: string[], search: CommandSearch): MatchedDiskHeavyCommand | null {
   if (isHelpOrVersionQuery(args, true)) return null
   let idx = skipOptions(args, 0, PM_VALUE_FLAGS.yarn)
   const first = args[idx]?.toLowerCase() ?? ""
@@ -730,7 +768,7 @@ function classifyYarnTokens(args: string[], depth: number): MatchedDiskHeavyComm
       idx = skipOptions(args, idx + 1, PM_VALUE_FLAGS.foreach)
     }
   }
-  return classifyPmSubcommand("yarn", args.slice(idx), depth)
+  return classifyPmSubcommand("yarn", args.slice(idx), search)
 }
 
 function classifyScriptPath(script: string, args: string[]): MatchedDiskHeavyCommand | null {
@@ -741,7 +779,7 @@ function classifyScriptPath(script: string, args: string[]): MatchedDiskHeavyCom
   return category ? { category, invocation: script } : null
 }
 
-function classifyNodeTokens(args: string[], depth: number): MatchedDiskHeavyCommand | null {
+function classifyNodeTokens(args: string[], search: CommandSearch): MatchedDiskHeavyCommand | null {
   if (isHelpOrVersionQuery(args, true)) return null
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!
@@ -760,7 +798,7 @@ function classifyNodeTokens(args: string[], depth: number): MatchedDiskHeavyComm
   if (!scriptPath) return null
   const tool = nodeModulesBinaryName(scriptPath)
   if (!tool) return classifyScriptPath(scriptPath, args.slice(scriptIdx + 1))
-  return classifyCommandTokens([tool, ...args.slice(scriptIdx + 1)], depth + 1)
+  return classifyCommandTokens([tool, ...args.slice(scriptIdx + 1)], nested(search))
 }
 
 const DENO_SUBCOMMANDS: Readonly<Record<string, DiskHeavyCategory>> = {
@@ -786,19 +824,19 @@ function classifyPmRunTarget(
   pm: string,
   target: string,
   rest: string[],
-  depth: number
+  search: CommandSearch
 ): MatchedDiskHeavyCommand | null {
   if (isHelpOrVersionQuery(rest, false)) return null
   const nodeModTool = nodeModulesBinaryName(target)
-  if (nodeModTool) return classifyCommandTokens([nodeModTool, ...rest], depth + 1)
+  if (nodeModTool) return classifyCommandTokens([nodeModTool, ...rest], nested(search))
 
   if (target.includes("/")) return classifyScriptPath(target, rest)
   const scriptCategory = classifyScriptName(target, { allowBareCheck: true })
   if (scriptCategory) return { category: scriptCategory, invocation: `${pm} ${target}` }
 
   const toolCategory =
-    classifyOrchestrator(basename(target).toLowerCase(), rest) ??
-    classifyDirectTool(basename(target).toLowerCase(), rest)
+    classifyOrchestrator(basename(target).toLowerCase(), rest, search) ??
+    classifyDirectTool(basename(target).toLowerCase(), rest, search)
   return toolCategory ? { category: toolCategory, invocation: `${pm} ${target}` } : null
 }
 
@@ -829,7 +867,7 @@ function pmCommandIndex(pm: string, args: string[]): number {
 function classifyPmSubcommand(
   pm: "pnpm" | "npm" | "yarn" | "bun",
   args: string[],
-  depth: number
+  search: CommandSearch
 ): MatchedDiskHeavyCommand | null {
   if (isHelpOrVersionQuery(args, true)) return null
   const idx = pmCommandIndex(pm, args)
@@ -841,31 +879,34 @@ function classifyPmSubcommand(
   if (isPmRunSubcommand(pm, subLower)) {
     const scriptIdx = skipOptions(afterSub, 0, PM_VALUE_FLAGS[pm])
     const script = afterSub[scriptIdx]
-    return script ? classifyPmRunTarget(pm, script, afterSub.slice(scriptIdx + 1), depth) : null
+    return script ? classifyPmRunTarget(pm, script, afterSub.slice(scriptIdx + 1), search) : null
   }
   if (isPmExecSubcommand(pm, subLower)) {
-    return classifyRunnerTokens(afterSub, PM_VALUE_FLAGS[pm]!, depth)
+    return classifyRunnerTokens(afterSub, PM_VALUE_FLAGS[pm]!, search)
   }
   if (pm === "npm") {
     return subLower === "link" || subLower === "ln"
       ? { category: "link", invocation: `npm ${sub}` }
       : null
   }
-  return classifyPmRunTarget(pm, sub, afterSub, depth)
+  return classifyPmRunTarget(pm, sub, afterSub, search)
 }
 
-type SpecialCommandClassifier = (args: string[], depth: number) => MatchedDiskHeavyCommand | null
+type SpecialCommandClassifier = (
+  args: string[],
+  search: CommandSearch
+) => MatchedDiskHeavyCommand | null
 
 const SPECIAL_COMMAND_CLASSIFIERS: Readonly<Record<string, SpecialCommandClassifier>> = {
-  eval: (args, depth) => findDiskHeavyCommand(args.join(" "), depth + 1),
-  pnpm: (args, depth) => classifyPmSubcommand("pnpm", args, depth),
-  npm: (args, depth) => classifyPmSubcommand("npm", args, depth),
-  bun: (args, depth) => classifyPmSubcommand("bun", args, depth),
-  yarn: (args, depth) => classifyYarnTokens(args, depth),
-  npx: (args, depth) => classifyRunnerTokens(args, PM_VALUE_FLAGS.npx!, depth),
-  pnpx: (args, depth) => classifyRunnerTokens(args, PM_VALUE_FLAGS.pnpx!, depth),
-  bunx: (args, depth) => classifyRunnerTokens(args, PM_VALUE_FLAGS.bunx!, depth),
-  node: (args, depth) => classifyNodeTokens(args, depth),
+  eval: (args, search) => searchCommand(args.join(" "), nested(search)),
+  pnpm: (args, search) => classifyPmSubcommand("pnpm", args, search),
+  npm: (args, search) => classifyPmSubcommand("npm", args, search),
+  bun: (args, search) => classifyPmSubcommand("bun", args, search),
+  yarn: (args, search) => classifyYarnTokens(args, search),
+  npx: (args, search) => classifyRunnerTokens(args, PM_VALUE_FLAGS.npx!, search),
+  pnpx: (args, search) => classifyRunnerTokens(args, PM_VALUE_FLAGS.pnpx!, search),
+  bunx: (args, search) => classifyRunnerTokens(args, PM_VALUE_FLAGS.bunx!, search),
+  node: (args, search) => classifyNodeTokens(args, search),
   tsx: classifyNodeTokens,
   "ts-node": classifyNodeTokens,
   python: classifyNodeTokens,
@@ -875,46 +916,50 @@ const SPECIAL_COMMAND_CLASSIFIERS: Readonly<Record<string, SpecialCommandClassif
 
 function classifyDirectOrOrchestrator(
   cmd: string,
-  remaining: string[]
+  remaining: string[],
+  search: CommandSearch
 ): MatchedDiskHeavyCommand | null {
   const args = remaining.slice(1)
-  const orchestrator = classifyOrchestrator(cmd, args)
+  const orchestrator = classifyOrchestrator(cmd, args, search)
   if (orchestrator) return { category: orchestrator, invocation: remaining.slice(0, 3).join(" ") }
-  const direct = classifyDirectTool(cmd, args)
+  const direct = classifyDirectTool(cmd, args, search)
   return direct
     ? { category: direct, invocation: remaining.slice(0, 2).join(" ") }
     : classifyScriptPath(remaining[0]!, args)
 }
 
-function inspectInlineCode(code: string, depth: number): MatchedDiskHeavyCommand | null {
+function inspectInlineCode(code: string, search: CommandSearch): MatchedDiskHeavyCommand | null {
   for (const child of extractInlineShellCommands(code)) {
-    const hit = findDiskHeavyCommand(child, depth + 1)
+    const hit = searchCommand(child, nested(search))
     if (hit) return hit
   }
   return null
 }
 
-function inspectInterpreter(cmd: string, remaining: string[], depth: number) {
+function inspectInterpreter(cmd: string, remaining: string[], search: CommandSearch) {
   if (SHELL_EXECUTABLES.has(cmd)) {
     const body = shellCommandFlagBody(remaining, 1)
-    if (body) return findDiskHeavyCommand(body, depth + 1)
+    if (body) return searchCommand(body, nested(search))
     const scriptIdx = skipOptions(remaining, 1)
     return classifyScriptPath(remaining[scriptIdx] ?? "", remaining.slice(scriptIdx + 1))
   }
   const flags = cmd.startsWith("python") ? ["-c"] : ["-e", "--eval", "-p", "--print"]
   const index = remaining.findIndex((token) => flags.includes(token))
-  if (index > 0) return inspectInlineCode(remaining[index + 1] ?? "", depth)
+  if (index > 0) return inspectInlineCode(remaining[index + 1] ?? "", search)
   const literal = remaining.find((token) => token.startsWith("--eval="))
-  return literal ? inspectInlineCode(literal.slice(7), depth) : null
+  return literal ? inspectInlineCode(literal.slice(7), search) : null
 }
 
-function classifyCommandTokens(tokens: string[], depth: number): MatchedDiskHeavyCommand | null {
-  if (depth > MAX_RECURSION_DEPTH || tokens.length === 0) return null
+function classifyCommandTokens(
+  tokens: string[],
+  search: CommandSearch
+): MatchedDiskHeavyCommand | null {
+  if (search.depth > MAX_RECURSION_DEPTH || tokens.length === 0) return null
 
   const unwrapped = unwrapLeadingPrefixes(tokens)
   if (!unwrapped) return null
   if (unwrapped.nestedBody !== undefined) {
-    return findDiskHeavyCommand(unwrapped.nestedBody, depth + 1)
+    return searchCommand(unwrapped.nestedBody, nested(search))
   }
 
   const remaining = unwrapped.remaining
@@ -925,13 +970,13 @@ function classifyCommandTokens(tokens: string[], depth: number): MatchedDiskHeav
     .replace(/\.(?:cmd|exe|ps1)$/, "")
     .replace(/^(pnpm|yarn|npm|bun)@.+$/, "$1")
   if (SHELL_EXECUTABLES.has(cmd) || INLINE_RUNTIMES.has(cmd)) {
-    const match = inspectInterpreter(cmd, remaining, depth)
+    const match = inspectInterpreter(cmd, remaining, search)
     if (match) return match
   }
   const special = SPECIAL_COMMAND_CLASSIFIERS[cmd]
-  if (special) return special(remaining.slice(1), depth)
+  if (special) return special(remaining.slice(1), search)
 
-  return classifyDirectOrOrchestrator(cmd, remaining)
+  return classifyDirectOrOrchestrator(cmd, remaining, search)
 }
 
 function heredocFeeds(header: string, executables: Set<string>): boolean {
@@ -943,19 +988,22 @@ function heredocFeeds(header: string, executables: Set<string>): boolean {
   })
 }
 
-function inspectHeredoc(heredoc: ShellHeredoc, depth: number): MatchedDiskHeavyCommand | null {
+function inspectHeredoc(
+  heredoc: ShellHeredoc,
+  search: CommandSearch
+): MatchedDiskHeavyCommand | null {
   if (heredocFeeds(heredoc.header, SHELL_EXECUTABLES)) {
-    return findDiskHeavyCommand(heredoc.body, depth + 1)
+    return searchCommand(heredoc.body, nested(search))
   }
   if (heredocFeeds(heredoc.header, INLINE_RUNTIMES)) {
-    const inline = inspectInlineCode(heredoc.body, depth)
+    const inline = inspectInlineCode(heredoc.body, search)
     if (inline) return inline
   }
   if (heredoc.quoted) return null
   for (const match of heredoc.body.matchAll(HEREDOC_SUBCOMMAND_RE)) {
     const body = match[1] ?? match[2] ?? ""
     if (!body.trim()) continue
-    const hit = findDiskHeavyCommand(body, depth + 1)
+    const hit = searchCommand(body, nested(search))
     if (hit) return hit
   }
   return null
@@ -965,26 +1013,34 @@ function inspectHeredoc(heredoc: ShellHeredoc, depth: number): MatchedDiskHeavyC
  * Inspect a shell command string and return the first matched dev/build/link/typecheck/lint
  * invocation (including common equivalents and wrapper/subshell forms), or null.
  */
-export function findDiskHeavyCommand(command: string, depth = 0): MatchedDiskHeavyCommand | null {
-  if (depth > MAX_RECURSION_DEPTH || !command.trim()) return null
+export function findDiskHeavyCommand(
+  command: string,
+  depth = 0,
+  accepts: CommandSearch["accepts"] = () => true
+): MatchedDiskHeavyCommand | null {
+  return searchCommand(command, { depth, accepts })
+}
+
+function searchCommand(command: string, search: CommandSearch): MatchedDiskHeavyCommand | null {
+  if (search.depth > MAX_RECURSION_DEPTH || !command.trim()) return null
 
   const parsed = splitHeredocBodies(command)
   for (const heredoc of parsed.heredocs) {
-    const hit = inspectHeredoc(heredoc, depth)
+    const hit = inspectHeredoc(heredoc, search)
     if (hit) return hit
   }
 
   const normalized = normalizeCommand(parsed.command).normalize("NFKC")
   for (const sub of extractExecutableSubcommands(normalized)) {
-    const hit = findDiskHeavyCommand(sub, depth + 1)
+    const hit = searchCommand(sub, nested(search))
     if (hit) return hit
   }
 
   for (const segment of splitShellSegments(normalized)) {
     const collapsed = segment.replace(PATH_PREFIX_SUB_RE, "/sub")
     const tokens = commandTokens(collapsed)
-    const hit = classifyCommandTokens(tokens, depth)
-    if (hit) return hit
+    const hit = classifyCommandTokens(tokens, search)
+    if (hit && search.accepts(hit.category)) return hit
   }
   return null
 }
