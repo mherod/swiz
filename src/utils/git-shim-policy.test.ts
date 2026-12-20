@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { mkdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { evaluatePretoolusePushChecksGate } from "../../hooks/pretooluse-push-checks-gate.ts"
@@ -255,6 +255,18 @@ describe("outgoing history", () => {
     expect(result.denial).not.toContain(token)
     await expect(push()).rejects.toThrow(/Potential secret/)
     expect(await gitAt(bare, "for-each-ref", "refs/heads")).toBe("")
+  })
+  test("shows an advisory on CLI output and delivers a file below the blocking limit", async () => {
+    const { save, push, bare } = await remoteFixture("/bin/bash")
+    await save("x".repeat(501 * 1024), "test: warning threshold", "report.txt")
+    const output = spyOn(console, "log")
+    try {
+      const result = await push()
+      expect(output).toHaveBeenCalledWith(expect.stringMatching(/Large file advisory.*report\.txt/))
+      expect((await gitAt(bare, "rev-parse", "refs/heads/main")).trim()).toBe(result.commitSha)
+    } finally {
+      output.mockRestore()
+    }
   })
   test("checks intermediate blob sizes and path allowances on a first push", async () => {
     const { repo, save, push, bare } = await remoteFixture("/bin/bash")

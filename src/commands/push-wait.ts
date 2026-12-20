@@ -337,7 +337,7 @@ async function preparePushFlow(options: ExecutePushFlowOptions): Promise<PushExe
     }
   )
   if (inspection.denial) throw new Error(inspection.denial)
-  for (const warning of inspection.warnings) console.warn(warning)
+  for (const warning of inspection.warnings) console.log(warning)
   const commitSha = inspection.source
   if (!commitSha)
     throw new Error(
