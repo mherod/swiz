@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test"
 import { commandDirectories, isDiskRecoveryCommand } from "./disk-recovery.ts"
 
 describe("disk recovery at low space", () => {
+  const emptyTrash = `osascript -e 'tell application "Finder" to empty trash'`
+
   test.each([
+    emptyTrash,
+    `/usr/bin/${emptyTrash}`,
+    `df -h && ${emptyTrash} && df -h`,
     "df -h",
     "command df -h .",
     "command -p /bin/df -k /",
@@ -45,6 +50,15 @@ describe("disk recovery at low space", () => {
   })
 
   test.each([
+    `./${emptyTrash}`,
+    `/usr/local/bin/${emptyTrash}`,
+    `${emptyTrash} -e 'display dialog "extra"'`,
+    `${emptyTrash} extra`,
+    `${emptyTrash} && bun run build`,
+    `osascript -e 'tell application "Finder" to empty trash\ndo shell script "make"'`,
+    `osascript -e 'tell application "Other" to empty trash'`,
+    'osascript -e "$SCRIPT"',
+    'osascript -e "$(cat cleanup.scpt)"',
     "command ./df -h",
     'command df -h "$HOME" && bun run build',
     'du -sh "${TMPDIR:-$(pnpm build)}"',

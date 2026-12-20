@@ -25,6 +25,7 @@ import {
   type SwizToolHook,
 } from "../src/SwizHook.ts"
 import type { ToolHookInput } from "../src/schemas.ts"
+import { EMPTY_TRASH_ADVICE } from "../src/utils/disk-recovery.ts"
 import {
   type FreeDiskBytesReader,
   formatFreeSpace,
@@ -1042,13 +1043,14 @@ async function diskShortageMessage(
     return `Swiz could not verify the ${MIN_FREE_DISK_LABEL} disk minimum. Check the target volume with \`df -h\` before retrying.`
   }
   const match = command ? findDiskHeavyCommand(command) : null
-  const review = await worktreeInspection(dir, concise).catch(() => [])
+  const review: string[] = await worktreeInspection(dir, concise).catch(() => [])
+  if (EMPTY_TRASH_ADVICE) review.push(EMPTY_TRASH_ADVICE)
   if (concise) {
     const target = match?.category ?? "command"
     return [
       `Low disk space. Blocked ${target} with ${formatFreeSpace(freeBytes)} free. The minimum is ${MIN_FREE_DISK_LABEL}.`,
-      ...review,
       "Check the volume with `df -h`, free space and retry.",
+      ...review,
     ].join("\n")
   }
   return buildDenyMessage(match, freeBytes, review)

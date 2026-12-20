@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { recordDiskDecision } from "../src/dispatch/disk-decision.ts"
+import { EMPTY_TRASH_ADVICE } from "../src/utils/disk-recovery.ts"
 import { formatFreeSpace, MIN_FREE_DISK_LABEL } from "../src/utils/disk-space.ts"
 import {
   checkLaunchResources,
@@ -18,8 +19,9 @@ if (shortage) {
     console.error(
       free === null
         ? `Swiz could not verify the ${MIN_FREE_DISK_LABEL} disk minimum. Check with df -h.`
-        : `Only ${formatFreeSpace(free)} is free. At least ${MIN_FREE_DISK_LABEL} is required.`
+        : `Only ${formatFreeSpace(free)} is free. At least ${MIN_FREE_DISK_LABEL} is required. Check with df -h.`
     )
+    if (free !== null && EMPTY_TRASH_ADVICE) console.error(EMPTY_TRASH_ADVICE)
   }
   process.exitCode = 1
 }

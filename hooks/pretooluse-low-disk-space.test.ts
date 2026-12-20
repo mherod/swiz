@@ -15,6 +15,8 @@ const REQUIRED_DISK_BYTES = 5 * 1024 ** 3
 const REQUIRED_MEMORY_BYTES = 2 * 1024 ** 3
 const enoughMemory = { memory: () => Promise.resolve(REQUIRED_MEMORY_BYTES) }
 const temp = useTempDir("swiz-disk-space-")
+// Only pass this command as data. Never invoke Finder in a test.
+const emptyTrash = `osascript -e 'tell application "Finder" to empty trash'`
 
 function shellInput(command: string, toolName = "Bash") {
   return {
@@ -377,6 +379,40 @@ describe("pretooluse-low-disk-space", () => {
   })
 
   describe("evaluateLowDiskSpace — minimum and recovery access", () => {
+    test.each(["codex", "claude"])("shows usable macOS Trash advice for %s", async (agent) => {
+      const input = { ...shellInput("bun run build"), _agent: agent }
+      const result = await evaluateLowDiskSpace(
+        input,
+        () => Promise.resolve(LOW_DISK_BYTES),
+        enoughMemory
+      )
+      const reason =
+        "hookSpecificOutput" in result ? result.hookSpecificOutput?.permissionDecisionReason : ""
+      expect(reason).toContain("df -h")
+      expect(reason?.includes(emptyTrash)).toBe(process.platform === "darwin")
+      if (process.platform === "darwin") {
+        expect(reason).toContain("permanently")
+        expect(reason).toContain("explicit approval")
+      }
+    })
+
+    test("allows only the recovery action in a Codex command at zero disk and RAM", async () => {
+      const check = (cmd: string) =>
+        evaluateLowDiskSpace(
+          {
+            tool_name: "functions.exec",
+            tool_input: { code: `await tools.exec_command({ cmd: ${JSON.stringify(cmd)} })` },
+            cwd: process.cwd(),
+          },
+          () => Promise.resolve(0),
+          { memory: () => Promise.resolve(0) }
+        )
+      expect(await check(emptyTrash)).toEqual({})
+      expect(await check(`${emptyTrash} && bun run build`)).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny" },
+      })
+    })
+
     test.each([
       "pnpm dev",
       "pnpm build",
@@ -440,6 +476,7 @@ describe("pretooluse-low-disk-space", () => {
       expect(output?.permissionDecisionReason).toContain("2 GiB")
       expect(output?.permissionDecisionReason).toContain("ps -axo pid,rss,comm")
       expect(output?.permissionDecisionReason).not.toContain("disk")
+      expect(output?.permissionDecisionReason).not.toContain(emptyTrash)
     })
 
     test("reports both shortfalls in a single denial", async () => {
@@ -456,6 +493,7 @@ describe("pretooluse-low-disk-space", () => {
     test("requires a valid disk measurement before starting a typecheck", async () => {
       const result = await evaluateWithDisk("pnpm typecheck", null)
       expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
+      expect(JSON.stringify(result)).not.toContain("osascript")
     })
 
     test.each([
@@ -493,6 +531,7 @@ describe("pretooluse-low-disk-space", () => {
     })
 
     test.each([
+      emptyTrash,
       "pnpm store prune",
       "mo clean --dry-run",
       "df -h . && du -sh dist",
@@ -600,6 +639,8 @@ describe("pretooluse-low-disk-space", () => {
         })
         expect(result.exitCode, result.stderr).toBe(disk < 0 || ram < 0 ? 1 : 0)
         expect(result.stderr.includes("5 GiB (5120 MiB)")).toBe(disk < 0)
+        expect(result.stderr.includes("df -h")).toBe(disk < 0)
+        expect(result.stderr.includes(emptyTrash)).toBe(disk < 0 && process.platform === "darwin")
         expect(result.stderr.includes("Low memory")).toBe(ram < 0)
         if (!result.exitCode) expect(result.stderr).toBe("")
       }

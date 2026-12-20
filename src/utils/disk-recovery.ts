@@ -40,6 +40,23 @@ const INSPECTION = new Set([
   "lsof",
 ])
 const CLEANUP = new Set(["trash", "rmdir", "unlink", "rm"])
+const EMPTY_TRASH_SCRIPT = 'tell application "Finder" to empty trash'
+export const EMPTY_TRASH_ADVICE =
+  process.platform === "darwin"
+    ? `Emptying Trash permanently deletes everything in it. Review the contents and get the user's explicit approval before running \`osascript -e '${EMPTY_TRASH_SCRIPT}'\`.`
+    : null
+
+function isCleanup(bin: string, tokens: string[]): boolean {
+  if (CLEANUP.has(bin)) return true
+  // osascript accepts multiple -e programs. Only exempt this single Finder action.
+  return (
+    (tokens[0] === "osascript" || tokens[0] === "/usr/bin/osascript") &&
+    tokens.length === 3 &&
+    tokens[1] === "-e" &&
+    tokens[2] === EMPTY_TRASH_SCRIPT
+  )
+}
+
 const PACKAGE_CACHE_VERBS = [
   "pnpm store prune",
   "pnpm cache delete",
@@ -158,7 +175,7 @@ function lightweightSegment(segment: string, depth: number): boolean {
   if (bin !== name && !/^\/(?:usr\/(?:local\/)?|opt\/homebrew\/)?s?bin\/[^/]+$/.test(name))
     return false
   if (SHELL.has(bin)) return isRecoveryShell(tokens, depth)
-  if (INSPECTION.has(bin) || CLEANUP.has(bin)) return true
+  if (INSPECTION.has(bin) || isCleanup(bin, tokens)) return true
   tokens[0] = bin
   return inspectionAllowed(bin, tokens, segment) || isRecoveryVerb(bin, tokens)
 }
