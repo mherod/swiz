@@ -18,7 +18,7 @@
  */
 
 import { resolveProjectIdentity } from "../src/project-identity.ts"
-import { describePushCooldownArmer, readPushCooldownRecord } from "../src/push-cooldown-state.ts"
+import { checkCooldown, pushCooldownMs } from "../src/push-cooldown-state.ts"
 import {
   preToolUseAllow,
   preToolUseDeny,
@@ -30,37 +30,13 @@ import type { ShellHookInput } from "../src/schemas.ts"
 import { readSwizSettings } from "../src/settings.ts"
 import { swizPushCooldownSentinelPath } from "../src/temp-paths.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
-import { hasGitPushForceFlag, isGitPushCommand } from "../src/utils/git-utils.ts"
+import { gitPushInvocations, usesPushCooldown } from "../src/utils/git-push-target.ts"
 
-const DEFAULT_COOLDOWN_MS = 60_000
-
-async function resolveCooldownMs(): Promise<number> {
-  const settings = await readSwizSettings()
-  const minutes = settings.pushCooldownMinutes ?? 0
-  return minutes > 0 ? minutes * 60_000 : DEFAULT_COOLDOWN_MS
-}
-
-async function checkCooldown(
-  sentinelPath: string,
-  cooldownMs: number,
-  sessionId?: string
-): Promise<{ blocked: boolean; message?: string }> {
-  const record = await readPushCooldownRecord(sentinelPath)
-  if (!record) return { blocked: false }
-
-  const elapsed = Date.now() - record.at
-  if (elapsed >= cooldownMs) return { blocked: false }
-
-  const remaining = Math.ceil((cooldownMs - elapsed) / 1000)
-  return {
-    blocked: true,
-    message:
-      `BLOCKED: git push cooldown active — ${remaining}s remaining.\n\n` +
-      `A push was made ${Math.floor(elapsed / 1000)}s ago ${describePushCooldownArmer(record, sessionId)}; ` +
-      `the cooldown is shared by every session in this repository. ` +
-      `Wait ${remaining}s before pushing again.\n\n` +
-      `Use \`swiz push-wait origin <branch>\` to automatically wait and push when the cooldown clears.`,
-  }
+async function eligiblePushes(input: ShellHookInput) {
+  const command = (input.tool_input?.command as string) ?? ""
+  if (!command.includes("push")) return []
+  const cwd = (input.tool_input?.cwd as string) ?? input.cwd ?? process.cwd()
+  return (await gitPushInvocations(command, cwd)).filter(({ args }) => usesPushCooldown(args))
 }
 
 export async function evaluatePretoolusePushCooldown(
@@ -68,17 +44,18 @@ export async function evaluatePretoolusePushCooldown(
 ): Promise<SwizHookOutput> {
   if (!isShellTool(input.tool_name ?? "")) return {}
 
-  const command: string = (input.tool_input?.command as string) ?? ""
-  if (!isGitPushCommand(command)) return {}
-  if (hasGitPushForceFlag(command)) return {}
-
-  const cwd: string = (input.tool_input?.cwd as string) ?? process.cwd()
-  const { repoKey } = await resolveProjectIdentity(cwd)
-  const sentinelPath = swizPushCooldownSentinelPath(repoKey)
-
-  const cooldownMs = await resolveCooldownMs()
-  const result = await checkCooldown(sentinelPath, cooldownMs, input.session_id)
-  if (result.blocked) return preToolUseDeny(result.message!)
+  const pushes = await eligiblePushes(input)
+  if (!pushes.length) return {}
+  const cooldownMs = pushCooldownMs((await readSwizSettings()).pushCooldownMinutes)
+  for (const push of pushes) {
+    const { repoKey } = await resolveProjectIdentity(push.cwd)
+    const result = await checkCooldown(
+      swizPushCooldownSentinelPath(repoKey),
+      cooldownMs,
+      input.session_id
+    )
+    if (result.blocked) return preToolUseDeny(result.message!)
+  }
 
   return preToolUseAllow(
     "Continue in push-cooldown mode: cooldown window is clear for this repository."

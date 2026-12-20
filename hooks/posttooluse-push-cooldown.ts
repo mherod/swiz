@@ -15,19 +15,19 @@
 // pretooluse hook reading the stale sentinel.
 
 import { resolveProjectIdentity } from "../src/project-identity.ts"
-import { serializePushCooldownRecord } from "../src/push-cooldown-state.ts"
+import { recordSuccessfulPush } from "../src/push-cooldown-state.ts"
 import type { SwizHook, SwizHookOutput } from "../src/SwizHook.ts"
 import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import type { PostToolHookInput } from "../src/schemas.ts"
 import { swizPushCooldownSentinelPath } from "../src/temp-paths.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
-import { hasGitPushForceFlag, isGitPushCommand } from "../src/utils/shell-patterns.ts"
+import { gitPushInvocations, usesPushCooldown } from "../src/utils/git-push-target.ts"
 
 function getEligibleCommand(hookInput: PostToolHookInput): string | null {
   if (!hookInput.tool_name || !isShellTool(hookInput.tool_name)) return null
 
   const command = String(hookInput.tool_input?.command ?? "")
-  if (!isGitPushCommand(command) || hasGitPushForceFlag(command)) return null
+  if (!command.includes("push")) return null
 
   return command
 }
@@ -50,6 +50,11 @@ const REJECTED_PUSH_RE = /error: failed to push some refs|! \[(?:remote )?reject
 
 function pushWasRejected(hookInput: PostToolHookInput): boolean {
   const response = hookInput.tool_response
+  if (response && typeof response === "object") {
+    const data = response as Record<string, unknown>
+    const code = data.exitCode ?? data.exit_code
+    if (typeof code === "number" && code !== 0) return true
+  }
   const text = typeof response === "string" ? response : JSON.stringify(response ?? "")
   return REJECTED_PUSH_RE.test(text)
 }
@@ -63,14 +68,11 @@ export async function evaluatePosttoolusePushCooldown(input: unknown): Promise<S
   if (isBackgroundPush(hookInput, command)) return {}
   if (pushWasRejected(hookInput)) return {}
 
-  const cwd = hookInput.cwd ?? process.cwd()
-  const { repoKey } = await resolveProjectIdentity(cwd)
-  const sentinelPath = swizPushCooldownSentinelPath(repoKey)
-
-  try {
-    await Bun.write(sentinelPath, serializePushCooldownRecord(Date.now(), hookInput.session_id))
-  } catch {
-    // Non-fatal: if we can't write the sentinel, cooldown simply won't apply.
+  const cwd = (hookInput.tool_input?.cwd as string) ?? hookInput.cwd ?? process.cwd()
+  for (const push of await gitPushInvocations(command, cwd)) {
+    if (!usesPushCooldown(push.args)) continue
+    const { repoKey } = await resolveProjectIdentity(push.cwd)
+    await recordSuccessfulPush(swizPushCooldownSentinelPath(repoKey), hookInput.session_id)
   }
 
   return {}

@@ -130,6 +130,8 @@ describe("pretooluse-push-checks-gate", () => {
     const command =
       "sh '/skills/scripts/github-delivery.sh' git --offline push git@github.com:fixture/repo.git HEAD:refs/heads/topic"
     const calls: string[] = []
+    const local = "a".repeat(40)
+    const base = "b".repeat(40)
     const dependencies: PushChecksGateDependencies = {
       ...UNIT_DEPENDENCIES,
       detectForkTopology: () => {
@@ -137,7 +139,9 @@ describe("pretooluse-push-checks-gate", () => {
       },
       spawn: (args) => {
         calls.push(args.join(" "))
-        return Promise.resolve({ stdout: "", stderr: "", exitCode: 0, timedOut: false })
+        const stdout =
+          args[1] === "rev-parse" ? (args.at(-1)?.startsWith("refs/remotes/") ? base : local) : ""
+        return Promise.resolve({ stdout, stderr: "", exitCode: 0, timedOut: false })
       },
     }
     const options = {
@@ -148,12 +152,16 @@ describe("pretooluse-push-checks-gate", () => {
     const result = await runHook(options)
     expect(result.blocked).toBe(false)
     expect(result.reason).toContain("PR and CI status are unverified")
-    expect(calls).toContain("git rev-list --count HEAD..@{upstream}")
-    expect(calls).toContain("git diff @{upstream}..HEAD")
-    expect(calls).toContain("git diff --name-only @{upstream}..HEAD")
+    expect(calls).toContain(`git rev-list --count ${local}..${base}`)
+    expect(calls.some((call) => call.includes("--raw") && call.includes(`${base}..${local}`))).toBe(
+      true
+    )
+    expect(
+      calls.some((call) => call.includes("--unified=0") && call.includes(`${base}..${local}`))
+    ).toBe(true)
     dependencies.spawn = (args) =>
       Promise.resolve({
-        stdout: args[1] === "log" ? "fixup! temporary" : "",
+        stdout: args[1] === "log" ? "fixup! temporary" : local,
         stderr: "",
         exitCode: 0,
         timedOut: false,
@@ -749,7 +757,7 @@ async function gitCmd(args: string[], cwd: string): Promise<void> {
 async function makeGitRepoWithUpstream(workDir: string, bareDir: string): Promise<void> {
   await mkdir(bareDir, { recursive: true })
   await gitCmd(["init", "--bare", bareDir], tmpDir)
-  await gitCmd(["init", workDir], tmpDir)
+  await gitCmd(["init", "-b", "main", workDir], tmpDir)
   for (const [k, v] of [
     ["user.email", "test@example.com"],
     ["user.name", "Test"],
@@ -1011,7 +1019,9 @@ describe("behind-remote force-push bypass", () => {
           stdout:
             command[0] === "git" && command[1] === "rev-list" && command[2] === "--count"
               ? "1\n"
-              : "",
+              : command[1] === "rev-parse"
+                ? "a".repeat(40)
+                : "",
           stderr: "",
           exitCode: 0,
           timedOut: false,

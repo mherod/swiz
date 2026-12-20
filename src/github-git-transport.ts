@@ -103,7 +103,10 @@ async function explicitPushUrl(url: string, options: IdentityOptions): Promise<s
   return rewritten
 }
 
-async function defaultRemote(request: GitTransport, options: IdentityOptions): Promise<string> {
+export async function defaultRemote(
+  request: GitTransport,
+  options: IdentityOptions
+): Promise<string> {
   const branch = await transportGit(options, ["symbolic-ref", "--quiet", "--short", "HEAD"])
   const name = branch.exitCode === 0 ? branch.stdout.trim() : undefined
   const keys: string[] = []

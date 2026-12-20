@@ -2,9 +2,8 @@
 
 // PreToolUse hook: Advise on branch/PR/collaboration checks before `git push`.
 //
-// Hard blocks:
-//   0. Behind-remote check — blocks if remote has commits local doesn't have;
-//      advises a clean worktree before rebasing and /resolve-conflicts if needed.
+// The shared policy checks the destination, subjects, credentials and committed blob sizes.
+// Session history is needed only for workflow advice.
 //
 // Advisory (surfaced as context if missing):
 //   1. Branch check  — `git branch` (confirms current branch)
@@ -17,10 +16,11 @@
 
 import { formatActionPlan } from "../src/action-plan.ts"
 import { getCollaborationModePolicy } from "../src/collaboration-policy.ts"
-import { detectForkTopology, git } from "../src/git-helpers.ts"
+import { detectForkTopology } from "../src/git-helpers.ts"
 import { deferredGithubCheck, optionalGithubCheck } from "../src/github-advisories.ts"
 import { usesGithubSsh } from "../src/github-git-transport.ts"
 import { githubInvocations } from "../src/github-hook-identity.ts"
+import { resolveProjectRoot } from "../src/project-identity.ts"
 import {
   preToolUseAllow,
   preToolUseAllowWithContext,
@@ -32,19 +32,14 @@ import {
 import { toolHookInputSchema } from "../src/schemas.ts"
 import type { EffectiveSwizSettings } from "../src/settings/types.ts"
 import { getEffectiveSwizSettings, readProjectSettings, readSwizSettings } from "../src/settings.ts"
-import { skillAdvice } from "../src/skill-utils.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
 import {
   formatCurrentSessionUsageWindow,
   getRecentBashCommandsUsedForCurrentSession,
 } from "../src/transcript-summary.ts"
-import {
-  BRANCH_CHECK_RE,
-  hasGitPushForceFlag,
-  isGitPushCommand,
-  isGitPushDeletion,
-  PR_CHECK_RE,
-} from "../src/utils/git-utils.ts"
+import { inspectOutgoingPush } from "../src/utils/git-push-policy.ts"
+import { gitPushInvocations, pushArguments } from "../src/utils/git-push-target.ts"
+import { BRANCH_CHECK_RE, PR_CHECK_RE } from "../src/utils/git-utils.ts"
 import { spawnWithTimeout } from "../src/utils/process-utils.ts"
 
 export interface PushChecksGateDependencies {
@@ -82,56 +77,48 @@ export async function evaluatePretoolusePushChecksGate(
   if (!isShellTool(hookInput.tool_name ?? "")) return {}
 
   const command: string = (hookInput.tool_input?.command as string) ?? ""
-  if (!isGitPushCommand(command) || isGitPushDeletion(command)) return {}
-
-  const transcriptPath: string = hookInput.transcript_path ?? ""
-  if (!transcriptPath) return {}
-
-  const cwd: string = (hookInput.tool_input?.cwd as string) ?? hookInput.cwd ?? process.cwd()
-
-  const behindBlock = await checkLocalBehind(cwd, hasGitPushForceFlag(command), dependencies.spawn)
-  if (behindBlock) return behindBlock
-
-  const wipBlock = await checkWipCommits(cwd, dependencies.spawn)
-  if (wipBlock) return wipBlock
-
-  const [diffResult, fileNamesResult, priorCommandsResult, globalSettings, projectSettings] =
-    await Promise.all([
-      dependencies.spawn(["git", "diff", "@{upstream}..HEAD"], { cwd, timeoutMs: 10000 }),
-      dependencies.spawn(["git", "diff", "--name-only", "@{upstream}..HEAD"], {
-        cwd,
-        timeoutMs: 5000,
-      }),
-      getRecentBashCommandsUsedForCurrentSession(hookInput as Record<string, any>),
-      dependencies.readGlobalSettings(),
-      dependencies.readProjectSettings(cwd),
-    ])
-
-  const eff =
-    ((hookInput as Record<string, unknown>)._effectiveSettings as
-      | EffectiveSwizSettings
-      | undefined) ?? getEffectiveSwizSettings(globalSettings, null, projectSettings)
-
-  const secretBlock = checkSecretsInDiff(diffResult, eff.skipSecretScan)
-  if (secretBlock) return secretBlock
-
-  const largeFileResult = await checkLargeFiles(
-    fileNamesResult,
-    eff.largeFileSizeKb,
-    eff.largeFileSizeBlockKb,
-    projectSettings?.largeFileAllowPatterns ?? [],
-    cwd
+  if (!command.includes("push")) return {}
+  const start = (hookInput.tool_input?.cwd as string) ?? hookInput.cwd ?? process.cwd()
+  const pushes = (await gitPushInvocations(command, start)).filter(({ args }) => {
+    const { deletion, refs } = pushArguments(args)
+    return !deletion && (!refs.length || refs.some((ref) => !ref.startsWith(":") || ref === ":"))
+  })
+  if (!pushes.length) return {}
+  const globalSettings = await dependencies.readGlobalSettings()
+  const warnings: string[] = []
+  let eff: EffectiveSwizSettings | undefined
+  for (const push of pushes) {
+    const project = await dependencies.readProjectSettings(await resolveProjectRoot(push.cwd))
+    const supplied =
+      push.cwd === start
+        ? ((hookInput as Record<string, unknown>)._effectiveSettings as
+            | EffectiveSwizSettings
+            | undefined)
+        : undefined
+    const settings = supplied ?? getEffectiveSwizSettings(globalSettings, null, project)
+    eff ??= settings
+    const result = await inspectOutgoingPush(push.cwd, push.args, {
+      spawn: dependencies.spawn,
+      settings,
+      allowedPaths: project?.largeFileAllowPatterns ?? [],
+    })
+    if (result.denial) return preToolUseDeny(result.denial)
+    warnings.push(...result.warnings)
+  }
+  if (!hookInput.transcript_path || !eff)
+    return warnings.length ? preToolUseAllow(warnings.join("\n")) : {}
+  const cwd = pushes[0]!.cwd
+  const priorCommandsResult = await getRecentBashCommandsUsedForCurrentSession(
+    hookInput as Record<string, any>
   )
-  if (largeFileResult.block) return largeFileResult.block
-
-  const sshOnly = await usesSshPush(command, cwd)
+  const sshOnly = await usesSshPush(command, start)
   const forkInfo = sshOnly
     ? deferredGithubCheck
     : await optionalGithubCheck(() => dependencies.detectForkTopology(cwd))
   if (forkInfo === deferredGithubCheck) {
     const messages = [
       `Local push checks completed. GitHub PR and CI status are unverified ${sshOnly ? "in SSH-only mode" : "during the GitHub cooldown"}.`,
-      ...largeFileResult.warn,
+      ...warnings,
     ]
     if (!priorCommandsResult.some((entry) => BRANCH_CHECK_RE.test(entry)))
       messages.push("Confirm the current branch with git branch --show-current.")
@@ -148,170 +135,7 @@ export async function evaluatePretoolusePushChecksGate(
         `  gh pr create --repo ${forkInfo.upstreamSlug}`
     )
   }
-  return checkMissingPriorChecks(priorCommandsResult, eff, largeFileResult.warn)
-}
-
-async function checkLocalBehind(
-  cwd: string,
-  isForcePush: boolean,
-  spawn: typeof spawnWithTimeout
-): Promise<SwizHookOutput | null> {
-  if (isForcePush) return null
-  const result = await spawn(["git", "rev-list", "--count", "HEAD..@{upstream}"], {
-    cwd,
-    timeoutMs: 5000,
-  })
-  const behindCount = parseInt(result.stdout.trim(), 10)
-  if (!Number.isNaN(behindCount) && behindCount > 0) {
-    const conflictAdvice = skillAdvice(
-      "resolve-conflicts",
-      "If rebase produces merge conflicts, use the /resolve-conflicts skill to resolve them before pushing.",
-      "If rebase produces merge conflicts, resolve them with `git add <file>` and `git rebase --continue`, or abort with `git rebase --abort`."
-    )
-    return preToolUseDeny(
-      `Remote is ahead by ${behindCount} commit${behindCount === 1 ? "" : "s"} — pull before pushing.\n\n` +
-        "Inspect `git status --short --branch`. Preserve your own edits and leave peer files untouched. " +
-        "Once the checkout is clean and the upstream is verified, use `git pull --rebase --no-autostash`, then retry /push.\n\n" +
-        conflictAdvice
-    )
-  }
-  return null
-}
-
-async function checkWipCommits(
-  cwd: string,
-  spawn: typeof spawnWithTimeout
-): Promise<SwizHookOutput | null> {
-  const WIP_SUBJECT_RE = /^(wip[:\s]|fixup!|squash!)/i
-  const subjectsResult = await spawn(["git", "log", "@{upstream}..HEAD", "--format=%s"], {
-    cwd,
-    timeoutMs: 5000,
-  })
-  if (subjectsResult.exitCode === 0 && subjectsResult.stdout.trim()) {
-    const offending = subjectsResult.stdout
-      .trim()
-      .split("\n")
-      .filter((s) => WIP_SUBJECT_RE.test(s))
-    if (offending.length > 0) {
-      return preToolUseDeny(
-        `Push blocked — outgoing commits contain temporary subjects that must be squashed first.\n\n` +
-          `Offending commits:\n` +
-          offending.map((s) => `  • ${s}`).join("\n") +
-          "\n\nInspect `git log @{upstream}..HEAD --oneline`. Finish the work first. Only rewrite your own unpublished commits with authorization. " +
-          "On a clean checkout, use an interactive rebase to reword WIP subjects and fold fixups into their intended commits. Verify the log before /push."
-      )
-    }
-  }
-  return null
-}
-
-function checkSecretsInDiff(
-  diffResult: { exitCode: number | null; stdout: string },
-  skipSecretScan: boolean
-): SwizHookOutput | null {
-  if (skipSecretScan || diffResult.exitCode !== 0 || !diffResult.stdout) return null
-
-  const addedLines = diffResult.stdout
-    .split("\n")
-    .filter((l) => !l.startsWith("-") || l.startsWith("---"))
-
-  const PEM_HEADER = /-----BEGIN\s+(?:RSA |EC |DSA |OPENSSH |)PRIVATE KEY-----/
-  const API_KEY_PREFIXES = new RegExp(
-    [
-      "sk-live-[A-Za-z0-9]{20,}",
-      "sk-proj-[A-Za-z0-9]{20,}",
-      "ghp_[A-Za-z0-9]{36,}",
-      "gho_[A-Za-z0-9]{36,}",
-      "ghs_[A-Za-z0-9]{36,}",
-      "AKIA[0-9A-Z]{16}",
-    ].join("|")
-  )
-
-  const secretMatches: string[] = []
-  for (const line of addedLines) {
-    if (PEM_HEADER.test(line) || API_KEY_PREFIXES.test(line)) {
-      secretMatches.push(line.slice(0, 80) + (line.length > 80 ? "…" : ""))
-    }
-  }
-
-  if (secretMatches.length > 0) {
-    return preToolUseDeny(
-      `Potential secret or credential detected in outgoing diff — push blocked.\n\n` +
-        `Matching lines (truncated):\n` +
-        secretMatches.map((l) => `  ${l}`).join("\n") +
-        "\n\nIdentify affected commits with `git log @{upstream}..HEAD --oneline`. Rotate any exposed credentials. " +
-        "Remove secrets from every affected outgoing commit with the owner's authorization, then verify the full range before /push."
-    )
-  }
-  return null
-}
-
-function globToRegex(pattern: string): RegExp {
-  return new RegExp(
-    `^${pattern
-      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-      .replace(/\*\*/g, "\u2B1B")
-      .replace(/\*/g, "[^/]*")
-      .replace(/\u2B1B/g, ".*")
-      .replace(/\?/g, "[^/]")}$`
-  )
-}
-
-function formatSize(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  return `${Math.floor(bytes / 1024)} KB`
-}
-
-async function checkLargeFiles(
-  fileNamesResult: { exitCode: number | null; stdout: string },
-  warnThresholdKb: number,
-  blockThresholdKb: number,
-  allowPatterns: string[],
-  cwd: string
-): Promise<{ block: SwizHookOutput | null; warn: string[] }> {
-  if (fileNamesResult.exitCode !== 0 || !fileNamesResult.stdout) return { block: null, warn: [] }
-
-  const changedFiles = fileNamesResult.stdout
-    .split("\n")
-    .map((f) => f.trim())
-    .filter(Boolean)
-
-  const warnItems: string[] = []
-  const blockFiles: string[] = []
-
-  await Promise.all(
-    changedFiles.map(async (filePath) => {
-      if (allowPatterns.some((p) => globToRegex(p).test(filePath))) return
-      const treeEntry = await git(["ls-tree", "HEAD", "--", filePath], cwd)
-      if (!treeEntry) return
-      const blobHash = treeEntry.split(/\s+/)[2]
-      if (!blobHash || blobHash === "0000000000000000000000000000000000000000") return
-      const sizeStr = await git(["cat-file", "-s", blobHash], cwd)
-      const sizeBytes = parseInt(sizeStr ?? "0", 10)
-      if (Number.isNaN(sizeBytes) || sizeBytes === 0) return
-
-      const sizeKb = sizeBytes / 1024
-      const label = `${formatSize(sizeBytes)} — ${filePath}`
-      if (sizeKb >= blockThresholdKb) {
-        blockFiles.push(label)
-      } else if (sizeKb >= warnThresholdKb) {
-        warnItems.push(`Large file advisory (>${warnThresholdKb} KB): ${label}`)
-      }
-    })
-  )
-
-  if (blockFiles.length > 0) {
-    return {
-      block: preToolUseDeny(
-        `Large file(s) in outgoing batch exceed the ${blockThresholdKb} KB block threshold — push blocked.\n\n` +
-          blockFiles.map((f) => `  ${f}`).join("\n") +
-          "\n\nInspect `git log @{upstream}..HEAD --stat` and preserve a copy of any needed file. " +
-          "Add generated files to .gitignore or use the project's large-file storage. With authorization, correct all affected outgoing commits before /push."
-      ),
-      warn: warnItems,
-    }
-  }
-  return { block: null, warn: warnItems }
+  return checkMissingPriorChecks(priorCommandsResult, eff, warnings)
 }
 
 interface PushCheckSettings {

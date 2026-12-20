@@ -108,6 +108,7 @@ async function checkLocal(
   const { subcommand, args } = invocation
   if (hasTrailerOption(args))
     return "The --trailer option is blocked. Write the commit message directly."
+  if (subcommand === "push" && root) return pushPolicy(root, args, false)
   if (subcommand === "commit") return commitProblem(invocation, directory, root)
   if (subcommand === "rm") return stagedRemovalProblem(args, directory)
   if (
@@ -135,6 +136,34 @@ async function verifiedLocation(invocation: ParsedGitInvocationTokens, cwd: stri
   return { directory, root }
 }
 
+async function pushPolicy(root: string, args: string[], after: boolean): Promise<string | null> {
+  const { usesPushCooldown } = await import("./git-push-target.ts")
+  if (usesPushCooldown(args)) {
+    const { resolveProjectIdentity } = await import("../project-identity.ts")
+    const { swizPushCooldownSentinelPath } = await import("../temp-paths.ts")
+    const { checkCooldown, pushCooldownMs, recordSuccessfulPush } = await import(
+      "../push-cooldown-state.ts"
+    )
+    const { repoKey } = await resolveProjectIdentity(root)
+    const path = swizPushCooldownSentinelPath(repoKey)
+    if (after) {
+      await recordSuccessfulPush(path)
+      return null
+    }
+    const { readSwizSettings } = await import("../settings.ts")
+    const result = await checkCooldown(
+      path,
+      pushCooldownMs((await readSwizSettings()).pushCooldownMinutes)
+    )
+    if (result.blocked) return result.message!
+  }
+  if (after) return null
+  const { inspectOutgoingPush } = await import("./git-push-policy.ts")
+  const result = await inspectOutgoingPush(root, args)
+  for (const warning of result.warnings) process.stderr.write(`swiz: ${warning}\n`)
+  return result.denial ?? null
+}
+
 async function decide(argv: string[], project: string): Promise<string> {
   const invocation = parseGitArgv(argv)
   if (!invocation) throw new Error("Expected a Git operation")
@@ -157,7 +186,11 @@ async function decide(argv: string[], project: string): Promise<string> {
 }
 
 if (import.meta.main) {
-  void decide(process.argv.slice(3), process.argv[2]!)
+  const run =
+    process.argv[2] === "after-push"
+      ? pushPolicy(process.argv[3]!, process.argv.slice(4), true).then(() => "")
+      : decide(process.argv.slice(3), process.argv[2]!)
+  void run
     .then((result) => process.stdout.write(result))
     .catch(() => {
       process.exitCode = 1

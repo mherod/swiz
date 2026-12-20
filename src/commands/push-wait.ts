@@ -2,7 +2,13 @@ import { requiresPeerReview } from "../collaboration-policy.ts"
 import { getGitClient } from "../git/client.ts"
 import { checkOfflinePushHook } from "../git-offline-signing.ts"
 import { resolveProjectIdentity } from "../project-identity.ts"
-import { readPushCooldownRecord } from "../push-cooldown-state.ts"
+import {
+  DEFAULT_COOLDOWN_MS,
+  pushCooldownMs,
+  readPushCooldownRecord,
+  recordSuccessfulPush,
+  remainingCooldownMs,
+} from "../push-cooldown-state.ts"
 import {
   type EffectiveSwizSettings,
   getEffectiveSwizSettings,
@@ -12,23 +18,26 @@ import {
 import { swizPushCooldownSentinelPath, swizPushResultPath } from "../temp-paths.ts"
 import type { Command } from "../types.ts"
 import { buildConcurrentWaitGuidance } from "../utils/concurrent-work-guidance.ts"
+import { inspectOutgoingPush } from "../utils/git-push-policy.ts"
+import { pushArguments, pushDestination, usesPushCooldown } from "../utils/git-push-target.ts"
 import { getDefaultBranch, isDefaultBranch } from "../utils/git-utils.ts"
 import { startCiWatchViaDaemon, summarizeCiJobs, waitForCiCompletion } from "./ci-wait.ts"
 
-// Must match the values in hooks/pretooluse-push-cooldown.ts
-export const COOLDOWN_MS = 60_000
+export const COOLDOWN_MS = DEFAULT_COOLDOWN_MS
 const POLL_INTERVAL_MS = 2_000
 
-export async function getRemainingCooldownMs(sentinelPath: string): Promise<number> {
+export async function getRemainingCooldownMs(
+  sentinelPath: string,
+  duration = COOLDOWN_MS
+): Promise<number> {
   const record = await readPushCooldownRecord(sentinelPath)
-  if (!record) return 0
-  const remaining = COOLDOWN_MS - (Date.now() - record.at)
-  return remaining > 0 ? remaining : 0
+  return remainingCooldownMs(record, duration)
 }
 
 interface WaitForCooldownOptions {
   sentinelPath: string
   timeoutSeconds: number
+  cooldownMs?: number
   pollIntervalMs?: number
   log?: (msg: string) => void
 }
@@ -39,7 +48,7 @@ export async function waitForCooldown(opts: WaitForCooldownOptions): Promise<{ w
   const startTime = Date.now()
   const timeoutMs = timeoutSeconds * 1000
 
-  const initial = await getRemainingCooldownMs(sentinelPath)
+  const initial = await getRemainingCooldownMs(sentinelPath, opts.cooldownMs)
   if (initial === 0) return { waitedMs: 0 }
 
   log(`⏳ Push cooldown active — ${Math.ceil(initial / 1000)}s remaining`)
@@ -48,14 +57,14 @@ export async function waitForCooldown(opts: WaitForCooldownOptions): Promise<{ w
     await Bun.sleep(pollInterval)
     const elapsed = Date.now() - startTime
     if (elapsed > timeoutMs) {
-      const remaining = await getRemainingCooldownMs(sentinelPath)
+      const remaining = await getRemainingCooldownMs(sentinelPath, opts.cooldownMs)
       throw new Error(
         `Cooldown did not expire within ${timeoutSeconds}s timeout` +
           (remaining > 0 ? ` (${Math.ceil(remaining / 1000)}s still remaining)` : "")
       )
     }
 
-    const remaining = await getRemainingCooldownMs(sentinelPath)
+    const remaining = await getRemainingCooldownMs(sentinelPath, opts.cooldownMs)
     if (remaining === 0) {
       log(`✓ Cooldown expired after ${Math.round(elapsed / 1000)}s`)
       return { waitedMs: elapsed }
@@ -201,18 +210,13 @@ async function assertPeerReviewAllowsDefaultPush(
   )
 }
 
-function remoteBranchName(refspec: string): string {
-  const destination = refspec.includes(":") ? refspec.slice(refspec.lastIndexOf(":") + 1) : refspec
-  return destination.replace(/^refs\/heads\//, "")
-}
-
 async function verifyRemoteHead(
   cwd: string,
   remote: string,
   targetBranch: string,
   expectedSha: string
 ): Promise<void> {
-  const branch = remoteBranchName(targetBranch)
+  const branch = pushDestination(targetBranch)
   const result = await getGitClient().run(
     ["ls-remote", "--heads", remote, `refs/heads/${branch}`],
     {
@@ -298,31 +302,47 @@ async function persistPushOutcome(
   })
 }
 
+function resolvePushBranch(options: ExecutePushFlowOptions): string {
+  if (options.branch && options.branch !== "HEAD") return options.branch
+  const branch = getGitClient()
+    .runSync(["branch", "--show-current"], { cwd: options.cwd })
+    .stdout.trim()
+  if (!branch) throw new Error("Could not determine current branch (detached HEAD?)")
+  return branch
+}
+
 async function preparePushFlow(options: ExecutePushFlowOptions): Promise<PushExecutionContext> {
+  const { repoKey, canonicalRoot } = await resolveProjectIdentity(options.cwd)
   const [globalSettings, projectSettings] = await Promise.all([
     readSwizSettings(),
-    readProjectSettings(options.cwd),
+    readProjectSettings(canonicalRoot),
   ])
   const effective = getEffectiveSwizSettings(globalSettings, undefined, projectSettings)
-  let targetBranch = options.branch
-  if (!targetBranch) {
-    const branchResult = getGitClient().runSync(["branch", "--show-current"], {
-      cwd: options.cwd,
+  const targetBranch = resolvePushBranch(options)
+  const extraArgs = options.extraArgs ?? []
+  await assertPeerReviewAllowsDefaultPush(options.cwd, pushDestination(targetBranch), effective)
+  if (usesPushCooldown(extraArgs))
+    await waitForCooldown({
+      cooldownMs: pushCooldownMs(globalSettings.pushCooldownMinutes),
+      sentinelPath: swizPushCooldownSentinelPath(repoKey),
+      timeoutSeconds: options.cooldownTimeout,
     })
-    targetBranch = branchResult.stdout.trim()
-    if (!targetBranch) throw new Error("Could not determine current branch (detached HEAD?)")
-  }
-
-  const headResult = getGitClient().runSync(["rev-parse", "HEAD"], { cwd: options.cwd })
-  const commitSha = headResult.stdout.trim()
-  if (!commitSha) throw new Error("Could not determine HEAD SHA")
-
-  await assertPeerReviewAllowsDefaultPush(options.cwd, targetBranch, effective)
-  const { repoKey } = await resolveProjectIdentity(options.cwd)
-  await waitForCooldown({
-    sentinelPath: swizPushCooldownSentinelPath(repoKey),
-    timeoutSeconds: options.cooldownTimeout,
-  })
+  // Re-resolve after waiting. The branch may have changed during the cooldown.
+  const inspection = await inspectOutgoingPush(
+    options.cwd,
+    [...extraArgs, options.remote, targetBranch],
+    {
+      settings: effective,
+      allowedPaths: projectSettings?.largeFileAllowPatterns ?? [],
+    }
+  )
+  if (inspection.denial) throw new Error(inspection.denial)
+  for (const warning of inspection.warnings) console.warn(warning)
+  const commitSha = inspection.source
+  if (!commitSha)
+    throw new Error(
+      "Could not determine the outgoing commit. Specify a local branch or commit refspec."
+    )
   return {
     commitSha,
     targetBranch,
@@ -351,12 +371,14 @@ async function pushAndVerifyRemote(
   }
 
   console.log("✓ Push succeeded")
-  const dryRun = extraArgs.includes("--dry-run") || extraArgs.includes("-n")
+  const { dryRun } = pushArguments(extraArgs)
   if (dryRun) {
     console.log("ℹ Dry-run push completed — skipping remote and CI verification.")
     return { dryRun: true }
   }
 
+  if (usesPushCooldown(extraArgs))
+    await recordSuccessfulPush(swizPushCooldownSentinelPath(context.repoKey))
   try {
     await verifyRemoteHead(context.cwd, context.remote, context.targetBranch, context.commitSha)
   } catch (error) {

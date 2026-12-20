@@ -69,3 +69,48 @@ export function describePushCooldownArmer(
   if (record.sessionId === currentSessionId) return "by this session"
   return `by another session (\`${record.sessionId}\`)`
 }
+
+export const DEFAULT_COOLDOWN_MS = 60_000
+
+export function pushCooldownMs(minutes = 0): number {
+  return minutes > 0 ? minutes * 60_000 : DEFAULT_COOLDOWN_MS
+}
+
+export function remainingCooldownMs(
+  record: PushCooldownRecord | null,
+  duration: number,
+  now = Date.now()
+): number {
+  return record ? Math.max(0, duration - (now - record.at)) : 0
+}
+
+export async function recordSuccessfulPush(path: string, sessionId?: string): Promise<void> {
+  try {
+    await Bun.write(path, serializePushCooldownRecord(Date.now(), sessionId))
+  } catch {
+    // Local bookkeeping must never cause a delivered push to be retried.
+  }
+}
+
+export async function checkCooldown(
+  sentinelPath: string,
+  cooldownMs: number,
+  sessionId?: string
+): Promise<{ blocked: boolean; message?: string }> {
+  const record = await readPushCooldownRecord(sentinelPath)
+  if (!record) return { blocked: false }
+
+  const now = Date.now()
+  const elapsed = now - record.at
+  const remaining = Math.ceil(remainingCooldownMs(record, cooldownMs, now) / 1000)
+  if (!remaining) return { blocked: false }
+  return {
+    blocked: true,
+    message:
+      `BLOCKED: git push cooldown active — ${remaining}s remaining.\n\n` +
+      `A push was made ${Math.floor(elapsed / 1000)}s ago ${describePushCooldownArmer(record, sessionId)}; ` +
+      `the cooldown is shared by every session in this repository. ` +
+      `Wait ${remaining}s before pushing again.\n\n` +
+      `Use \`swiz push-wait origin <branch>\` to automatically wait and push when the cooldown clears.`,
+  }
+}

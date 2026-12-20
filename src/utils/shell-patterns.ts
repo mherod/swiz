@@ -434,7 +434,8 @@ function _hasLongFlag(args: string[], flag: string): boolean {
   return _argsBeforeDoubleDash(args).some((arg) => arg === flag || arg.startsWith(`${flag}=`))
 }
 
-function _checkPushTokens(tokens: string[], i: number): boolean {
+export function hasPushForceOption(tokens: string[]): boolean {
+  let i = 0
   while (i < tokens.length) {
     const t = tokens[i]!
     i++
@@ -446,7 +447,7 @@ function _checkPushTokens(tokens: string[], i: number): boolean {
 
 function _checkSegmentForForce(segment: string): boolean {
   const parsed = _parseGitInvocation(segment)
-  return parsed?.subcommand === "push" && _checkPushTokens(parsed.args, 0)
+  return parsed?.subcommand === "push" && hasPushForceOption(parsed.args)
 }
 
 /**

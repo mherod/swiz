@@ -895,16 +895,6 @@ git() {
 
   # Block unsafe force pushes while allowing lease-based safety flags.
   if [[ "$git_cmd" == "push" ]]; then
-    local push_cooldown
-    push_cooldown="$(_swiz_get_setting "pushCooldownMinutes")"
-    if [[ -n "$push_cooldown" && "$push_cooldown" -gt 0 ]]; then
-      if _swiz_is_agent_process || _swiz_is_agent_env; then
-        printf 'swiz: git push is blocked by push-cooldown-minutes (%s mins).\n' "$push_cooldown" >&2
-        printf 'Use `swiz push-wait origin <branch>` to safely manage push pacing.\n' >&2
-        return 1
-      fi
-    fi
-
     local is_delete=false
     for arg in "${git_cmd_args[@]}"; do
       [[ "$arg" == "--" ]] && break
@@ -1054,7 +1044,13 @@ git() {
   esac
 
   # Delegate to chained wrapper or raw git
-  _swiz_run_git "${args[@]}"
+  _swiz_run_git "${args[@]}" || return $?
+  if [[ "$git_cmd" == "push" ]]; then
+    local policy="${_SWIZ_SHIM_SOURCE%/*}/../src/utils/git-shim-policy.ts"
+    command bun --no-env-file --config=/dev/null "$policy" after-push "$git_context_dir" "${git_cmd_args[@]}" || \
+      printf 'swiz: Push succeeded but its cooldown could not be recorded.\n' >&2
+  fi
+  return 0
 }
 
 # ── GitHub CLI security ──────────────────────────────────────────────────────

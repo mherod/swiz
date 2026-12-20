@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { mkdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { evaluatePretoolusePushChecksGate } from "../../hooks/pretooluse-push-checks-gate.ts"
+import { executePushFlow } from "../commands/push-wait.ts"
+import { resolveProjectIdentity } from "../project-identity.ts"
+import { swizPushCooldownSentinelPath } from "../temp-paths.ts"
+import { inspectOutgoingPush } from "./git-push-policy.ts"
 import { gitAt } from "./git-worktree-state.ts"
 import { useTempDir } from "./test-utils.ts"
 
@@ -10,7 +15,7 @@ const shells = ["/bin/bash", Bun.which("zsh")].filter((path): path is string => 
 
 // Only policy probes reach native Git. Capture the exact argv and exit of the final delegate.
 const recorder = [
-  'git() { printf "%s\\000" "$@"; return 37; }',
+  'git() { printf "%s\\000" "$@"; return "${RESULT:-37}"; }',
   'source "$1" || exit 92',
   "shift",
   "_swiz_has_function _swiz_chain_git || exit 93",
@@ -74,8 +79,63 @@ async function fixture(shell: string, settings: Record<string, unknown> = {}) {
   return { home, repo, run, deny, pass }
 }
 
+async function remoteFixture(shell: string, settings: Record<string, unknown> = {}) {
+  const base = await fixture(shell, { ci: false, ...settings })
+  const { home, repo } = base
+  const bare = join(home, "remote.git")
+  await gitAt(home, "init", "--bare", "-q", bare)
+  await gitAt(repo, "remote", "add", "origin", bare)
+  const push = (branch = "main") =>
+    executePushFlow({
+      remote: "origin",
+      branch,
+      cwd: repo,
+      cooldownTimeout: 1,
+      ciTimeout: 1,
+      waitForCi: true,
+    })
+  const save = async (text: string, subject = "test: outgoing", name = "saved.txt") => {
+    await Bun.write(join(repo, name), text)
+    await gitAt(repo, "add", "--", name)
+    await gitAt(repo, "commit", "-qm", subject)
+  }
+  return { ...base, bare, push, save }
+}
+
 for (const shell of shells) {
   describe(`${shell} shared Git policy`, () => {
+    test("checks the actual outgoing ref and skips deletion-only pushes", async () => {
+      const { repo, deny, pass, save } = await remoteFixture(shell)
+      await gitAt(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+      await save("temporary", "fixup! local work")
+      await gitAt(repo, "update-ref", "refs/remotes/other/main", "HEAD")
+      await gitAt(repo, "config", "branch.main.remote", "other")
+      await gitAt(repo, "config", "branch.main.merge", "refs/heads/main")
+      await deny(["push", "origin", "main"], /temporary subjects/)
+      await deny(["push", "origin", "HEAD:refs/heads/new"], /temporary subjects/)
+      await pass(["push", "origin", ":obsolete"])
+      await pass(["push", "origin", "HEAD~1:main"])
+      await deny(["push", "other", "HEAD~1:main"], /Remote is ahead/)
+    }, 30000)
+    test("arms a repository cooldown only after a successful non-dry push", async () => {
+      const { repo, home, run, deny, pass } = await remoteFixture(shell)
+      const args = ["push", "origin", "main"]
+      await Bun.write(join(home, ".swiz/settings.json"), JSON.stringify({ pushCooldownMinutes: 2 }))
+      const { repoKey } = await resolveProjectIdentity(repo)
+      const sentinel = join(home, swizPushCooldownSentinelPath(repoKey).split("/").at(-1)!)
+      await pass(args)
+      expect(await Bun.file(sentinel).exists()).toBe(false)
+      expect((await run([...args, "--dry-run"], repo, { RESULT: "0" })).status).toBe(0)
+      expect(await Bun.file(sentinel).exists()).toBe(false)
+      expect((await run(args, repo, { RESULT: "0" })).status).toBe(0)
+      await deny(args, /cooldown active/)
+      await Bun.write(sentinel, String(Date.now() - 75000))
+      await deny(args, /cooldown active/)
+      await Bun.write(join(home, ".swiz/settings.json"), JSON.stringify({ pushCooldownMinutes: 0 }))
+      await pass(args)
+      await Bun.write(sentinel, String(Date.now()))
+      await deny(args, /cooldown active/)
+    }, 30000)
     test("protects staged removals across pathspecs, nested directories and -C", async () => {
       const { home, repo, deny, pass } = await fixture(shell)
       await Bun.write(join(repo, "folder", "--draft note"), "staged")
@@ -157,3 +217,64 @@ for (const shell of shells) {
     })
   })
 }
+
+describe("outgoing history", () => {
+  test("blocks a temporary commit without a transcript or upstream", async () => {
+    const { repo, push, bare, save } = await remoteFixture("/bin/bash")
+    await save("unfinished", "WIP: private")
+    const result = await evaluatePretoolusePushChecksGate({
+      tool_name: "Bash",
+      cwd: repo,
+      tool_input: { command: "git push origin main" },
+    })
+    expect(JSON.stringify(result)).toContain("temporary subjects")
+    await expect(push()).rejects.toThrow(/temporary subjects/)
+    expect(await gitAt(bare, "for-each-ref", "refs/heads")).toBe("")
+  })
+  test("checks every ref, including branches outside the current checkout", async () => {
+    const { repo, save } = await remoteFixture("/bin/bash")
+    await gitAt(repo, "update-ref", "refs/heads/ready", "HEAD")
+    await save("in progress", "WIP: other work")
+    const clean = await inspectOutgoingPush(repo, ["origin", "ready"])
+    expect(clean.denial).toBeUndefined()
+    for (const args of [
+      ["origin", "ready", "main"],
+      ["--all", "origin"],
+      ["origin", "refs/heads/*:refs/heads/topics/*"],
+    ]) {
+      expect((await inspectOutgoingPush(repo, args)).denial).toContain("temporary subjects")
+    }
+  })
+  test("does not expose a secret removed before the tip", async () => {
+    const { repo, save, push, bare } = await remoteFixture("/bin/bash")
+    const token = ["gh", "p", "_", "x".repeat(36)].join("")
+    await save(token)
+    await save("saved\n")
+    const result = await inspectOutgoingPush(repo, ["origin", "main"])
+    expect(result.denial).toContain("Potential secret")
+    expect(result.denial).not.toContain(token)
+    await expect(push()).rejects.toThrow(/Potential secret/)
+    expect(await gitAt(bare, "for-each-ref", "refs/heads")).toBe("")
+  })
+  test("checks intermediate blob sizes and path allowances on a first push", async () => {
+    const { repo, save, push, bare } = await remoteFixture("/bin/bash")
+    const name = "assets/large file.bin"
+    await save("x".repeat(5120 * 1024), "test: add generated file", name)
+    await save("short", "test: shorten", name)
+    await expect(push()).rejects.toThrow(/block threshold/)
+    expect(await gitAt(bare, "for-each-ref", "refs/heads")).toBe("")
+    const allowed = await inspectOutgoingPush(repo, ["origin", "main"], {
+      allowedPaths: ["assets/**"],
+    })
+    expect(allowed.denial).toBeUndefined()
+    expect(allowed.warnings).toEqual([])
+  })
+  test("push-wait verifies the source ref even when HEAD points to another commit", async () => {
+    const { repo, push, bare, save } = await remoteFixture("/bin/bash")
+    const expected = (await gitAt(repo, "rev-parse", "HEAD")).trim()
+    await save("not part of this push", "WIP: other branch")
+    const result = await push("HEAD~1:refs/heads/ready")
+    expect(result.commitSha).toBe(expected)
+    expect((await gitAt(bare, "rev-parse", "refs/heads/ready")).trim()).toBe(expected)
+  })
+})
