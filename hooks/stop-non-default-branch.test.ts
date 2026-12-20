@@ -3,9 +3,11 @@ import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { executeDispatch } from "../src/dispatch/execute.ts"
 import { recordGhIncident } from "../src/gh-call-window.ts"
+import { getGitClient } from "../src/git/client.ts"
 import * as gitHelpers from "../src/git-helpers.ts"
 import { hookOutputSchema, stopHookOutputSchema } from "../src/schemas.ts"
 import * as ownershipUtils from "../src/utils/session-file-ownership.ts"
+import { testSandboxHome } from "../src/utils/test-sandbox-home.ts"
 import { type HookResult, runHookInProcess, useTempDir } from "../src/utils/test-utils.ts"
 import stopNonDefaultBranch, {
   buildMergedPrReason,
@@ -15,11 +17,24 @@ import stopNonDefaultBranch, {
   isBranchGateRelaxed,
 } from "./stop-non-default-branch.ts"
 
+// Git hooks can export repository paths that take precedence over cwd. The client strips them.
+async function fixtureGit(cwd: string, ...args: string[]): Promise<void> {
+  const home = await testSandboxHome()
+  const result = await getGitClient().run(args, { cwd, env: { HOME: home, XDG_CONFIG_HOME: home } })
+  expect(result.exitCode, `git ${args.join(" ")} in ${cwd}: ${result.stderr}`).toBe(0)
+}
+
+async function initRepo(dir: string, branch = "main"): Promise<void> {
+  await fixtureGit(dir, "init", "-b", branch)
+  await fixtureGit(dir, "config", "user.email", "test@example.com")
+  await fixtureGit(dir, "config", "user.name", "Test")
+}
+
 async function enableTrunkMode(dir: string): Promise<void> {
   await mkdir(join(dir, ".swiz"), { recursive: true })
   await writeFile(join(dir, ".swiz", "config.json"), JSON.stringify({ trunkMode: true }))
-  Bun.spawnSync(["git", "add", "--", ".swiz/config.json"], { cwd: dir })
-  Bun.spawnSync(["git", "commit", "-m", "enable trunk mode"], { cwd: dir })
+  await fixtureGit(dir, "add", "--", ".swiz/config.json")
+  await fixtureGit(dir, "commit", "-m", "enable trunk mode")
 }
 
 const HOOK = "hooks/stop-non-default-branch.ts"
@@ -28,12 +43,11 @@ const tmp = useTempDir("swiz-non-default-branch-")
 
 async function createGitRepo(branchName = "main"): Promise<string> {
   const dir = await tmp.create()
-  Bun.spawnSync(["git", "init"], { cwd: dir })
-  Bun.spawnSync(["git", "config", "user.email", "test@test.com"], { cwd: dir })
-  Bun.spawnSync(["git", "config", "user.name", "Test"], { cwd: dir })
-  Bun.spawnSync(["git", "commit", "--allow-empty", "-m", "init"], { cwd: dir })
-  if (branchName !== "main") {
-    Bun.spawnSync(["git", "checkout", "-b", branchName], { cwd: dir })
+  const initialBranch = branchName === "master" ? "master" : "main"
+  await initRepo(dir, initialBranch)
+  await fixtureGit(dir, "commit", "--allow-empty", "-m", "init")
+  if (branchName !== initialBranch) {
+    await fixtureGit(dir, "checkout", "-b", branchName)
   }
   return dir
 }
@@ -44,21 +58,19 @@ async function createConflictingLinkedWorktree(): Promise<string> {
   const linked = join(parent, "linked")
   await mkdir(primary)
 
-  Bun.spawnSync(["git", "init", "-b", "main"], { cwd: primary })
-  Bun.spawnSync(["git", "config", "user.email", "test@test.com"], { cwd: primary })
-  Bun.spawnSync(["git", "config", "user.name", "Test"], { cwd: primary })
+  await initRepo(primary)
   await writeFile(join(primary, "shared.txt"), "base\n")
-  Bun.spawnSync(["git", "add", "shared.txt"], { cwd: primary })
-  Bun.spawnSync(["git", "commit", "-m", "base"], { cwd: primary })
-  Bun.spawnSync(["git", "worktree", "add", "-b", "feature/preserve", linked], { cwd: primary })
+  await fixtureGit(primary, "add", "shared.txt")
+  await fixtureGit(primary, "commit", "-m", "base")
+  await fixtureGit(primary, "worktree", "add", "-b", "feature/preserve", linked)
 
   await writeFile(join(primary, "shared.txt"), "main\n")
-  Bun.spawnSync(["git", "add", "shared.txt"], { cwd: primary })
-  Bun.spawnSync(["git", "commit", "-m", "main change"], { cwd: primary })
+  await fixtureGit(primary, "add", "shared.txt")
+  await fixtureGit(primary, "commit", "-m", "main change")
 
   await writeFile(join(linked, "shared.txt"), "feature\n")
-  Bun.spawnSync(["git", "add", "shared.txt"], { cwd: linked })
-  Bun.spawnSync(["git", "commit", "-m", "feature change"], { cwd: linked })
+  await fixtureGit(linked, "add", "shared.txt")
+  await fixtureGit(linked, "commit", "-m", "feature change")
   return linked
 }
 
@@ -71,6 +83,40 @@ async function runHook(cwd: string): Promise<HookResult> {
 }
 
 describe("stop-non-default-branch", () => {
+  // PROCESS_CONTRACT_TEST: raw Bun.spawnSync inherits the environment at process startup.
+  test.skipIf(process.env.SWIZ_BRANCH_FIXTURE_CHILD === "1")(
+    "fixture branches stay in temporary repos when Git exports the caller's repository",
+    async () => {
+      const caller = await createGitRepo()
+      const refs = ["for-each-ref", "--format=%(HEAD) %(refname) %(objectname)", "refs/heads"]
+      const before = await gitHelpers.git(refs, caller)
+      expect(before).toStartWith("* refs/heads/main ")
+      const proc = Bun.spawn([process.execPath, "test", "--reporter=dots", import.meta.path], {
+        cwd: caller,
+        env: {
+          PATH: process.env.PATH,
+          HOME: await tmp.create(),
+          TMPDIR: await tmp.create(),
+          SWIZ_BRANCH_FIXTURE_CHILD: "1",
+          GIT_DIR: join(caller, ".git"),
+          GIT_WORK_TREE: caller,
+          GIT_INDEX_FILE: join(caller, ".git", "index"),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const [stdout, stderr] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ])
+      await proc.exited
+      expect(await gitHelpers.git(refs, caller)).toBe(before)
+      expect(await gitHelpers.git(["status", "--porcelain"], caller)).toBe("")
+      expect(proc.exitCode, stdout + stderr).toBe(0)
+    },
+    30_000
+  )
+
   test("allows stop on main branch", async () => {
     const dir = await createGitRepo("main")
     const result = await runHook(dir)
@@ -81,12 +127,7 @@ describe("stop-non-default-branch", () => {
   })
 
   test("allows stop on master branch", async () => {
-    // Create a repo on master
-    const dir = await tmp.create()
-    Bun.spawnSync(["git", "init", "-b", "master"], { cwd: dir })
-    Bun.spawnSync(["git", "config", "user.email", "test@test.com"], { cwd: dir })
-    Bun.spawnSync(["git", "config", "user.name", "Test"], { cwd: dir })
-    Bun.spawnSync(["git", "commit", "--allow-empty", "-m", "init"], { cwd: dir })
+    const dir = await createGitRepo("master")
 
     const result = await runHook(dir)
     expect(result.exitCode).toBe(0)
@@ -97,7 +138,7 @@ describe("stop-non-default-branch", () => {
     const dir = await createGitRepo("feat/my-feature")
     await mkdir(join(dir, ".swiz"), { recursive: true })
     await writeFile(join(dir, ".swiz", "config.json"), JSON.stringify({ defaultBranch: "trunk" }))
-    Bun.spawnSync(["git", "checkout", "-b", "trunk"], { cwd: dir })
+    await fixtureGit(dir, "checkout", "-b", "trunk")
 
     const result = await runHook(dir)
     expect(result.exitCode).toBe(0)
@@ -426,7 +467,7 @@ describe("nonDefaultBranchGate setting", () => {
 
   test("an outage keeps unpublished work in place while respecting an explicit branch gate", async () => {
     const cwd = await createGitRepo("feature/saved")
-    await gitHelpers.git(["remote", "add", "origin", "git@github.com:fixture/saved.git"], cwd)
+    await fixtureGit(cwd, "remote", "add", "origin", "git@github.com:fixture/saved.git")
     const input = { cwd, session_id: "offline-branch" }
     using peerLookup = spyOn(ownershipUtils, "resolvePeerHeldFiles").mockResolvedValue({
       known: true,
