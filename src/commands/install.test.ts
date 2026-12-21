@@ -291,6 +291,49 @@ describe("install project hooks", () => {
 })
 
 describe("install --codex writes hooks", () => {
+  it("disables banned browser MCP servers in the Codex startup config", async () => {
+    const home = await mkdtemp(join(tmpdir(), "swiz-install-codex-browser-policy-"))
+    const path = join(home, ".codex", "config.toml")
+    const original = [
+      '# user settings\nmodel = "fixture"',
+      '[mcp_servers.chrome-devtools]\ncommand = "npx"\nargs = ["chrome-devtools-mcp"]',
+      '[mcp_servers.chrome_devtools]\ncommand = "fixture"\nenabled = true',
+      '[mcp_servers.playwright]\ncommand = "fixture"',
+      '[mcp_servers.puppeteer]\ncommand = "fixture"\nenabled = false',
+      '[mcp_servers.blender]\ncommand = "fixture"\nenabled = true',
+    ].join("\n\n")
+    await mkdir(dirname(path), { recursive: true })
+    await Bun.write(path, original)
+
+    const preview = await runInstall(["--codex", "--dry-run"], home)
+    expect(preview.exitCode).toBe(0)
+    expect(preview.stdout).toContain("Would disable Codex browser MCP servers")
+    expect(await Bun.file(path).text()).toBe(original)
+    expect(await Bun.file(`${path}.bak`).exists()).toBe(false)
+
+    const result = await runInstall(["--codex"], home)
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout).toContain("Disabled Codex browser MCP servers")
+    const installed = await Bun.file(path).text()
+    expect(installed).toContain('# user settings\nmodel = "fixture"')
+    expect(Bun.TOML.parse(installed)).toEqual({
+      model: "fixture",
+      mcp_servers: {
+        "chrome-devtools": { command: "npx", args: ["chrome-devtools-mcp"], enabled: false },
+        chrome_devtools: { command: "fixture", enabled: false },
+        playwright: { command: "fixture", enabled: false },
+        puppeteer: { command: "fixture", enabled: false },
+        blender: { command: "fixture", enabled: true },
+        swiz: { command: "swiz", args: ["mcp"] },
+      },
+    })
+    expect(await Bun.file(`${path}.bak`).text()).toBe(original)
+
+    expect((await runInstall(["--codex"], home)).exitCode).toBe(0)
+    expect(await Bun.file(path).text()).toBe(installed)
+    expect(await Bun.file(`${path}.bak`).text()).toBe(original)
+  })
+
   it("scoped install and uninstall preserve project settings and the shared shell profile", async () => {
     const home = await mkdtemp(join(tmpdir(), "swiz-install-scoped-state-"))
     const project = join(home, ".swiz/config.json")

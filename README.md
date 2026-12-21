@@ -105,6 +105,8 @@ Swiz defines 19 event routes. Hook scripts are all TypeScript.
 
 `pretooluse-banned-commands.ts` also blocks Chrome DevTools, Playwright, and Puppeteer MCP tool families, directly and through literal Codex `exec` tool calls. Direct browser calls remain checked when MCP skipping or subagent relaxation is enabled. It directs browser automation to `cua_repl`; unrelated tools, textual mentions, and ordinary Playwright test commands remain allowed.
 
+`swiz install --codex` also disables configured MCP servers from these families in Codex's user configuration. This prevents Codex from registering those tools in new sessions even when Codex skips `PreToolUse`. Restart existing Codex sessions after installation. `--dry-run` previews the changes and `--hooks-only` leaves MCP settings untouched. For deployments where project or launch configuration can re-enable these servers, enforce an MCP allowlist through Codex's managed requirements.
+
 The bundled hooks cover tool outcomes, prompts, session startup, compaction, permission requests, notifications, and stopping. **SubagentStart**, **SubagentStop**, **TaskCreated**, **TaskCompleted**, and **SessionEnd** also have canonical dispatch routes. Installation includes only supported routes with handlers; a mapped event with an empty hook list produces no settings entry. Task lifecycle events update a daemon-owned registry and feed unfinished background work into a non-blocking Stop advisory. See [Claude lifecycle coverage](docs/lifecycle-event-coverage.md) and [cross-agent compatibility](docs/agent-hook-compatibility.md) for mapped and reserved events.
 
 ### Stop (29)

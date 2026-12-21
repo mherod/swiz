@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises"
 import { dirname } from "node:path"
 import { isDeepStrictEqual } from "node:util"
+import { isBannedBrowserTool } from "../tool-matchers.ts"
 import { renderTomlValue, stripTomlRoot } from "../utils/toml.ts"
 import { writeWithBackup } from "./install/file-helpers.ts"
 
@@ -82,6 +83,17 @@ export async function writeMcpFile(path: string, value: McpFileData): Promise<vo
   }
   await mkdir(dirname(path), { recursive: true })
   await writeWithBackup(path, text)
+}
+
+/** Remove banned browser tools from Codex's session registry even when hooks do not fire. */
+export function disableCodexBrowserServers(servers: Record<string, McpServerDef>): string[] {
+  const disabled: string[] = []
+  for (const [name, server] of Object.entries(servers)) {
+    if (!isBannedBrowserTool(`mcp__${name}__tool`) || server.enabled === false) continue
+    servers[name] = { ...server, enabled: false }
+    disabled.push(name)
+  }
+  return disabled
 }
 
 /** Keep enabled defaults and client startup tuning out of shared connection definitions. */

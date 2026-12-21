@@ -178,7 +178,14 @@ async function installSwizMcpServerStep(args: string[], opts: InstallRunOptions)
   if (!home) return
   const targets = getScopedMcpTargets(args, opts)
   if (targets.length === 0) return
-  const { updated, skipped } = await installSwizAsMcpServer(targets, home, false, opts.dryRun)
+  const { updated, skipped, disabledBrowserServers } = await installSwizAsMcpServer(
+    targets,
+    home,
+    false,
+    opts.dryRun,
+    !opts.mcpOnly
+  )
+  reportCodexBrowserPolicy(disabledBrowserServers, opts.dryRun)
   if (updated.length === 0 && skipped.length === 0) return
   console.log(`  MCP server "swiz":`)
   for (const entry of updated) {
@@ -188,6 +195,14 @@ async function installSwizMcpServerStep(args: string[], opts: InstallRunOptions)
     console.log(`    ${DIM}· ${entry} (already registered)${RESET}`)
   }
   console.log()
+}
+
+function reportCodexBrowserPolicy(disabled: string[], dryRun: boolean): void {
+  if (disabled.length === 0) return
+  console.log(
+    `    ${dryRun ? "Would disable" : "Disabled"} Codex browser MCP servers: ${disabled.join(", ")}`
+  )
+  if (!dryRun) console.log("    Restart Codex to load the updated MCP configuration.")
 }
 
 function shouldInstallMcp(args: string[], opts: InstallRunOptions): boolean {

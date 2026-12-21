@@ -7,6 +7,7 @@ import { getHomeDirOrNull } from "../home.ts"
 import type { Command } from "../types.ts"
 import { manageHooks } from "./manage-hooks.ts"
 import {
+  disableCodexBrowserServers,
   filterPortableServers,
   isMcpServerDisabled,
   type McpFileData,
@@ -884,25 +885,43 @@ export async function installSwizAsMcpServer(
   targetAgentIds: AgentId[],
   base: string,
   project: boolean,
-  dryRun: boolean
-): Promise<{ updated: string[]; skipped: string[] }> {
+  dryRun: boolean,
+  enforceCodexBrowserPolicy = false
+): Promise<{ updated: string[]; skipped: string[]; disabledBrowserServers: string[] }> {
   const updated: string[] = []
   const skipped: string[] = []
+  const disabledBrowserServers: string[] = []
   for (const agentId of targetAgentIds) {
     const agent = getAgentConfig(agentId, project)
-    const path = agent.resolvePath(base)
-    const json = await readMcpFile(path)
-    const mcpServers = { ...(json.mcpServers ?? {}) }
-    const existing = mcpServers[SWIZ_MCP_SERVER_NAME]
-    if (existing && mcpServersEqual(existing, SWIZ_MCP_SERVER_DEF)) {
-      skipped.push(`${agent.displayName} (${path})`)
-      continue
-    }
-    mcpServers[SWIZ_MCP_SERVER_NAME] = SWIZ_MCP_SERVER_DEF
-    if (!dryRun) await writeMcpFile(path, { ...json, mcpServers })
-    updated.push(`${agent.displayName} (${path})`)
+    const enforceBrowserPolicy = enforceCodexBrowserPolicy && agentId === "codex"
+    const path =
+      enforceBrowserPolicy && !project && process.env.CODEX_HOME
+        ? join(process.env.CODEX_HOME, "config.toml")
+        : agent.resolvePath(base)
+    const result = await installMcpConfig(path, dryRun, enforceBrowserPolicy)
+    disabledBrowserServers.push(...result.disabled)
+    const entries = result.changed ? updated : skipped
+    entries.push(`${agent.displayName} (${path})`)
   }
-  return { updated, skipped }
+  return { updated, skipped, disabledBrowserServers }
+}
+
+async function installMcpConfig(
+  path: string,
+  dryRun: boolean,
+  enforceBrowserPolicy: boolean
+): Promise<{ changed: boolean; disabled: string[] }> {
+  const json = await readMcpFile(path)
+  const mcpServers = { ...(json.mcpServers ?? {}) }
+  const existing = mcpServers[SWIZ_MCP_SERVER_NAME]
+  const disabled = enforceBrowserPolicy ? disableCodexBrowserServers(mcpServers) : []
+  if (disabled.length === 0 && existing && mcpServersEqual(existing, SWIZ_MCP_SERVER_DEF)) {
+    return { changed: false, disabled }
+  }
+  mcpServers[SWIZ_MCP_SERVER_NAME] = SWIZ_MCP_SERVER_DEF
+  if (dryRun && disabled.length > 0) renderMcpFile(path, { ...json, mcpServers })
+  if (!dryRun) await writeMcpFile(path, { ...json, mcpServers })
+  return { changed: true, disabled }
 }
 
 /** Remove the swiz MCP server entry from each target agent's config file. */
