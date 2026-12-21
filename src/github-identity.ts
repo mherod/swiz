@@ -15,6 +15,7 @@ import {
   githubTokenName,
   type IdentityEnvironment,
   type IdentityRunner,
+  identityRequestFailure,
   runIdentityCommand,
 } from "./github-identity-probe.ts"
 import { GithubNetworkError } from "./github-network.ts"
@@ -388,6 +389,8 @@ interface SelectionContext {
   repository?: RepositoryAccess
   base: IdentityEnvironment
   clean: IdentityEnvironment
+  /** Per resolution. A failed login must not hide a different, verified signer. */
+  failures: Set<string>
   verifiedKeyResponses: Map<string, z.infer<typeof emailKeySchema>[]>
   execute(args: string[], env?: IdentityEnvironment): Promise<SpawnWithTimeoutResult>
 }
@@ -441,6 +444,7 @@ async function candidateEmailMatches(
     env
   )
   if (emails.exitCode === 0) return verifiedEmail(parsePages(emailSchema, emails.stdout), ctx.email)
+  ctx.failures.add(identityRequestFailure("/user/emails", emails))
   const keys = await ctx.execute(
     [
       "api",
@@ -452,7 +456,10 @@ async function candidateEmailMatches(
     ],
     env
   )
-  if (keys.exitCode !== 0) return false
+  if (keys.exitCode !== 0) {
+    ctx.failures.add(identityRequestFailure("/users/{username}/gpg_keys", keys))
+    return false
+  }
   const parsed = parsePages(emailKeySchema, keys.stdout)
   const matches = parsed.some((key) => !key.revoked && verifiedEmail(key.emails, ctx.email))
   if (matches) ctx.verifiedKeyResponses.set(user.login.toLowerCase(), parsed)
@@ -478,14 +485,14 @@ async function matchRepository(
 }
 
 function verifiedProfile(candidate: AccountCandidate, result: SpawnWithTimeoutResult) {
-  if (result.exitCode !== 0) return null
+  if (result.exitCode !== 0) return identityRequestFailure("/user", result)
   try {
     const user = profileSchema.parse(JSON.parse(result.stdout))
     if (!candidate.login || user.login.toLowerCase() === candidate.login.toLowerCase()) return user
+    return "GET /user returned a different login than the saved account."
   } catch {
-    // A missing or invalid profile cannot identify a credential.
+    return "GET /user returned an invalid response."
   }
-  return null
 }
 
 function isProbeFailure(error: Error): boolean {
@@ -504,11 +511,12 @@ async function matchCandidate(
   const env = { ...ctx.clean, [githubTokenName(ctx.host)]: candidate.token }
   const profile = await ctx.execute(["api", "--hostname", ctx.host, "user"], env)
   const user = verifiedProfile(candidate, profile)
-  if (!user) {
+  if (typeof user === "string") {
     if (ctx.repository && !ctx.repository.login)
       throw new GithubRepositoryAccessError(
-        `Could not verify an authenticated account for ${ctx.host}/${ctx.repository.slug}.`
+        `Could not verify an authenticated account for ${ctx.host}/${ctx.repository.slug}. ${user}`
       )
+    ctx.failures.add(user)
     return null
   }
   const account = { token: candidate.token, login: user.login, id: user.id }
@@ -517,8 +525,21 @@ async function matchCandidate(
     return (await candidateEmailMatches(ctx, user, env)) ? { ...account, rank: 0 } : null
   } catch (error) {
     if (error instanceof Error && isProbeFailure(error)) throw error
+    ctx.failures.add("GitHub returned an invalid response while checking verified emails.")
     return null
   }
+}
+
+function noAccountReason(ctx: SelectionContext): string {
+  // Parallel probes can finish in any order. Collapse duplicates and bound the hook message.
+  const details = [...ctx.failures].sort().slice(0, 4).join(" ")
+  if (ctx.repository) {
+    const { permission, slug, login } = ctx.repository
+    return `No verified ${permission} access to ${ctx.host}/${slug} for ${login ?? "any authenticated account"}. ${details}`.trimEnd()
+  }
+  if (details)
+    return `${details} No authenticated GitHub account could be confirmed for signing on ${ctx.host}.`
+  return `No authenticated GitHub account on ${ctx.host} has verified committer email ${ctx.email}. Check Git user.email and gh auth login for the intended account, then retry. Global account switching is unnecessary.`
 }
 
 async function selectionInputs(args: string[], options: IdentityOptions, probe: IdentityRunner) {
@@ -596,6 +617,7 @@ export class GithubIdentityResolver {
       repository,
       base,
       clean,
+      failures: new Set(),
       execute: (args, env = clean) =>
         probe(["gh", ...args], { cwd: options.cwd, env, signal: options.signal }),
       verifiedKeyResponses: new Map(),
@@ -611,21 +633,26 @@ export class GithubIdentityResolver {
       ).values(),
     ]
     checkIdentitySignal(options.signal)
+    if (!repository && !candidates.length)
+      throw new Error(
+        `No GitHub credentials were available for ${host}. Check gh auth status for the intended account.`
+      )
     if (repository && accounts.length !== 1) {
       const target = `${host}/${repository.slug}`
       throw new GithubRepositoryAccessError(
         accounts.length
           ? `Ambiguous GitHub accounts for ${target}. Use swiz gh --account LOGIN or configure the credential username for this URL.`
-          : `No verified ${repository.permission} access to ${target} for ${repository.login ?? "any authenticated account"}.`
+          : noAccountReason(ctx)
       )
     }
     if (accounts.length !== 1)
       throw new Error(
         accounts.length
           ? `More than one saved GitHub account matches ${email} on ${host}; resolve the ambiguous identity before continuing.`
-          : `No authenticated GitHub account on ${host} has verified committer email ${email}. Check Git user.email and gh auth login for the intended account, then retry. Global account switching is unnecessary.`
+          : noAccountReason(ctx)
       )
     const selected = accounts[0]!
+    const keyEndpoint = `users/${selected.login}/gpg_keys?per_page=100`
     let selectedKeys = ctx.verifiedKeyResponses.get(selected.login.toLowerCase())
     const environment = (env: IdentityEnvironment = base): IdentityEnvironment => ({
       ...cleanGithubEnvironment(env),
@@ -646,12 +673,7 @@ export class GithubIdentityResolver {
         checkIdentitySignal(signal)
         // Reuse the response only within the same verification operation. A later
         // call has its own signal and must fetch current uploaded keys again.
-        if (
-          keys &&
-          signal &&
-          signal === options.signal &&
-          endpoint === `users/${selected.login}/gpg_keys?per_page=100`
-        ) {
+        if (keys && signal && signal === options.signal && endpoint === keyEndpoint) {
           return structuredClone(keys) as T
         }
         const result = await createGithubIdentityProbe(this.run)(
@@ -662,6 +684,8 @@ export class GithubIdentityResolver {
             signal,
           }
         )
+        if (result.exitCode !== 0 && endpoint === keyEndpoint)
+          throw new Error(identityRequestFailure("/users/{username}/gpg_keys", result))
         const parsed = JSON.parse(identityCommandOutput(result, "Read selected GitHub account"))
         return (Array.isArray(parsed) ? parsed.flat() : parsed) as T
       },
@@ -720,6 +744,7 @@ export async function verifyNamedFetchAccount(
   })
   const base = options.env ?? process.env
   const clean = cleanGithubEnvironment(base)
+  const failures = new Set<string>()
   const match = await matchCandidate(
     {
       ...account,
@@ -727,6 +752,7 @@ export async function verifyNamedFetchAccount(
       repository: { slug: account.slug, permission: "pull", login: account.login },
       base,
       clean,
+      failures,
       verifiedKeyResponses: new Map(),
       async execute(args, env = clean) {
         const result = await probe(["gh", ...args], {
@@ -742,7 +768,7 @@ export async function verifyNamedFetchAccount(
   )
   if (!match)
     throw new Error(
-      `GitHub did not verify the configured account ${account.login} for ${account.host}/${account.slug}. Check the origin's credential username and repository access.`
+      `GitHub did not verify the configured account ${account.login} for ${account.host}/${account.slug}. ${[...failures].join(" ") || "Check the origin's credential username and repository access."}`
     )
 }
 

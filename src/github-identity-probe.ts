@@ -27,6 +27,31 @@ export function githubTokenName(host: string): string {
   return host === "github.com" || host.endsWith(".ghe.com") ? "GH_TOKEN" : "GH_ENTERPRISE_TOKEN"
 }
 
+// GitHub and intermediaries can echo credentials or arbitrary text in a response.
+// Only copy known public messages into hook output. Keep the HTTP status in all cases.
+const publicIdentityMessages = new Set([
+  "Bad credentials",
+  "Requires authentication",
+  "Forbidden",
+  "Not Found",
+  "Resource not accessible by integration",
+  "Resource not accessible by personal access token",
+  "Validation Failed",
+])
+
+export function identityRequestFailure(
+  path: "/user" | "/user/emails" | "/users/{username}/gpg_keys",
+  result: SpawnWithTimeoutResult
+): string {
+  const firstLine = result.stderr.split(/[\r\n]/, 1)[0] ?? ""
+  const api = /^HTTP ([1-5]\d{2})(?:: (.*))?$/i.exec(firstLine)
+  const cli = /^gh: (.*) \(HTTP ([1-5]\d{2})\)$/i.exec(firstLine)
+  const [status, message] = api ? [api[1], api[2]] : [cli?.[2], cli?.[1]]
+  if (!status) return `GET ${path} failed.`
+  const detail = publicIdentityMessages.has(message ?? "") ? ` (${message})` : ""
+  return `GET ${path} returned HTTP ${status}${detail}.`
+}
+
 async function fetchIdentity(
   args: string[],
   options: Parameters<IdentityRunner>[1],
