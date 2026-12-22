@@ -31,6 +31,7 @@ import {
 } from "../src/SwizHook.ts"
 import {
   formatSkillReferenceForAgent,
+  isSkillDisplacedByNewerSkills,
   resolveSkillFilePathForHookPayload,
   resolveSkillRecencyOptions,
   skillExistsForHookPayload,
@@ -115,7 +116,8 @@ export async function evaluateClaudeMdUpdateMemoryGate(
   if (
     calls.some((call) =>
       toolLoadsSkill(call.name ?? "", call.input, UPDATE_MEMORY_SKILL, skillPath)
-    )
+    ) &&
+    !(await isSkillDisplacedByNewerSkills(rawInput, UPDATE_MEMORY_SKILL, recencyOptions))
   ) {
     return preToolUseAllow(
       `${ref} skill was successfully invoked or read recently (${windowText}).`

@@ -61,6 +61,7 @@ describe("resolveSkillRecencyOptions", () => {
         maxTurns: DEFAULT_SKILL_RECENCY_MAX_TURNS,
         maxAgeMs: DEFAULT_SKILL_RECENCY_MAX_AGE_MINUTES * 60_000,
         minAgeMs: 10 * 60_000,
+        maxSkills: 3,
       })
       expect(result.windowText).toBe(formatCurrentSessionUsageWindow(result.recencyOptions))
     } finally {
@@ -88,8 +89,35 @@ describe("resolveSkillRecencyOptions", () => {
       maxTurns: 12,
       maxAgeMs: 7 * 60_000,
       minAgeMs: 7 * 60_000,
+      maxSkills: 3,
     })
     expect(result.windowText).toBe(formatCurrentSessionUsageWindow(result.recencyOptions))
+  })
+
+  test("counts only the three most recently used skills, ranked by latest use", async () => {
+    const { recencyOptions } = await resolveSkillRecencyOptions(await createTempDir())
+    const recent = async (...skills: string[]) => {
+      const events = skills.map((value, index) => ({
+        kind: "skill",
+        value,
+        turnIndex: index,
+        timestamp: new Date(Date.now() - (skills.length - index) * 1000).toISOString(),
+        source: "agent",
+      }))
+      const usage = { toolNames: [], skillInvocations: skills, events }
+      return await getRecentlyInvokedSkillsForCurrentSession(
+        { _currentSessionToolUsage: usage },
+        recencyOptions
+      )
+    }
+
+    expect(await recent("commit", "push", "qa")).toEqual(["commit", "push", "qa"])
+    expect(await recent("commit", "push", "qa", "test")).toEqual(["push", "qa", "test"])
+    // Using a skill again makes it recent again.
+    expect(await recent("commit", "push", "qa", "commit", "test")).not.toContain("push")
+    expect(await recent("commit", "push", "qa", "commit", "test")).toContain("commit")
+    // A plugin-qualified name is the same skill as its short name.
+    expect(await recent("commit", "plugg:qa", "qa", "test")).toContain("commit")
   })
 
   test("keeps gates satisfied through a burst of tool calls without extending active skills", async () => {

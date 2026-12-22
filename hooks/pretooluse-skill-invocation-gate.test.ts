@@ -341,6 +341,26 @@ describe("pretooluse-skill-invocation-gate", () => {
   })
 
   it.each([
+    { later: ["commit", "push"], decision: "allow" },
+    { later: ["commit", "push", "ci-status"], decision: "deny" },
+  ])("decides $decision for pr-open followed by $later", async ({ later, decision }) => {
+    const skills = ["pr-open", ...later]
+    const result = (await runPrOpenGateSubprocess(
+      skills.map((skill, index) =>
+        assistantLine(
+          [{ type: "tool_use", name: "Skill", input: { skill } }],
+          Date.now() - (skills.length - index) * 1000
+        )
+      )
+    )) as {
+      hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string }
+    }
+
+    expect(result.hookSpecificOutput?.permissionDecision).toBe(decision)
+    expect(result.hookSpecificOutput?.permissionDecisionReason).toContain("re-read an older one")
+  })
+
+  it.each([
     { minutesAgo: 9, decision: "allow" },
     { minutesAgo: 15, decision: "deny" },
   ])("decides $decision for pr-open used $minutesAgo minutes and 101 turns ago", async ({

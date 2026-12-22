@@ -20,12 +20,12 @@ function assistantLine(content: unknown[], timestampMs = Date.now() - 1000): str
 
 const skillInvocationLine = (skill: string): string =>
   [
-    assistantLine([{ type: "tool_use", id: "skill", name: "Skill", input: { skill } }]),
+    assistantLine([{ type: "tool_use", id: skill, name: "Skill", input: { skill } }]),
     JSON.stringify({
       type: "user",
       message: {
         content: [
-          { type: "tool_result", tool_use_id: "skill", content: "Skill instructions loaded" },
+          { type: "tool_result", tool_use_id: skill, content: "Skill instructions loaded" },
         ],
       },
     }),
@@ -71,6 +71,18 @@ describe("pretooluse-claude-md-update-memory-gate", () => {
       skillInstalled
     )
     expect(decisionOf(result)).toBe("allow")
+  })
+
+  it("asks for a re-read once three other skills have followed /update-memory", async () => {
+    const decide = async (...laterSkills: string[]) =>
+      await evaluateClaudeMdUpdateMemoryGate(
+        claudeMdEditPayload(["update-memory", ...laterSkills].map(skillInvocationLine)),
+        skillInstalled
+      )
+    expect(decisionOf(await decide("commit", "push"))).toBe("allow")
+    const displaced = await decide("commit", "push", "ci-status")
+    expect(decisionOf(displaced)).toBe("deny")
+    expect(reasonOf(displaced)).toContain("only the last 3 skills used count, so re-read")
   })
 
   it("blocks a CLAUDE.md edit when /update-memory has not been invoked", async () => {

@@ -97,6 +97,8 @@ export interface CurrentSessionUsageRecencyOptions {
   maxAgeMs?: number
   /** Events this recent always count, however many turns have passed. Off by default. */
   minAgeMs?: number
+  /** Only this many of the most recently used skills count. Unlimited by default. */
+  maxSkills?: number
   nowMs?: number
 }
 
@@ -840,6 +842,7 @@ function resolveUsageRecencyOptions(
     maxTurns: options.maxTurns ?? CURRENT_SESSION_USAGE_MAX_TURNS,
     maxAgeMs: options.maxAgeMs ?? CURRENT_SESSION_USAGE_MAX_AGE_MS,
     minAgeMs: options.minAgeMs ?? 0,
+    maxSkills: options.maxSkills ?? Infinity,
     nowMs: options.nowMs ?? Date.now(),
   }
 }
@@ -1094,19 +1097,40 @@ async function getRecentUsageFromInput(
   return usageFromEvents(mergeUsageEvents(transcriptEvents, cachedEvents))
 }
 
+function eventTimeMs(event: CurrentSessionUsageEvent): number {
+  return (event.timestamp && Date.parse(event.timestamp)) || 0
+}
+
+/**
+ * Skill names from the `maxSkills` most recently used skills, in their original order.
+ * `plugin:skill` and `skill` name the same skill, so they share one place in the ranking.
+ */
+function latestSkillNames(events: CurrentSessionUsageEvent[], maxSkills: number): string[] {
+  const baseName = (event: CurrentSessionUsageEvent) => event.value.split(":").pop()!
+  const skills = events.filter((event) => event.kind === "skill")
+  const newestFirst = skills.toReversed().sort((a, b) => eventTimeMs(b) - eventTimeMs(a))
+  const latest = new Set([...new Set(newestFirst.map(baseName))].slice(0, maxSkills))
+  return skills.filter((event) => latest.has(baseName(event))).map((event) => event.value)
+}
+
 function mergeUsageEvents(
   primary: CurrentSessionUsageEvent[],
   secondary: CurrentSessionUsageEvent[]
 ): CurrentSessionUsageEvent[] {
   if (secondary.length === 0 && primary.length === 0) return primary
   const merged: CurrentSessionUsageEvent[] = []
-  const seenSkills = new Set<string>()
+  const skillPositions = new Map<string, number>()
   const seenToolish = new Set<string>()
   for (const event of [...primary, ...secondary]) {
     if (event.kind === "skill") {
-      if (seenSkills.has(event.value)) continue
-      seenSkills.add(event.value)
-      merged.push(event)
+      const position = skillPositions.get(event.value)
+      if (position === undefined) {
+        skillPositions.set(event.value, merged.length)
+        merged.push(event)
+      } else if (eventTimeMs(event) > eventTimeMs(merged[position]!)) {
+        // Keep the latest use: re-reading a skill must make it recent again.
+        merged[position] = event
+      }
       continue
     }
     const key = `${event.kind}|${event.value}|${event.turnIndex}`
@@ -1143,7 +1167,8 @@ export async function getRecentSkillsUsedForCurrentSession(
   source: string | Record<string, any>,
   options?: CurrentSessionUsageRecencyOptions
 ): Promise<string[]> {
-  return (await getRecentCurrentSessionUsage(source, options)).skillInvocations
+  const { events } = await getRecentCurrentSessionUsage(source, options)
+  return latestSkillNames(events, options?.maxSkills ?? Infinity)
 }
 
 export async function getCurrentSessionTaskToolStats(
@@ -1290,11 +1315,13 @@ export function hasAgentDirectlyReadOrInvokedSkill(
 export function formatCurrentSessionUsageWindow(
   options: CurrentSessionUsageRecencyOptions = {}
 ): string {
-  const { maxTurns, maxAgeMs, minAgeMs } = resolveUsageRecencyOptions(options)
-  const window = `last ${maxTurns} turns and last ${Math.floor(maxAgeMs / 60000)} minutes`
-  return minAgeMs > 0
-    ? `${window}, or any in the last ${Math.floor(minAgeMs / 60000)} minutes`
-    : window
+  const { maxTurns, maxAgeMs, minAgeMs, maxSkills } = resolveUsageRecencyOptions(options)
+  let window = `last ${maxTurns} turns and last ${Math.floor(maxAgeMs / 60000)} minutes`
+  if (minAgeMs > 0) window += `, or any in the last ${Math.floor(minAgeMs / 60000)} minutes`
+  if (Number.isFinite(maxSkills)) {
+    window += `; only the last ${maxSkills} skills used count, so re-read an older one`
+  }
+  return window
 }
 
 export function parseTranscriptSummary(jsonlText: string): TranscriptSummary {

@@ -25,6 +25,7 @@ import {
   formatCurrentSessionUsageWindow,
   formatSkillReferenceForAgent,
   getRecentlyInvokedSkillsForCurrentSession,
+  SKILL_WINDOW_MAX_SKILLS,
   skillExistsForHookPayload,
 } from "../src/skill-utils.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
@@ -78,7 +79,7 @@ const pretoolusePrCommentReadGate: SwizToolHook = {
     const pr = await findCurrentBranchPr(context)
     if (!pr) return {}
 
-    const recencyOptions = {}
+    const recencyOptions = { maxSkills: SKILL_WINDOW_MAX_SKILLS }
     const recentSkills = await getRecentlyInvokedSkillsForCurrentSession(
       context.hookInput,
       recencyOptions

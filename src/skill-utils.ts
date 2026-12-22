@@ -597,6 +597,8 @@ export function clearSkillRecencyMemoCache(): void {
 /** A skill used this recently satisfies skill gates, however many tool calls followed it. */
 const SKILL_GATE_MIN_AGE_MS = 10 * 60 * 1000
 const ACTIVE_SKILL_MAX_TURNS = 30
+/** Instructions from skills before the last few have likely faded, so those need reading again. */
+export const SKILL_WINDOW_MAX_SKILLS = 3
 
 /**
  * Narrow the gate window to skills that are still running. An active skill relaxes other hooks,
@@ -608,6 +610,7 @@ export function activeSkillWindow(
   return {
     maxTurns: Math.min(options.maxTurns ?? ACTIVE_SKILL_MAX_TURNS, ACTIVE_SKILL_MAX_TURNS),
     maxAgeMs: options.maxAgeMs,
+    maxSkills: SKILL_WINDOW_MAX_SKILLS,
   }
 }
 
@@ -633,6 +636,7 @@ export async function resolveSkillRecencyOptions(
     maxTurns,
     maxAgeMs: maxAgeMinutes * 60 * 1000,
     minAgeMs: Math.min(SKILL_GATE_MIN_AGE_MS, maxAgeMinutes * 60 * 1000),
+    maxSkills: SKILL_WINDOW_MAX_SKILLS,
   }
   const result = { recencyOptions, windowText: formatCurrentSessionUsageWindow(recencyOptions) }
 
@@ -811,6 +815,22 @@ export async function wasSkillRecentlyInvokedInCurrentSession(
   options?: CurrentSessionUsageRecencyOptions
 ): Promise<boolean> {
   return (await getRecentlyInvokedSkillsForCurrentSession(source, options)).includes(skillName)
+}
+
+/**
+ * True when a skill was used within the window but enough others have been used since to push it
+ * out. For gates that find skill loads themselves instead of asking for the recent skill list.
+ */
+export async function isSkillDisplacedByNewerSkills(
+  source: CurrentSessionUsageSource,
+  skillName: string,
+  options: CurrentSessionUsageRecencyOptions
+): Promise<boolean> {
+  const [counted, used] = await Promise.all([
+    wasSkillRecentlyInvokedInCurrentSession(source, skillName, options),
+    wasSkillRecentlyInvokedInCurrentSession(source, skillName, { ...options, maxSkills: Infinity }),
+  ])
+  return used && !counted
 }
 
 /**

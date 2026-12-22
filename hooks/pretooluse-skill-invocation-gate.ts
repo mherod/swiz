@@ -400,7 +400,7 @@ async function checkTaskListRequirement(
   if (toolNames.some((n) => isAnyProviderTaskListTool(n))) return null
   return preToolUseDeny(
     "BLOCKED: git commit requires TaskList to have been called first.\n\n" +
-      `Call TaskList to sync task state, then retry the commit. The TaskList call must be within the ${formatCurrentSessionUsageWindow(recencyOptions)}.`
+      `Call TaskList to sync task state, then retry the commit. The TaskList call must be within the ${formatCurrentSessionUsageWindow({ ...recencyOptions, maxSkills: undefined })}.`
   )
 }
 

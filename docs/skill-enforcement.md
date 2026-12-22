@@ -82,6 +82,10 @@ invocation in the last 10 minutes always counts too, or for `skillRecencyMaxAgeM
 Hooks that relax while a skill is active use a tighter window: at most 30 turns, with no
 10-minute minimum. Compaction resets both windows.
 
+Both windows count only the three most recently used skills. Instructions from an older skill have
+likely faded from the agent's context, so its gate asks for the skill to be read again. Using a
+skill again makes it recent again.
+
 ### Specialized file and PR-comment gates
 
 The `generate-requirements`, `apply-rsc`, `apply-dashboard-polish`, `convert-to-kotlin`, memory-file, and PR-comment-read
