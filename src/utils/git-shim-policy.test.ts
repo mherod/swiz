@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { mkdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { evaluatePretoolusePushChecksGate } from "../../hooks/pretooluse-push-checks-gate.ts"
@@ -219,6 +219,15 @@ for (const shell of shells) {
 }
 
 describe("outgoing history", () => {
+  // These checks run in-process, so keep the developer's own size limits out of them.
+  const originalHome = process.env.HOME
+  beforeEach(async () => {
+    process.env.HOME = await tmp.create()
+  })
+  afterEach(() => {
+    if (originalHome === undefined) delete process.env.HOME
+    else process.env.HOME = originalHome
+  })
   test("blocks a temporary commit without a transcript or upstream", async () => {
     const { repo, push, bare, save } = await remoteFixture("/bin/bash")
     await save("unfinished", "WIP: private")
