@@ -190,14 +190,20 @@ const targetOverrides = [
   "GIT_CONFIG_PARAMETERS",
 ]
 
-export function overridesGitTarget(): boolean {
-  if (targetOverrides.some((key) => process.env[key] !== undefined)) return true
+/** Name the variable that can redirect Git, so a refusal can say what to unset. */
+export function gitTargetOverride(): string | undefined {
+  const direct = targetOverrides.find((key) => process.env[key] !== undefined)
+  if (direct) return direct
   // Codex supplies credential helpers via GIT_CONFIG_COUNT. Those don't redirect a checkout.
-  return Object.entries(process.env).some(
+  return Object.entries(process.env).find(
     ([key, value]) =>
       /^GIT_CONFIG_KEY_\d+$/.test(key) &&
       /^(?:core\.(?:worktree|bare)$|include(?:if)?\.)/i.test(value ?? "")
-  )
+  )?.[0]
+}
+
+export function overridesGitTarget(): boolean {
+  return gitTargetOverride() !== undefined
 }
 
 async function runShellPolicy(): Promise<void> {

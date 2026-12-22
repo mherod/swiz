@@ -59,6 +59,29 @@ describe("shell shim Git and GitHub security", () => {
     expect(result.stderr).toContain("git push --force is blocked")
   })
 
+  test.each([
+    "GIT_DIR",
+    "GIT_CONFIG_PARAMETERS",
+  ])("reads the branch but guards changes when %s is set", async (name) => {
+    const env = `export ${name}="'core.fsmonitor=false'"`
+    for (const query of ["branch --show-current", "branch", "branch -a --format=%(refname)"]) {
+      const result = await runShim(`${env}; git ${query.replace(/(\S*\(.*)/, "'$1'")}`)
+      expect(result.stderr, query).toBe("")
+      expect(result.stdout).toBe(`git:${query}\n`)
+    }
+    for (const change of [
+      "branch topic",
+      "branch -D topic",
+      "commit -m test",
+      "push origin main",
+    ]) {
+      const result = await runShim(`${env}; git ${change}`)
+      expect(result.exitCode, change).toBe(1)
+      expect(result.stderr).toContain(`${name} is set`)
+      expect(result.stdout).toBe("")
+    }
+  })
+
   test("allows force-with-lease", async () => {
     const result = await runShim("git push --force-with-lease origin main")
 

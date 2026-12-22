@@ -14,7 +14,11 @@ import { readProjectSettings } from "../settings.ts"
 import { gitInvocationDirectory } from "./git-invocation.ts"
 import { isPermittedRestoreExtraction, restoreTargets } from "./git-restore-policy.ts"
 import { trunkBranchChange } from "./git-utils.ts"
-import { overridesGitTarget, resolveWorktreeRepository } from "./git-worktree-policy.ts"
+import {
+  gitTargetOverride,
+  overridesGitTarget,
+  resolveWorktreeRepository,
+} from "./git-worktree-policy.ts"
 import {
   commitAttribution,
   hasTrailerOption,
@@ -164,13 +168,37 @@ async function pushPolicy(root: string, args: string[], after: boolean): Promise
   return result.denial ?? null
 }
 
+/**
+ * Skills read the branch while they load, and the loader can set Git variables.
+ * A lookup changes nothing, so it needs no verified checkout. Any other argument,
+ * including a name, falls through to the full checks.
+ */
+function readsBranches({ subcommand, args }: ParsedGitInvocationTokens): boolean {
+  return (
+    subcommand === "branch" &&
+    args.every((arg) =>
+      /^(?:--show-current|--list|--all|--remotes|--verbose|--no-color|-[alrv]|-vv|--(?:format|sort)=.*)$/s.test(
+        arg
+      )
+    )
+  )
+}
+
+function unverifiedLocation(): string {
+  const name = gitTargetOverride()
+  return name
+    ? `deny:${name} is set, so Swiz cannot verify which checkout this changes. Unset it and retry.`
+    : "deny:Use git -C to select a single verified worktree."
+}
+
 async function decide(argv: string[], project: string): Promise<string> {
   const invocation = parseGitArgv(argv)
   if (!invocation) throw new Error("Expected a Git operation")
+  if (readsBranches(invocation)) return "allow"
   const { subcommand } = invocation
   const cwd = process.cwd()
   const location = await verifiedLocation(invocation, cwd)
-  if (!location) return "deny:Use git -C to select a single verified worktree."
+  if (!location) return unverifiedLocation()
   const { directory, root } = location
   const problem = await checkLocal(invocation, directory, root)
   if (problem) return `deny:${problem}`
