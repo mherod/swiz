@@ -60,7 +60,12 @@ async function readWatcherStatus(ctx: MetricsRoutesContext) {
 export async function handleMetricsRoute(url: URL, ctx: MetricsRoutesContext): Promise<Response> {
   const projectParam = url.searchParams.get("project")
   const cacheMetrics = {
-    ghQuery: { size: ctx.ghCache.size, hits: ctx.ghCache.hits, misses: ctx.ghCache.misses },
+    ghQuery: {
+      size: ctx.ghCache.size,
+      hits: ctx.ghCache.hits,
+      misses: ctx.ghCache.misses,
+      nativeReads: ctx.ghCache.nativeReads,
+    },
     transcriptIndex: {
       size: ctx.transcriptIndex.size,
       hits: ctx.transcriptIndex.hits,

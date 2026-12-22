@@ -10,9 +10,9 @@ import {
   cleanGithubEnvironment,
   configureGithubCredentialHelper,
   type GithubAccount,
+  githubCredentials,
   githubIdentities,
 } from "../github-identity.ts"
-import { githubTokenName } from "../github-identity-probe.ts"
 import { accountArgument } from "../github-repository-access.ts"
 import type { Command } from "../types.ts"
 
@@ -28,10 +28,7 @@ async function runGithubOperation(
   account: GithubAccount,
   cwd: string
 ): Promise<void> {
-  const credentials = {
-    host: account.host,
-    token: account.environment({})[githubTokenName(account.host)]!,
-  }
+  const credentials = githubCredentials(account)
   const api = nativeApiPlan(args)
   if (api) return runNativeApi(api, credentials, cwd)
   const json = nativeJsonPlan(args)

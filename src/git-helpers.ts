@@ -385,6 +385,17 @@ function assertDaemonGithubAvailable(response: Response): void {
   }
 }
 
+/** Only a refused local connection proves the daemon never accepted the query. */
+function daemonConnectionRefused(error: unknown): boolean {
+  if (isGithubLookupUnavailable(error)) throw error
+  const networkError = transportNetworkError(error)
+  if (networkError) throw networkError
+  if (!(error instanceof Error)) return false
+  if (error.name === "TimeoutError")
+    throw new GithubTimeoutError("The daemon GitHub query timed out.")
+  return "code" in error && error.code === "ECONNREFUSED"
+}
+
 export async function ghJsonViaDaemon<T>(
   args: string[],
   cwd: string,
@@ -396,25 +407,24 @@ export async function ghJsonViaDaemon<T>(
   const ttlMs = options.ttlMs ?? GH_FALLBACK_CACHE_TTL_MS
   if (shouldBypassDaemon()) return await ghDirectWithFallbackCache<T>(args, cwd, ttlMs)
 
+  let resp: Response
   try {
-    const resp = await fetch(`http://127.0.0.1:${DAEMON_PORT}/gh-query`, {
+    resp = await fetch(`http://127.0.0.1:${DAEMON_PORT}/gh-query`, {
       method: "POST",
       body: JSON.stringify({ args, cwd, ttlMs }),
       headers: { "Content-Type": "application/json" },
       signal: AbortSignal.timeout(DAEMON_GH_TIMEOUT_MS),
+      redirect: "error",
     })
-    assertDaemonGithubAvailable(resp)
-    if (resp.ok) {
-      const data = (await resp.json()) as { hit: boolean; value: T | null }
-      if (data.value !== null) await writeGhFallbackCache(args, cwd, ttlMs, data.value)
-      return data.value
-    }
   } catch (error) {
-    if (isGithubLookupUnavailable(error)) throw error
-    const networkError = transportNetworkError(error)
-    if (networkError) throw networkError
+    return daemonConnectionRefused(error) ? ghDirectWithFallbackCache<T>(args, cwd, ttlMs) : null
   }
-  return ghDirectWithFallbackCache<T>(args, cwd, ttlMs)
+  assertDaemonGithubAvailable(resp)
+  if (!resp.ok) return null
+  const data = (await resp.json().catch(() => null)) as { value: T | null } | null
+  if (data?.value == null) return null
+  await writeGhFallbackCache(args, cwd, ttlMs, data.value)
+  return data.value
 }
 
 /** Find the first open PR for a branch and return the requested JSON fields. */

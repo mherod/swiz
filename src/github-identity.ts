@@ -7,7 +7,7 @@ import { parse as parseYaml } from "yaml"
 import { z } from "zod"
 import { githubApiTarget } from "./gh-api-flags.ts"
 import { GhCallLimitReached, reserveGhCall } from "./gh-call-window.ts"
-import { GithubConnectionError } from "./github-http.ts"
+import { GithubConnectionError, type GithubCredentials } from "./github-http.ts"
 import {
   checkIdentitySignal,
   createGithubIdentityProbe,
@@ -823,11 +823,26 @@ export async function githubEnvironment(
   return account.environment(env)
 }
 
-export async function githubIdentityCacheKey(args: string[], cwd: string): Promise<string> {
+export function githubCredentials(account: GithubAccount): GithubCredentials {
+  return {
+    host: account.host,
+    token: account.environment({})[githubTokenName(account.host)]!,
+  }
+}
+
+/** Bind a cache lookup and any native request on a miss to the same verified account. */
+export async function githubQueryIdentity(
+  args: string[],
+  cwd: string
+): Promise<{ account: GithubAccount; key: string }> {
   const account = await githubIdentities.resolve(args, { cwd, signal: AbortSignal.timeout(4_000) })
   const identity = [account.host, account.login, account.email]
   if (account.repository) identity.push(account.repository.slug)
-  return JSON.stringify(identity)
+  return { account, key: JSON.stringify(identity) }
+}
+
+export async function githubIdentityCacheKey(args: string[], cwd: string): Promise<string> {
+  return (await githubQueryIdentity(args, cwd)).key
 }
 
 /** Back up the owning config before changing repository settings; never touch managed hooks. */

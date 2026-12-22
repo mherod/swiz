@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util"
 import { currentGithubRepo, printGithubJson, supportsGithubFilter } from "./gh-api-command.ts"
 import { type GithubCredentials, requestGithub } from "./github-http.ts"
+import type { JsonLike } from "./schemas.ts"
 
 const fields = {
   repo: new Set([
@@ -161,15 +162,17 @@ function githubSelection(plan: JsonPlan) {
   }
 }
 
-export async function runNativeJson(
+export async function fetchNativeJson(
   plan: JsonPlan,
   credentials: GithubCredentials,
-  cwd: string
-): Promise<void> {
+  cwd: string,
+  signal?: AbortSignal
+): Promise<JsonLike> {
   const [owner, name] = (await currentGithubRepo(cwd, plan.repo)).split("/")
   const { parameters, selection, variables } = githubSelection(plan)
   const query = `query($owner: String!, $name: String!${parameters}) { repository(owner: $owner, name: $name) { ${selection} } }`
   const reply = await requestGithub(credentials, "graphql", {
+    signal,
     method: "POST",
     headers: new Headers({ "content-type": "application/json" }),
     body: JSON.stringify({ query, variables: { owner, name, ...variables } }),
@@ -178,5 +181,13 @@ export async function runNativeJson(
   const repo = JSON.parse(new TextDecoder().decode(reply.bytes)).data?.repository
   const result = plan.subject === "repo" ? repo : plan.list ? repo?.result?.nodes : repo?.result
   if (result == null) throw new Error("GitHub could not find the requested repository or record.")
-  printGithubJson(result, plan.jq)
+  return result
+}
+
+export async function runNativeJson(
+  plan: JsonPlan,
+  credentials: GithubCredentials,
+  cwd: string
+): Promise<void> {
+  printGithubJson(await fetchNativeJson(plan, credentials, cwd), plan.jq)
 }

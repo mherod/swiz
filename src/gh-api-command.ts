@@ -157,9 +157,13 @@ function selectField(value: JsonLike, key: string): JsonLike {
   return Object.hasOwn(value, key) ? value[key]! : null
 }
 
-export function printGithubJson(value: JsonLike, filter?: string): void {
+export function selectGithubJson(value: JsonLike, filter?: string): JsonLike {
   const path = filter?.slice(1).split(".").filter(Boolean) ?? []
-  const selected = path.reduce(selectField, value)
+  return path.reduce(selectField, value)
+}
+
+export function printGithubJson(value: JsonLike, filter?: string): void {
+  const selected = selectGithubJson(value, filter)
   const output =
     filter && typeof selected === "string"
       ? selected
@@ -184,11 +188,12 @@ function renderPage(reply: GithubReply, flags: ApiFlags, pages: JsonLike[]): voi
   else process.stdout.write(reply.bytes)
 }
 
-export async function runNativeApi(
+async function fetchApiPages(
   plan: ApiPlan,
   credentials: GithubCredentials,
-  cwd: string
-): Promise<void> {
+  cwd: string,
+  signal?: AbortSignal
+): Promise<GithubReply[]> {
   const { endpoint, request } = await prepareApiRequest(plan, credentials, cwd)
   const seen = new Set<string>()
   const replies: GithubReply[] = []
@@ -196,11 +201,37 @@ export async function runNativeApi(
   while (next) {
     if (seen.has(next)) throw new Error("GitHub returned a repeated pagination link.")
     seen.add(next)
-    const reply = await requestGithub(credentials, next, request)
+    const reply = await requestGithub(credentials, next, { ...request, signal })
     replies.push(reply)
     if (reply.error) break
     next = plan.flags.paginate ? nextGithubPage(reply) : undefined
   }
+  return replies
+}
+
+/** Return JSON directly to daemon callers, without rendering headers or writing to stdout. */
+export async function readNativeApi(
+  plan: ApiPlan,
+  credentials: GithubCredentials,
+  cwd: string,
+  signal: AbortSignal
+): Promise<JsonLike> {
+  const replies = await fetchApiPages(plan, credentials, cwd, signal)
+  if (plan.flags.silent || replies.some((reply) => reply.error || !reply.bytes.length)) return null
+  const pages = replies.map((reply) =>
+    selectGithubJson(JSON.parse(new TextDecoder().decode(reply.bytes)), plan.flags.jq)
+  )
+  if (plan.flags.slurp) return pages
+  if (pages.length === 1) return pages[0]!
+  return pages.flat()
+}
+
+export async function runNativeApi(
+  plan: ApiPlan,
+  credentials: GithubCredentials,
+  cwd: string
+): Promise<void> {
+  const replies = await fetchApiPages(plan, credentials, cwd)
   const pages: JsonLike[] = []
   for (const reply of replies) {
     renderPage(reply, plan.flags, pages)

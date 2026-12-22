@@ -142,7 +142,7 @@ Created once at startup (`createDaemonState` / `createDaemonCaches` in `daemon.t
 - **Metrics** — global + per-project dispatch counts/durations, memory sampled every 30s.
 - **Session state** — activity, captured tool calls (persisted to `~/.swiz/projects/<projectKey>/sessions/<id>/.tool-calls.jsonl`), tool/skill usage (hydrated from the transcript index on startup), compliance state machine.
 - **`FileWatcherRegistry`** — watches `src/manifest.ts`, `hooks/`, global and per-project settings, `.git/`, transcript paths; invalidates the manifest cache and status-line snapshots on change.
-- **`GhQueryCache`** stores results of supported GitHub reads for 10 minutes by default. `POST /gh-query` rejects writes before execution. API fields imply a write unless the command explicitly selects GET.
+- **`GhQueryCache`** keys successful reads by checkout, arguments and verified GitHub identity. `POST /gh-query` defaults to 20 seconds and accepts a caller-supplied `ttlMs`. Hook and issue-store clients normally request five minutes. The route rejects writes before execution. API fields imply a write unless the command explicitly selects GET.
 - **`GitStateCache`** — branch/staged/unstaged/untracked/upstream/ahead/behind per cwd, served from `POST /git/state`.
 - **`UpstreamSyncRegistry`** — syncs GitHub issue/PR/CI state into the **IssueStore** (`~/.swiz/issues.db`, 5 min TTL) every 2 min per active registered repo, tied to active project lifecycle. `posttooluse-upstream-sync-on-push` POSTs `/projects/sync-now` after mutating `git push`/`gh` commands so the store never serves stale state after a write.
 - **`PrReviewMonitor`** — inspects sync results and schedules auto-steer messages (e.g. "review arrived") for active sessions.
@@ -150,6 +150,10 @@ Created once at startup (`createDaemonState` / `createDaemonCaches` in `daemon.t
 - **Snapshot resolver** — status-line snapshots, LRU 200, invalidated by fingerprint (manifest, branch, issue/PR counts, review state); coalesces concurrent requests.
 
 ### GitHub requests on managed networks
+
+On a cache miss, the daemon uses the same native client as `swiz gh` for supported `api` GETs and JSON reads of repositories, issues and pull requests. The latter use generated GraphQL queries. Unsupported reads such as complex `--jq` filters go to the verified `gh` CLI from the start. A native failure never triggers a second attempt through the CLI. The hook client can run a read locally if the daemon refuses the loopback connection. A timeout or an error response ends that attempt.
+
+Check `caches.ghQuery` in `GET /metrics` to compare hits, misses and `nativeReads`. The last counter counts queries selected for native execution, including failures. Pagination adds HTTP requests without incrementing that counter again.
 
 When a command works in a shell but its identity check fails in a hook, check which process made each request. The macOS LaunchAgent uses Bun's [system CA support](https://bun.com/docs/runtime/environment-variables) to include certificates trusted by macOS. After upgrading an existing installation, review `swiz install --daemon --dry-run`, then run `swiz install --daemon` to update the service. A restart alone reuses the installed arguments. Keep certificate verification enabled.
 
