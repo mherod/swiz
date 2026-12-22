@@ -65,7 +65,7 @@ describe("Measure Test Time Hooks", () => {
   })
 
   describe("End-to-End Flow", () => {
-    test("preToolUse writes sentinel and postToolUse computes average", async () => {
+    test("preToolUse writes sentinel and postToolUse reports the typical time", async () => {
       // 1. Run PreToolUse hook
       const preInput: ShellHookInput = {
         session_id: SESSION_ID,
@@ -102,8 +102,8 @@ describe("Measure Test Time Hooks", () => {
 
       const postOutput = (await posttooluseMeasureTestTime.run(postInput)) as any
       expect(postOutput.systemMessage).toBeDefined()
-      expect(postOutput.systemMessage).toContain("Average test execution time updated")
-      expect(postOutput.systemMessage).toContain("(based on 1 runs)")
+      expect(postOutput.systemMessage).toContain("Typical test time:")
+      expect(postOutput.systemMessage).toContain("(median of 1 recent run)")
 
       // Verify sentinel was cleaned up
       expect(await Bun.file(SENTINEL_PATH).exists()).toBe(false)
@@ -121,15 +121,15 @@ describe("Measure Test Time Hooks", () => {
       await Bun.write(SENTINEL_PATH, JSON.stringify(sentinelData2))
 
       const postOutput2 = (await posttooluseMeasureTestTime.run(postInput)) as any
-      expect(postOutput2.systemMessage).toContain("based on 2 runs")
+      expect(postOutput2.systemMessage).toContain("median of 2 recent runs")
 
       const statsData2 = await Bun.file(statsPath).json()
       expect(statsData2.count).toBe(2)
       // totalTime should be around 6000ms
       expect(statsData2.totalTimeMs).toBeGreaterThanOrEqual(6000)
-      const expectedAverage = statsData2.totalTimeMs / 2 / 1000
+      const expectedMedian = statsData2.totalTimeMs / 2 / 1000
       expect(postOutput2.systemMessage).toContain(
-        `Average test execution time updated: ${expectedAverage.toFixed(2)}s`
+        `Typical test time: ${expectedMedian.toFixed(2)}s`
       )
     })
 

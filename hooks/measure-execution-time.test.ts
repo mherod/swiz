@@ -38,11 +38,16 @@ async function measurementFixture(kind: ExecutionMeasurement["kind"] = "lint") {
   const sessionId = `shell-timing-${crypto.randomUUID()}`
   const sentinelPath = join(TMP_ROOT, `swiz-${kind}-start-${sessionId}.json`)
   sentinels.push(sentinelPath)
-  await Bun.write(sentinelPath, JSON.stringify({ startTime: Date.now() - 250 }))
+  const command = `bun run ${kind}`
+  await Bun.write(
+    sentinelPath,
+    JSON.stringify({ command, startTime: Date.now() - 250, toolUseId: "call-check" })
+  )
   const input: PostToolHookInput = {
     session_id: sessionId,
     tool_name: "Bash",
-    tool_input: { command: `bun run ${kind}` },
+    tool_use_id: "call-check",
+    tool_input: { command },
     cwd,
   }
   return { input, sentinelPath, statsPath: getExecutionStatsPath(cwd, kind) }
@@ -64,11 +69,15 @@ describe("shared shell timing recorder", () => {
     expect(stats.count).toBe(3)
     expect(stats.totalTimeMs).toBeGreaterThanOrEqual(350)
     expect(stats.recentRuns).toHaveLength(1)
-    expect(stats.recentRuns[0]).toMatchObject({ source: "shell-tool", outcome: "passed" })
+    expect(stats.recentRuns[0]).toMatchObject({
+      source: "shell-tool",
+      outcome: "passed",
+      matchedCall: true,
+    })
     expect(stats.recentRuns[0].durationMs).toBeGreaterThanOrEqual(250)
     expect(stats.recentRuns[0].recordedAt).toBeGreaterThanOrEqual(before)
     expect(stats.recentRuns[0].recordedAt).toBeLessThanOrEqual(Date.now())
-    expect("systemMessage" in result && result.systemMessage).toContain("based on 3 runs")
+    expect("systemMessage" in result && result.systemMessage).toContain("median of 1 recent run)")
     expect(await Bun.file(sentinelPath).exists()).toBe(false)
   })
 
@@ -83,6 +92,36 @@ describe("shared shell timing recorder", () => {
     )
     const stats = await Bun.file(statsPath).json()
     expect(stats.recentRuns[0].outcome).toBe(outcome)
+  })
+
+  test("ignores a different command finishing after a check that never completed", async () => {
+    const { input, sentinelPath, statsPath } = await measurementFixture()
+    const lint = { kind: "lint", label: "Lint" } as const
+    const other = { ...input, tool_use_id: "call-other", tool_input: { command: "echo hi" } }
+    expect(await evaluateCompletedMeasurement(other, lint)).toEqual({})
+    expect(await Bun.file(statsPath).exists()).toBe(false)
+    expect(await Bun.file(sentinelPath).exists()).toBe(true)
+
+    // Control: the call that started the timer still finishes it.
+    await evaluateCompletedMeasurement(input, lint)
+    expect((await Bun.file(statsPath).json()).count).toBe(1)
+  })
+
+  test("matches on the command when the host sends no call id", async () => {
+    const { input, statsPath } = await measurementFixture()
+    const lint = { kind: "lint", label: "Lint" } as const
+    const { tool_use_id: _id, ...withoutId } = input as PostToolHookInput & { tool_use_id?: string }
+    await evaluateCompletedMeasurement({ ...withoutId, tool_input: { command: "echo hi" } }, lint)
+    expect(await Bun.file(statsPath).exists()).toBe(false)
+    await evaluateCompletedMeasurement(withoutId, lint)
+    expect((await Bun.file(statsPath).json()).count).toBe(1)
+  })
+
+  test("prefers the duration reported by the host", async () => {
+    const { input, statsPath } = await measurementFixture()
+    const reported: PostToolHookInput = Object.assign({}, input, { duration_ms: 42 })
+    await evaluateCompletedMeasurement(reported, { kind: "lint", label: "Lint" })
+    expect((await Bun.file(statsPath).json()).recentRuns[0].durationMs).toBe(42)
   })
 
   test("keeps telemetry write failures non-blocking", async () => {

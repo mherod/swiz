@@ -46,6 +46,34 @@ describe("readExecutionStats", () => {
       totalTimeMs: 2400,
       count: 2,
       averageMs: 1200,
+      typicalMs: null,
+      sampleCount: 0,
+      assessment: "negligible",
+    })
+  })
+
+  it("reports the median of reliable runs, ignoring unmatched shell samples", async () => {
+    const dir = makeTempProject()
+    const run = (durationMs: number, extra: object) => ({
+      durationMs,
+      source: "shell-tool",
+      outcome: "unknown",
+      recordedAt: 1,
+      ...extra,
+    })
+    await writeStats(dir, "test", {
+      totalTimeMs: 33_831_000,
+      count: 5,
+      recentRuns: [
+        run(33_824_000, {}),
+        run(1000, { matchedCall: true }),
+        run(2000, { source: "stop-hook" }),
+        run(4000, { matchedCall: true }),
+      ],
+    })
+    expect(await readExecutionStats(dir, "test")).toMatchObject({
+      typicalMs: 2000,
+      sampleCount: 3,
       assessment: "negligible",
     })
   })

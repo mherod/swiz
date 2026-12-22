@@ -127,12 +127,38 @@ describe("swiz status — check execution stats rendering", () => {
     }
   }
 
-  it("outputs 'no runs recorded' when no stats files exist", async () => {
+  function reliableStats(durationMs: number, count: number): string {
+    const run = {
+      durationMs,
+      source: "shell-tool",
+      outcome: "passed",
+      recordedAt: 1,
+      matchedCall: true,
+    }
+    return JSON.stringify({
+      totalTimeMs: durationMs * count,
+      count,
+      recentRuns: Array.from({ length: count }, () => run),
+    })
+  }
+
+  it("does not present unverifiable older runs as a typical time", async () => {
+    await withTempDir(async (tempDir) => {
+      await Bun.write(
+        join(tempDir, ".swiz", "test-execution-stats.json"),
+        JSON.stringify({ totalTimeMs: 33_824_000, count: 1 })
+      )
+      const out = await runStatusInProcess(tempDir)
+      expect(out).toContain("Typical Test:  no reliable runs recorded")
+    })
+  })
+
+  it("outputs 'no reliable runs recorded' when no stats files exist", async () => {
     await withTempDir(async (tempDir) => {
       const out = await runStatusInProcess(tempDir)
-      expect(out).toContain("Avg Test:  no runs recorded")
-      expect(out).toContain("Avg Lint:  no runs recorded")
-      expect(out).not.toContain("Avg Typecheck:")
+      expect(out).toContain("Typical Test:  no reliable runs recorded")
+      expect(out).toContain("Typical Lint:  no reliable runs recorded")
+      expect(out).not.toContain("Typical Typecheck:")
     })
   })
 
@@ -140,21 +166,15 @@ describe("swiz status — check execution stats rendering", () => {
     await withTempDir(async (tempDir) => {
       await mkdir(join(tempDir, ".swiz"), { recursive: true })
 
-      // Test stats: total 4000ms across 2 runs (average 2.00s < 5s -> negligible)
-      await Bun.write(
-        join(tempDir, ".swiz", "test-execution-stats.json"),
-        JSON.stringify({ totalTimeMs: 4000, count: 2 })
-      )
+      // Test stats: 2 reliable runs (median 2.00s < 5s -> negligible)
+      await Bun.write(join(tempDir, ".swiz", "test-execution-stats.json"), reliableStats(2000, 2))
 
-      // Lint stats: total 18000ms across 3 runs (average 6.00s >= 5s -> significant)
-      await Bun.write(
-        join(tempDir, ".swiz", "lint-execution-stats.json"),
-        JSON.stringify({ totalTimeMs: 18000, count: 3 })
-      )
+      // Lint stats: 3 reliable runs (median 6.00s >= 5s -> significant)
+      await Bun.write(join(tempDir, ".swiz", "lint-execution-stats.json"), reliableStats(6000, 3))
 
       const out = await runStatusInProcess(tempDir)
-      expect(out).toContain("Avg Test:  2.00s (based on 2 runs) [negligible]")
-      expect(out).toContain("Avg Lint:  6.00s (based on 3 runs) [significant]")
+      expect(out).toContain("Typical Test:  2.00s (median of 2 recent runs) [negligible]")
+      expect(out).toContain("Typical Lint:  6.00s (median of 3 recent runs) [significant]")
     })
   })
 
@@ -162,21 +182,15 @@ describe("swiz status — check execution stats rendering", () => {
     await withTempDir(async (tempDir) => {
       await mkdir(join(tempDir, ".swiz"), { recursive: true })
 
-      // Test stats: total 6000ms across 1 run (average 6.00s >= 5s -> significant)
-      await Bun.write(
-        join(tempDir, ".swiz", "test-execution-stats.json"),
-        JSON.stringify({ totalTimeMs: 6000, count: 1 })
-      )
+      // Test stats: 1 reliable run (median 6.00s >= 5s -> significant)
+      await Bun.write(join(tempDir, ".swiz", "test-execution-stats.json"), reliableStats(6000, 1))
 
-      // Lint stats: total 3000ms across 3 runs (average 1.00s < 5s -> negligible)
-      await Bun.write(
-        join(tempDir, ".swiz", "lint-execution-stats.json"),
-        JSON.stringify({ totalTimeMs: 3000, count: 3 })
-      )
+      // Lint stats: 3 reliable runs (median 1.00s < 5s -> negligible)
+      await Bun.write(join(tempDir, ".swiz", "lint-execution-stats.json"), reliableStats(1000, 3))
 
       const out = await runStatusInProcess(tempDir)
-      expect(out).toContain("Avg Test:  6.00s (based on 1 run) [significant]")
-      expect(out).toContain("Avg Lint:  1.00s (based on 3 runs) [negligible]")
+      expect(out).toContain("Typical Test:  6.00s (median of 1 recent run) [significant]")
+      expect(out).toContain("Typical Lint:  1.00s (median of 3 recent runs) [negligible]")
     })
   })
 
@@ -184,13 +198,13 @@ describe("swiz status — check execution stats rendering", () => {
     await withTempDir(async (tempDir) => {
       await Bun.write(
         join(tempDir, ".swiz", "typecheck-execution-stats.json"),
-        JSON.stringify({ totalTimeMs: 15000, count: 3 })
+        reliableStats(5000, 3)
       )
 
       const out = await runStatusInProcess(tempDir)
-      expect(out).toContain("Avg Typecheck:  5.00s (based on 3 runs) [significant]")
-      expect(out).toContain("Avg Test:  no runs recorded")
-      expect(out).toContain("Avg Lint:  no runs recorded")
+      expect(out).toContain("Typical Typecheck:  5.00s (median of 3 recent runs) [significant]")
+      expect(out).toContain("Typical Test:  no reliable runs recorded")
+      expect(out).toContain("Typical Lint:  no reliable runs recorded")
     })
   })
 
@@ -220,18 +234,24 @@ describe("swiz status — check execution stats rendering", () => {
         totalTimeMs: 4000,
         count: 2,
         averageMs: 2000,
+        typicalMs: null,
+        sampleCount: 0,
         assessment: "negligible",
       })
       expect(parsed.lintStats).toEqual({
         totalTimeMs: 18000,
         count: 3,
         averageMs: 6000,
+        typicalMs: null,
+        sampleCount: 0,
         assessment: "significant",
       })
       expect(parsed.typecheckStats).toEqual({
         totalTimeMs: 3000,
         count: 2,
         averageMs: 1500,
+        typicalMs: null,
+        sampleCount: 0,
         assessment: "negligible",
       })
     })

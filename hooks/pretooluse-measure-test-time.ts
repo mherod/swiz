@@ -1,15 +1,13 @@
 #!/usr/bin/env bun
 
-import { join } from "node:path"
 import { normalizeCommand, stripHeredocs } from "../src/command-utils.ts"
 import { runSwizHookAsMain, type SwizShellHook } from "../src/SwizHook.ts"
 import type { ShellHookInput } from "../src/schemas.ts"
-import { resolveSafeSessionId } from "../src/session-id.ts"
-import { TMP_ROOT } from "../src/temp-paths.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
 import { collectTargets } from "../src/utils/command-targets.ts"
 import { tokenize } from "../src/utils/inline-hook-helpers.ts"
 import { splitShellSegments } from "../src/utils/shell-patterns.ts"
+import { markMeasurementStart } from "./measure-execution-time.ts"
 
 const BUN_TEST_SCRIPTS = new Set(["test", "test:bun", "test:vitest"])
 const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn"])
@@ -93,21 +91,7 @@ async function evaluate(input: ShellHookInput) {
   const command = String(input.tool_input?.command ?? "")
   if (!isFullTestSuiteRun(command)) return {}
 
-  const sessionId = resolveSafeSessionId(input.session_id) || "default"
-  const sentinelPath = join(TMP_ROOT, `swiz-test-start-${sessionId}.json`)
-
-  try {
-    await Bun.write(
-      sentinelPath,
-      JSON.stringify({
-        command,
-        startTime: Date.now(),
-      })
-    )
-  } catch {
-    // Non-fatal
-  }
-
+  await markMeasurementStart(input, "test", command)
   return {}
 }
 

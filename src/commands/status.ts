@@ -440,12 +440,14 @@ function renderOpenTasks(openTasks: number | null, write: (line?: string) => voi
 }
 
 function formatExecutionStatsLine(label: string, stats: ExecutionStatsSummary | null): string {
-  if (!stats) return `    Avg ${label}:  ${DIM}no runs recorded${RESET}`
-  const avgSec = (stats.averageMs / 1000).toFixed(2)
+  if (stats?.typicalMs == null) {
+    return `    Typical ${label}:  ${DIM}no reliable runs recorded${RESET}`
+  }
+  const typicalSec = (stats.typicalMs / 1000).toFixed(2)
   const assessmentColor = stats.assessment === "negligible" ? GREEN : RED
   const assessmentText = `${assessmentColor}${stats.assessment}${RESET}`
   return (
-    `    Avg ${label}:  ${avgSec}s (based on ${stats.count} run${stats.count === 1 ? "" : "s"}) ` +
+    `    Typical ${label}:  ${typicalSec}s (median of ${stats.sampleCount} recent run${stats.sampleCount === 1 ? "" : "s"}) ` +
     `[${assessmentText}]`
   )
 }

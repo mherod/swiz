@@ -998,13 +998,17 @@ describe("formatExecStatsSegment", () => {
   const fastTest = {
     totalTimeMs: 2400,
     count: 2,
-    averageMs: 1200,
+    averageMs: 900_000,
+    typicalMs: 1200,
+    sampleCount: 2,
     assessment: "negligible" as const,
   }
   const slowLint = {
     totalTimeMs: 24000,
     count: 2,
-    averageMs: 12000,
+    averageMs: 900_000,
+    typicalMs: 12000,
+    sampleCount: 2,
     assessment: "significant" as const,
   }
 
@@ -1017,7 +1021,12 @@ describe("formatExecStatsSegment", () => {
     expect(formatExecStatsSegment({ test: null, lint: null, typecheck: null })).toBe("")
   })
 
-  it("renders test average with run count", () => {
+  it("hides checks that have no reliable runs yet", () => {
+    const unreliable = { ...slowLint, typicalMs: null, sampleCount: 0 }
+    expect(formatExecStatsSegment({ test: null, lint: unreliable, typecheck: null })).toBe("")
+  })
+
+  it("renders the typical test time with run count", () => {
     const out = stripAnsi(formatExecStatsSegment({ test: fastTest, lint: null, typecheck: null }))
     expect(out).toBe("⏱ test 1.2s×2")
   })
@@ -1092,9 +1101,30 @@ describe("renderStatusLineFromSnapshot checks segment", () => {
     settingsParts: [],
   }
   const execStats = {
-    test: { totalTimeMs: 4800, count: 4, averageMs: 1200, assessment: "negligible" as const },
-    lint: { totalTimeMs: 1600, count: 2, averageMs: 800, assessment: "negligible" as const },
-    typecheck: { totalTimeMs: 6000, count: 3, averageMs: 2000, assessment: "negligible" as const },
+    test: {
+      totalTimeMs: 4800,
+      count: 4,
+      averageMs: 1200,
+      typicalMs: 1200,
+      sampleCount: 4,
+      assessment: "negligible" as const,
+    },
+    lint: {
+      totalTimeMs: 1600,
+      count: 2,
+      averageMs: 800,
+      typicalMs: 800,
+      sampleCount: 2,
+      assessment: "negligible" as const,
+    },
+    typecheck: {
+      totalTimeMs: 6000,
+      count: 3,
+      averageMs: 2000,
+      typicalMs: 2000,
+      sampleCount: 3,
+      assessment: "negligible" as const,
+    },
   }
 
   it("renders exec stats from the snapshot in line 3", () => {

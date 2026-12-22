@@ -15,6 +15,8 @@ const executionRunSchema = z.object({
   source: z.enum(["shell-tool", "stop-hook"]),
   outcome: z.enum(["passed", "failed", "timeout", "unavailable", "unknown"]),
   recordedAt: z.number().nonnegative(),
+  /** Start and finish belong to the same tool call. Absent on older, unverifiable shell samples. */
+  matchedCall: z.boolean().optional(),
 })
 
 const executionStatsDataSchema = z.object({
@@ -29,11 +31,16 @@ export type ExecutionStatsData = z.infer<typeof executionStatsDataSchema>
 export interface ExecutionStatsSummary {
   totalTimeMs: number
   count: number
+  /** Lifetime mean. Includes older shell samples that could span unrelated commands. */
   averageMs: number
+  /** Median of recent reliable runs, or null when none are recorded yet. */
+  typicalMs: number | null
+  /** Number of reliable runs behind typicalMs. */
+  sampleCount: number
   assessment: "negligible" | "significant"
 }
 
-/** Average runtimes at or above this are flagged as "significant". */
+/** Typical runtimes at or above this are flagged as "significant". */
 export const EXECUTION_STATS_SIGNIFICANT_MS = 5000
 
 export function getExecutionStatsPath(projectRoot: string, kind: ExecutionStatsKind): string {
@@ -52,16 +59,28 @@ export async function readExecutionStatsData(
   return null
 }
 
+function median(values: number[]): number | null {
+  if (values.length === 0) return null
+  const sorted = values.toSorted((a, b) => a - b)
+  const middle = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 1 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2
+}
+
 export function summarizeExecutionStats(
-  data: { totalTimeMs: number; count: number } | null
+  data: ExecutionStatsData | null
 ): ExecutionStatsSummary | null {
   if (!data || data.count === 0) return null
   const averageMs = data.totalTimeMs / data.count
+  const reliable = data.recentRuns.filter((run) => run.source === "stop-hook" || run.matchedCall)
+  const typicalMs = median(reliable.map((run) => run.durationMs))
   return {
     totalTimeMs: data.totalTimeMs,
     count: data.count,
     averageMs,
-    assessment: averageMs < EXECUTION_STATS_SIGNIFICANT_MS ? "negligible" : "significant",
+    typicalMs,
+    sampleCount: reliable.length,
+    assessment:
+      (typicalMs ?? averageMs) < EXECUTION_STATS_SIGNIFICANT_MS ? "negligible" : "significant",
   }
 }
 

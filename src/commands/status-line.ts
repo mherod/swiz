@@ -1189,14 +1189,14 @@ export function formatTaskCountSegment(
 }
 
 function formatExecStat(label: string, stat: ExecutionStatsSummary | null): string {
-  if (!stat) return ""
+  if (stat?.typicalMs == null) return ""
   const color = stat.assessment === "negligible" ? "\x1b[92m" : "\x1b[91m"
-  const avgSec = stat.averageMs / 1000
-  const avg = avgSec >= 10 ? avgSec.toFixed(0) : avgSec.toFixed(1)
-  return `${DIM}${label}${R} ${color}${avg}s${R}${DIM}×${stat.count}${R}`
+  const seconds = stat.typicalMs / 1000
+  const typical = seconds >= 10 ? seconds.toFixed(0) : seconds.toFixed(1)
+  return `${DIM}${label}${R} ${color}${typical}s${R}${DIM}×${stat.sampleCount}${R}`
 }
 
-/** Average check runtimes, e.g. `⏱ test 1.2s×12 lint 0.8s×4 typecheck 2.0s×3`. */
+/** Typical (median) recent check runtimes and their run counts, e.g. `⏱ test 1.2s×12 lint 0.8s×4 typecheck 2.0s×3`. */
 export function formatExecStatsSegment(stats: ProjectExecutionStats | null | undefined): string {
   if (!stats) return ""
   const parts = [

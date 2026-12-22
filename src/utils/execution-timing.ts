@@ -20,6 +20,8 @@ export interface ExecutionTimingInput {
   durationMs: number
   source: ExecutionRun["source"]
   outcome: ExecutionRun["outcome"]
+  /** Set by shell hooks once the finish is matched to the call that started the timer. */
+  matchedCall?: boolean
 }
 
 /** Timing failures must never change the result of the check being measured. */
@@ -45,6 +47,7 @@ export async function recordExecutionDuration(
           source: input.source,
           outcome: input.outcome,
           recordedAt,
+          ...(input.matchedCall ? { matchedCall: true } : {}),
         }
         const stats = {
           totalTimeMs: previous.totalTimeMs + input.durationMs,
