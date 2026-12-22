@@ -11,7 +11,7 @@ setDefaultTimeout(30_000)
 
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { parse as parseYaml } from "yaml"
+import { isJsonLikeRecord } from "../src/utils/hook-json-helpers.ts"
 import {
   neutralAgentEnv,
   runHook,
@@ -453,93 +453,38 @@ describe("non-null assertion guard regressions", () => {
 })
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// Category 6: lefthook.yml config integrity
-// ═══════════════════════════════════════════════════════════════════════════════
-
-interface LefthookCommand {
-  priority?: number
-  run?: string
-  skip?: string[]
-  glob?: string
-  stage_fixed?: boolean
-}
-
-interface LefthookHook {
-  commands?: Record<string, LefthookCommand>
-}
-
-interface LefthookConfig {
-  "pre-commit"?: LefthookHook
-  "pre-push"?: LefthookHook
-}
-
-describe("lefthook.yml config integrity", () => {
-  test("existing pre-commit commands (lint, typecheck, daemon-restart) are still present", async () => {
-    const raw = await Bun.file("lefthook.yml").text()
-    const config = parseYaml(raw) as LefthookConfig
-    expect(config["pre-commit"]?.commands).toHaveProperty("lint")
-    expect(config["pre-commit"]?.commands).toHaveProperty("typecheck")
-    expect(config["pre-commit"]?.commands).toHaveProperty("daemon-restart")
-  })
-
-  test("existing pre-push commands (test, daemon-restart) are still present", async () => {
-    const raw = await Bun.file("lefthook.yml").text()
-    const config = parseYaml(raw) as LefthookConfig
-    expect(config["pre-push"]?.commands).toHaveProperty("test")
-    expect(config["pre-push"]?.commands).toHaveProperty("daemon-restart")
-  })
-})
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Category 7: lefthook.yml hook-order, partial-edit, and config-invariant guards
-// ═══════════════════════════════════════════════════════════════════════════════
-
-describe("lefthook.yml hook-order and invariant guards", () => {
-  test("lint retains stage_fixed:true", async () => {
-    const raw = await Bun.file("lefthook.yml").text()
-    const config = parseYaml(raw) as LefthookConfig
-    expect(config["pre-commit"]?.commands?.lint?.stage_fixed).toBe(true)
-  })
-
-  // ── Config invariants: glob and run patterns haven't drifted ────────────
-
-  test("typecheck glob is exactly '*.ts'", async () => {
-    const raw = await Bun.file("lefthook.yml").text()
-    const config = parseYaml(raw) as LefthookConfig
-    expect(config["pre-commit"]?.commands?.typecheck?.glob).toBe("*.ts")
-  })
-
-  test("lint glob covers ts, tsx, js, jsx, and json", async () => {
-    const raw = await Bun.file("lefthook.yml").text()
-    const config = parseYaml(raw) as LefthookConfig
-    const glob = config["pre-commit"]?.commands?.lint?.glob ?? ""
-    expect(glob).toContain("ts")
-    expect(glob).toContain("json")
-  })
-
-  test("lint-staged never stashes or hides shared-checkout changes", async () => {
-    const raw = await Bun.file("lefthook.yml").text()
-    const config = parseYaml(raw) as LefthookConfig
-    const command = config["pre-commit"]?.commands?.lint?.run ?? ""
-    expect(command).toContain("lint-staged")
-    expect(command).toContain("--no-stash")
-    expect(command).toContain("--no-hide-partially-staged")
-  })
-
-  test("pre-commit fails fast with piped execution and prioritized lint/typecheck", async () => {
-    const raw = await Bun.file("lefthook.yml").text()
-    const config = parseYaml(raw) as LefthookConfig & {
-      "pre-commit"?: {
-        piped?: boolean
-        commands?: Record<string, { priority?: number; run?: string }>
-      }
+// Hook order, staged-file selection, and error propagation are exercised
+// against the Git entry points in src/git-hooks.test.ts.
+describe("project Git hook configuration", () => {
+  test("prepare installs native Git launchers and lint-staged retains its fixers", async () => {
+    const manifest = await Bun.file("package.json").json()
+    expect(manifest.scripts.prepare).toBe("sh scripts/git-hooks.sh prepare")
+    expect(manifest.devDependencies["lint-staged"]).toBeTruthy()
+    expect(manifest.devDependencies.lefthook).toBeUndefined()
+    const lock = Bun.JSONC.parse(await Bun.file("bun.lock").text())
+    if (!isJsonLikeRecord(lock) || !isJsonLikeRecord(lock.packages)) {
+      throw new Error("Expected a Bun lockfile with a package map")
     }
-    expect(config["pre-commit"]?.piped).toBe(true)
-    const lintPriority = config["pre-commit"]?.commands?.lint?.priority
-    const typecheckPriority = config["pre-commit"]?.commands?.typecheck?.priority
-    expect(lintPriority).toBeDefined()
-    expect(typecheckPriority).toBeDefined()
-    expect(lintPriority!).toBeLessThan(typecheckPriority!)
+    expect(lock.packages["lint-staged"]).toBeDefined()
+    expect(Object.keys(lock.packages).filter((name) => name.startsWith("lefthook"))).toEqual([])
+    const staged = await Bun.file(".lintstagedrc.json").json()
+    expect(staged["*.{ts,tsx,js,jsx,mjs,cjs}"]).toEqual([
+      "biome check --write",
+      "biome format --write",
+      "eslint --fix --report-unused-disable-directives",
+    ])
+  })
+
+  test("all repository-local Git hook entry points are present", async () => {
+    for (const file of [
+      "scripts/git-hooks.sh",
+      "scripts/check-disk-space.ts",
+      "scripts/get-test-scope.ts",
+      "scripts/run-test-batches.ts",
+      "index.ts",
+    ]) {
+      expect(await Bun.file(file).exists(), file).toBe(true)
+    }
   })
 })
 

@@ -18,7 +18,7 @@
     "benchmark:dispatch": "bun run scripts/benchmark-hook-dispatch.ts",
     "format": "biome format --write .",
     "lint:fix": "biome check --write . && eslint . --fix && biome format --write .",
-    "prepare": "bun run scripts/prepare.ts"
+    "prepare": "sh scripts/git-hooks.sh prepare"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.105",
@@ -64,7 +64,6 @@
     "eslint": "^10.10.0",
     "globals": "^17.4.0",
     "happy-dom": "^21.0.4",
-    "lefthook": "^2.3.3",
     "lint-staged": "^17.6.3",
     "typescript": "6.0.3",
     "typescript-eslint": "^8.76.0",

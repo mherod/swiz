@@ -19,19 +19,22 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
-      - name: Reject lefthook test files outside src/
+      - name: Check repository Git hook tests
         run: |
-          misplaced=$(find . -name "lefthook*.test.ts" \
+          sh -n scripts/git-hooks.sh
+          test -f src/git-hooks.test.ts
+          test -f src/git-hooks-prepare.test.ts
+          misplaced=$(find . -name "git-hooks*.test.ts" \
             -not -path "./src/*" \
             -not -path "./node_modules/*")
           if [ -n "$misplaced" ]; then
-            echo "ERROR: lefthook e2e test files found outside src/:"
+            echo "ERROR: Git hook tests found outside src/"
             echo "$misplaced"
             echo ""
-            echo "Move them to src/ — see src/lefthook-e2e.test.ts for canonical location."
+            echo "Move them to src/ alongside src/git-hooks.test.ts."
             exit 1
           fi
-          echo "OK: all lefthook test files are under src/"
+          echo "All repository Git hook tests are under src/"
 
   workflow-permissions:
     name: Block workflow permission escalation
@@ -65,9 +68,7 @@ jobs:
           bun-version: latest
 
       - name: Install dependencies
-        run: bun install
-        env:
-          LEFTHOOK: 0
+        run: bun install --frozen-lockfile
 
       - name: Biome check
         run: bunx biome check .
@@ -91,14 +92,12 @@ jobs:
           # origin/main → HEAD~4 inside the script.
           CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          # Delegate to the same scope script lefthook uses so the two
+          # Delegate to the same scope script the pre-push hook uses so the two
           # gates never drift. The script prints a space-separated list of
           # test files when it finds a targeted scope, the literal
           # "no-tests-affected" when the change touches nothing testable,
           # or empty when the scope is too broad to target — in which case
-          # CI runs the full suite. Handle all three branches exactly as
-          # lefthook.yml does; treating "no-tests-affected" as a targeted
-          # scope would try to run it as a filename.
+          # CI runs the full suite. Never pass the no-tests sentinel as a filename.
           TARGETED=$(bun run scripts/get-test-scope.ts)
           echo "CI_BASE: $CI_BASE"
           echo "Targeted: $TARGETED"

@@ -2,18 +2,26 @@ import { describe, expect, test } from "bun:test"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { $ } from "bun"
-import { parse } from "yaml"
 import { useTempDir } from "./utils/test-utils.ts"
 
 const tmp = useTempDir("swiz-commitlint-runtime-")
 const projectRoot = join(import.meta.dir, "..")
 
+// PROCESS_CONTRACT_TEST: run the shell hook to check quoted argv, JSON on stdin,
+// Bun runtime selection and commitlint's exit status across process boundaries.
 async function runCommitHook(message: string) {
   const cwd = await tmp.create()
   await mkdir(join(cwd, ".git"))
-  const config = parse(await Bun.file(join(projectRoot, "lefthook.yml")).text())
-  const command = config["commit-msg"].commands.commitlint.run.replaceAll("{1}", "COMMIT_EDITMSG")
-  await Bun.write(join(cwd, "COMMIT_EDITMSG"), message)
+  const filename = 'commit "message" with spaces'
+  await Bun.write(join(cwd, filename), message)
+  await Bun.write(
+    join(cwd, "index.ts"),
+    `const input = await Bun.stdin.json()
+     if (process.argv.slice(2).join(" ") !== "dispatch commitMsg" ||
+         process.env.SWIZ_DIRECT !== "1" || input.cwd !== process.cwd() ||
+         input.commit_msg_file !== ${JSON.stringify(filename)}) process.exit(96)
+     await Bun.write("dispatched", "yes")`
+  )
   await Bun.write(
     join(cwd, "commitlint.config.cjs"),
     await Bun.file(join(projectRoot, "commitlint.config.cjs")).text()
@@ -22,15 +30,21 @@ async function runCommitHook(message: string) {
   await $`ln -s ${process.execPath} ${join(cwd, "bunx")}`
   await $`ln -s ${process.execPath} ${join(cwd, "bun")}`
   const mocks = {
-    swiz: "#!/bin/sh\ncat >/dev/null\n",
     node: "#!/bin/sh\necho 'Unexpected external invocation: node' >&2\nexit 97\n",
-    git: '#!/bin/sh\n[ "$*" = "interpret-trailers --parse" ] || exit 97\ncat\n',
+    git: `#!/bin/sh
+case "$*" in
+  "rev-parse --absolute-git-dir") echo "$PWD/.git" ;;
+  "interpret-trailers --parse") cat ;;
+  *) exit 97 ;;
+esac
+`,
   }
   for (const [name, script] of Object.entries(mocks)) {
     await Bun.write(join(cwd, name), script)
     await $`chmod 755 ${join(cwd, name)}`
   }
-  const proc = Bun.spawn(["/bin/sh", "-c", command], {
+  const script = join(projectRoot, "scripts/git-hooks.sh")
+  const proc = Bun.spawn(["/bin/sh", script, "commit-msg", filename], {
     cwd,
     env: { ...process.env, HOME: cwd, PATH: `${cwd}:/usr/bin:/bin` },
     stdout: "pipe",
@@ -41,6 +55,7 @@ async function runCommitHook(message: string) {
     new Response(proc.stderr).text(),
   ])
   await proc.exited
+  expect(await Bun.file(join(cwd, "dispatched")).text()).toBe("yes")
   return { exitCode: proc.exitCode, output: stdout + stderr }
 }
 

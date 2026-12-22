@@ -22,8 +22,6 @@ jobs:
           bun-version: latest
       - name: Install dependencies
         run: bun install --frozen-lockfile
-        env:
-          LEFTHOOK: 0
       - name: Run suites excluded from ordinary test selection
         env:
           SWIZ_NO_DAEMON: "1"

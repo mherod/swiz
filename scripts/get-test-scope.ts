@@ -5,13 +5,13 @@ import { preProcessFile } from "typescript"
 
 /**
  * Script to determine which tests to run pre-push, mirroring CI logic.
- * It compares origin/main (if available) with HEAD to find changed files.
+ * Pre-push reads Git's ref updates. CI compares its base with HEAD.
  */
 
 function getGitOutput(args: string[]): string {
   const proc = spawnSync("git", args, { encoding: "utf8", timeout: 20_000 })
   if (proc.status !== 0) return ""
-  return proc.stdout.trim()
+  return args.includes("-z") ? proc.stdout : proc.stdout.trim()
 }
 
 function resolveBase(): string {
@@ -37,12 +37,49 @@ function resolveBase(): string {
   return "HEAD~4"
 }
 
-const args = process.argv.slice(2).filter(Boolean)
-const isTargetedByArgs = args.length > 0
+function pushRange(line: string): [string, string] {
+  const [source, local, destination, remote, extra] = line.split(" ")
+  const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+  if (!source || !destination || !local || !remote || extra !== undefined) {
+    throw new Error("Malformed Git pre-push ref update")
+  }
+  if (local.length !== remote.length || !oid.test(local) || !oid.test(remote)) {
+    throw new Error("Invalid Git pre-push object ID")
+  }
+  return [local, remote]
+}
 
-const changedFiles = isTargetedByArgs
-  ? args
-  : getGitOutput(["diff", "--name-only", resolveBase(), "HEAD"]).split("\n").filter(Boolean)
+/** null means we cannot narrow the suite. An empty list means no changed paths. */
+function pushedFiles(updates: string): string[] | null {
+  const files = new Set<string>()
+  for (const line of updates.split("\n").filter(Boolean)) {
+    const [local, remote] = pushRange(line)
+    if (/^0+$/.test(local)) continue // deletion
+    const base = /^0+$/.test(remote) ? getGitOutput(["merge-base", "origin/main", local]) : remote
+    if (!base) return null
+    const args = ["diff", "--name-only", "-z", "--no-renames", base, local, "--"]
+    const diff = spawnSync("git", args, {
+      encoding: "utf8",
+      timeout: 20_000,
+    })
+    if (diff.status !== 0) return null
+    for (const file of diff.stdout.split("\0")) {
+      if (file) files.add(file)
+    }
+  }
+  return [...files]
+}
+
+const args = process.argv.slice(2).filter(Boolean)
+const prePush = args.length === 1 && args[0] === "--pre-push"
+
+function explicitOrCiFiles(): string[] {
+  if (args.length) return args
+  return getGitOutput(["diff", "--name-only", resolveBase(), "HEAD"]).split("\n").filter(Boolean)
+}
+
+const changes = prePush ? pushedFiles(await Bun.stdin.text()) : explicitOrCiFiles()
+const changedFiles = changes ?? []
 
 const testFiles = new Set<string>()
 // Edits and actual import paths override the exclusions for name-based matches.
@@ -108,7 +145,7 @@ async function findImportingTests(sources: Set<string>): Promise<void> {
  * like `hooks/stop-personal-repo-issues/issues.ts` whose tests live at
  * `hooks/stop-personal-repo-issues.test.ts` and
  * `hooks/stop-personal-repo-issues-e2e.test.ts`. Without this lookup the
- * sibling-only check returns nothing and the lefthook test step falls back
+ * sibling-only check returns nothing and the pre-push test step falls back
  * to its multi-thousand-file safe-subset path, which is the source of every
  * concurrent-mode flake we have hit on push.
  */
@@ -134,6 +171,11 @@ function findParentBundleTests(file: string): string[] {
 // Explicit source→test mappings for files whose test names don't match the
 // standard sibling convention (e.g. governance bundle → thin-wrapper tests).
 const TEST_ALIASES: Record<string, string[]> = {
+  "scripts/git-hooks.sh": [
+    "src/git-hooks.test.ts",
+    "src/git-hooks-prepare.test.ts",
+    "src/commitlint-runtime.test.ts",
+  ],
   "hooks/pretooluse-task-governance.ts": [
     "hooks/pretooluse-enforce-taskupdate.test.ts",
     "src/pretooluse-require-tasks.test.ts",
@@ -147,9 +189,6 @@ for (const file of changedFiles) {
     if (existsSync(file)) requiredTests.add(file)
     continue
   }
-  if (!file.endsWith(".ts") && !file.endsWith(".tsx")) continue
-  changedSources.add(resolve(file))
-
   // 0) Explicit alias mapping for non-standard source→test associations
   const aliases = TEST_ALIASES[file]
   if (aliases) {
@@ -157,6 +196,8 @@ for (const file of changedFiles) {
       if (existsSync(alias)) testFiles.add(alias)
     }
   }
+  if (!file.endsWith(".ts") && !file.endsWith(".tsx")) continue
+  changedSources.add(resolve(file))
 
   // 1) Sibling test file: src/foo.ts → src/foo.test.ts
   const baseName = file.replace(/\.tsx?$/, "")
@@ -175,7 +216,7 @@ for (const file of changedFiles) {
   }
 }
 
-// Filter out known slow/flaky tests from pre-push (keep consistent with current lefthook)
+// Slow or flaky suites have a separate scheduled CI run.
 const SKIP_PATTERNS = [
   "stop-auto-continue",
   "commands/dispatch.test",
@@ -219,27 +260,43 @@ const suiteInfrastructure = new Set([
   "src/utils/test-preload.ts",
   ".github/workflows/ci.yml",
 ])
-if (changedFiles.some((file) => suiteInfrastructure.has(file))) process.exit(0)
+const fullSuite = changedFiles.some((file) => suiteInfrastructure.has(file))
+if (fullSuite && !prePush) process.exit(0)
 
-await findImportingTests(changedSources)
+if (!fullSuite) await findImportingTests(changedSources)
 
 for (const file of testFiles) {
   if (!SKIP_PATTERNS.some((pattern) => file.includes(pattern))) requiredTests.add(file)
 }
 const filteredTests = [...requiredTests].sort()
 
-if (filteredTests.length > 0 && filteredTests.length <= 30) {
+function broadPushTests(): string[] {
+  // Only run tracked tests on a broad push. Untracked work may belong to another session.
+  const files = getGitOutput(["ls-files", "-z", "--", "*.test.ts"]).split("\0")
+  const excluded = SKIP_PATTERNS.filter((pattern) => pattern !== "scripts/get-test-scope")
+  return files.filter(
+    (file) =>
+      file &&
+      existsSync(file) &&
+      !file.includes(".fuzz.test") &&
+      !excluded.some((pattern) => file.includes(pattern))
+  )
+}
+
+if (prePush) {
+  // Keep one path per line for the Git hook. The existing CI output stays space-separated.
+  const broad = fullSuite || changes === null || filteredTests.length > 30
+  const tests = broad ? broadPushTests() : filteredTests
+  if (broad && !tests.length) throw new Error("Cannot determine pre-push test suite")
+  if (tests.some((file) => file.includes("\n"))) throw new Error("Unexpected newline in test path")
+  process.stdout.write(tests.length ? tests.join("\n") : "no-tests-affected")
+} else if (filteredTests.length > 0 && filteredTests.length <= 30) {
   process.stdout.write(filteredTests.join(" "))
 } else if (changedFiles.length > 0 && filteredTests.length === 0) {
   // A changed-file list we actually computed — whether it arrived as args
-  // (lefthook) or from the diff (CI) — that maps to zero tests is a real
+  // (explicit selection) or from the diff (CI) — that maps to zero tests is a real
   // "nothing to run" answer, not an unknown scope. Gating this on args
   // alone left CI unable to ever reach it, so every docs-only and
   // deps-only change fell through to the flaky full run (#680).
   process.stdout.write("no-tests-affected")
-} else {
-  // Too many tests, or the changed-file list came back empty because we
-  // could not resolve a base at all -> fall back to the "safe subset"
-  // strategy. We'll let lefthook handle the full list if this script
-  // outputs nothing.
 }

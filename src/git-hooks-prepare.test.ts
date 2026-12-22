@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { mkdir } from "node:fs/promises"
+import { mkdir, symlink } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { useTempDir } from "./utils/test-utils.ts"
 
-const tmp = useTempDir("swiz-lefthook-prepare-")
-const preparePath = resolve(import.meta.dir, "../scripts/prepare.ts")
+const tmp = useTempDir("swiz-git-hooks-prepare-")
+const preparePath = resolve(import.meta.dir, "../scripts/git-hooks.sh")
 
 interface Fixture {
   cwd: string
@@ -26,42 +26,41 @@ async function createFixture(): Promise<Fixture> {
   const fixture = {
     cwd,
     env: {
-      ...process.env,
+      PATH: process.env.PATH,
       HOME: cwd,
       XDG_CONFIG_HOME: join(cwd, ".config"),
       GIT_CONFIG_GLOBAL: join(cwd, "global.gitconfig"),
       GIT_CONFIG_SYSTEM: join(cwd, "system.gitconfig"),
       GIT_CONFIG_NOSYSTEM: "0",
       GIT_CONFIG_COUNT: "0",
-      LEFTHOOK: "1",
       AI_TEST_NO_BACKEND: "1",
     },
   }
   await Bun.write(fixture.env.GIT_CONFIG_GLOBAL, "")
   await Bun.write(fixture.env.GIT_CONFIG_SYSTEM, "")
   expect((await run(["git", "init", "--quiet"], fixture)).exitCode).toBe(0)
-  await Bun.write(
-    join(cwd, "lefthook.yml"),
-    "pre-commit:\n  commands:\n    validation:\n      run: exit 23\n"
-  )
+  await Bun.write(join(cwd, "scripts/git-hooks.sh"), await Bun.file(preparePath).text())
   return fixture
 }
 
 function prepare(fixture: Fixture) {
-  return run([process.execPath, preparePath], fixture)
+  return run(["sh", "scripts/git-hooks.sh", "prepare"], fixture)
 }
 
-describe("Lefthook prepare", () => {
-  test("installs working repository hooks when no hooksPath is configured", async () => {
+describe("Git hook installation", () => {
+  test("installs all three launchers idempotently without changing hooksPath", async () => {
     const fixture = await createFixture()
     const result = await prepare(fixture)
     expect(result.exitCode, result.output).toBe(0)
-    expect(await Bun.file(join(fixture.cwd, ".git/hooks/pre-commit")).exists()).toBe(true)
-    await Bun.write(join(fixture.cwd, "tracked.txt"), "fixture\n")
-    expect((await run(["git", "add", "tracked.txt"], fixture)).exitCode).toBe(0)
-    const hook = await run(["git", "hook", "run", "pre-commit"], fixture)
-    expect(hook.exitCode, hook.output).not.toBe(0)
-    expect(hook.output).toContain("validation")
+    expect((await prepare(fixture)).exitCode).toBe(0)
+    expect((await run(["git", "config", "--get", "core.hooksPath"], fixture)).exitCode).toBe(1)
+    // Replace only the fixture's dispatcher. Real Git must forward argv and propagate failure.
+    await Bun.write(join(fixture.cwd, "scripts/git-hooks.sh"), 'echo "$1|$2|$#"\nexit 23\n')
+    for (const event of ["pre-commit", "commit-msg", "pre-push"]) {
+      const hook = await run(["git", "hook", "run", event, "--", "two words"], fixture)
+      expect(hook.exitCode, hook.output).not.toBe(0)
+      expect(hook.output).toContain(`${event}|two words|2`)
+    }
   })
 
   test.each(["global", "local", "system"])("preserves %s hook ownership", async (scope) => {
@@ -77,7 +76,7 @@ describe("Lefthook prepare", () => {
     const configBefore = await run(["git", "config", "--show-origin", "--list"], fixture)
     const result = await prepare(fixture)
     expect(result.exitCode).toBe(0)
-    expect(result.output).toContain("Lefthook installation skipped")
+    expect(result.output).toContain("installation skipped")
     expect(await Bun.file(hook).text()).toBe(original)
     expect(await Bun.file(`${hook}.old`).exists()).toBe(false)
     expect(await Bun.file(join(fixture.cwd, ".git/hooks/pre-commit")).exists()).toBe(false)
@@ -106,7 +105,7 @@ describe("Lefthook prepare", () => {
     )
     const result = await prepare(fixture)
     expect(result.exitCode).toBe(0)
-    expect(result.output).toContain("Lefthook installation skipped")
+    expect(result.output).toContain("installation skipped")
     expect(await Bun.file(join(fixture.cwd, "pre-commit")).exists()).toBe(false)
     expect(await Bun.file(join(fixture.cwd, ".git/hooks/pre-commit")).exists()).toBe(false)
   })
@@ -119,13 +118,26 @@ describe("Lefthook prepare", () => {
     expect(result.output).toContain("Cannot inspect Git hook configuration")
   })
 
-  test("propagates Lefthook installation failures", async () => {
+  test("preserves custom hooks without leaving a partial installation", async () => {
     const fixture = await createFixture()
-    await Bun.write(join(fixture.cwd, "lefthook.yml"), "pre-commit: [broken\n")
+    const custom = join(fixture.cwd, ".git/hooks/pre-push")
+    const contents = '#!/bin/sh\ntouch executed\ncall_lefthook run "pre-push" "$@"\n'
+    await Bun.write(custom, contents)
     const result = await prepare(fixture)
     expect(result.exitCode).not.toBe(0)
-    // A missing or terminated helper can also exit nonzero without parsing the fixture.
-    expect(result.output).toMatch(/yaml|parse|config|unmarshal/i)
-    expect(result.output).not.toContain("Lefthook installation skipped")
+    expect(result.output).toContain("preserving existing hook")
+    expect(await Bun.file(custom).text()).toBe(contents)
+    expect(await Bun.file(join(fixture.cwd, "executed")).exists()).toBe(false)
+    expect(await Bun.file(`${custom}.before-swiz`).exists()).toBe(false)
+    expect(await Bun.file(join(fixture.cwd, ".git/hooks/pre-commit")).exists()).toBe(false)
+  })
+
+  test("refuses to write through a dangling hook symlink", async () => {
+    const fixture = await createFixture()
+    const target = join(fixture.cwd, "outside")
+    await symlink(target, join(fixture.cwd, ".git/hooks/commit-msg"))
+    expect((await prepare(fixture)).exitCode).not.toBe(0)
+    expect(await Bun.file(target).exists()).toBe(false)
+    expect(await Bun.file(join(fixture.cwd, ".git/hooks/pre-commit")).exists()).toBe(false)
   })
 })

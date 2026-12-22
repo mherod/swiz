@@ -20,6 +20,16 @@ swiz help
 
 Run these commands from a checkout. `bun link` installs the `swiz` executable from that checkout. `swiz help` should print the command list; `swiz status` then shows which supported agents are installed and whether their hook configuration is current.
 
+### Git hooks in this checkout
+
+`bun run prepare` uses [Git's own hooks](scripts/git-hooks.sh). It installs three small launchers in the repository's Git directory when no `core.hooksPath` is configured. It preserves managed hook paths, including empty values and missing directories. Inspect the current owner with `git config --show-origin --get-all core.hooksPath`.
+
+In Git's default hook directory, prepare recognises the unmodified Lefthook 2.1.3 template and saves each old launcher alongside its replacement with a `.before-swiz` suffix. A custom hook or a conflicting backup stops installation before any launcher changes.
+
+- **Pre-commit** runs the local `lint-staged` fixers, lint and typecheck for matching staged paths, then checks similarity, memory and the index before restarting the daemon. The fixers run without stashing or hiding changes.
+- **Commit-msg** passes the message file to Swiz before running commitlint.
+- **Pre-push** reads the outgoing refs and runs the affected tests. An unknown base triggers the broader test selection. Use `swiz push-ci` for a push that waits for CI.
+
 ## How It Works
 
 Every agent exposes hook events at key moments in the loop. swiz intercepts those moments:
@@ -703,7 +713,7 @@ For direct, noninteractive Codex commands, Bash and Zsh check both resource mini
 
 On macOS and Linux, Swiz checks the system battery before recognized builds, lint commands and typechecks. Below **10%**, it blocks those commands and lets the agent stop even with unfinished work. Connect power and resume at 10% or higher. If the battery level is unavailable, normal command and Stop rules apply. Low disk space or memory alone never relaxes Stop.
 
-Each guarded launch needs at least **5 GiB free on every detected target filesystem** and **2 GiB of available RAM**. Exactly meeting both minimums passes. Swiz checks dev servers, builds, linking, typechecks, lint, tests and other commands that can start work. The same policy runs before this repository's Lefthook lint, typecheck and pre-push test commands. The existing `pretooluse-low-disk-space.ts` setting controls both checks on agent launches.
+Each guarded launch needs at least **5 GiB free on every detected target filesystem** and **2 GiB of available RAM**. Exactly meeting both minimums passes. Swiz checks dev servers, builds, linking, typechecks, lint, tests and other commands that can start work. This repository's Git hooks apply the same checks before staged fixes, lint, typecheck and pre-push tests. The existing `pretooluse-low-disk-space.ts` setting controls both checks on agent launches.
 
 On macOS, if free pages alone fall short, Swiz estimates available RAM from free and file-backed pages using the page size in `vm_stat`. Linux uses `MemAvailable` from `/proc/meminfo` and caps it by process headroom when the runtime reports a lower memory limit. Other platforms use free physical RAM. The 24 GiB per-process warnings are independent of this check.
 
@@ -713,7 +723,7 @@ If a reading is low or unavailable, inspect with `df -h`, `du -sh PATH`, `vm_sta
 
 When incoming capture is enabled, `/tmp/swiz-incoming/diskSpace.jsonl` records the outcome, request IDs, byte minimums, and final `reasons` such as `disk-low` or `memory-timeout`. Each `disk` entry describes a checked directory in order, and `memory` contains the attempts in order. A timeout followed by a successful reading can pass. An `exempt` recovery command has two empty arrays. These records omit command text, paths, environment values and probe output.
 
-Match native `preToolUse`, `preSkillShellCommand` and `permissionRequest` records to dispatch IDs. The `codexShell` and `codexShellStep` labels identify the initial shell launch and a wrapped step. A later inline denial is labelled `resourceHook`. Git checks use `lefthook`.
+Match native `preToolUse`, `preSkillShellCommand` and `permissionRequest` records to dispatch IDs. The `codexShell` and `codexShellStep` labels identify the initial shell launch and a wrapped step. A later inline denial is labelled `resourceHook`. Git checks retain the historical `lefthook` log label for compatibility.
 
 ### `swiz continue`
 
