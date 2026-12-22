@@ -1,5 +1,6 @@
 import type { StopHookInput } from "./schemas.ts"
 import type { EffectiveSwizSettings } from "./settings.ts"
+import { hasRunningBackgroundTask, sessionMustFinishDelivery } from "./stop-delivery.ts"
 import { getEffectiveSwizSettingsForToolHook } from "./utils/hook-effective-settings.ts"
 import { readMacOSIdleSeconds } from "./utils/macos-idle.ts"
 
@@ -24,6 +25,23 @@ export async function resolveStopContinuationMode(
   }
 }
 
+/**
+ * Auto-continue off means "do not start new work", not "abandon this session's own commit".
+ * A running background task lifts the delivery checks, since it wakes the agent when it finishes.
+ * With push-gate on, the user approves each push, so an unpushed commit is not the agent's to finish.
+ */
+export async function resolveSessionStopMode(
+  settings: Pick<EffectiveSwizSettings, "autoContinue" | "idleDeliveryMinutes" | "pushGate">,
+  input: StopHookInput,
+  readIdleSeconds?: IdleSecondsProvider
+): Promise<StopContinuationMode> {
+  const mode = await resolveStopContinuationMode(settings, readIdleSeconds)
+  if (mode === "all") return mode
+  if (hasRunningBackgroundTask(input)) return "commit"
+  if (mode === "delivery" || settings.pushGate) return mode
+  return (await sessionMustFinishDelivery(input)) ? "delivery" : "commit"
+}
+
 /** Inline and worker hooks share the dispatcher's sample; standalone hooks sample locally. */
 export async function stopContinuationModeForHook(
   input: StopHookInput
@@ -35,5 +53,5 @@ export async function stopContinuationModeForHook(
     session_id: input.session_id,
     payload: input,
   })
-  return await resolveStopContinuationMode(settings)
+  return await resolveSessionStopMode(settings, input)
 }

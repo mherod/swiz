@@ -6,7 +6,7 @@
  */
 
 import type { ActionPlanItem } from "../../src/action-plan.ts"
-import { getRepoSlug, ghJsonViaDaemon as ghJson } from "../../src/git-helpers.ts"
+import { getRepoSlug, ghJsonViaDaemon as ghJson, git } from "../../src/git-helpers.ts"
 import { noteUnavailableGithubAdvice } from "../../src/github-advisories.ts"
 import { getIssueStore, getIssueStoreReader } from "../../src/issue-store.ts"
 import type { StopHookInput } from "../../src/schemas.ts"
@@ -41,13 +41,22 @@ export interface CIRun {
 
 const CI_RUN_FIELDS = "databaseId,status,conclusion,workflowName,createdAt,event"
 
+/** Runs cached before the last push say nothing about the commit it delivered. */
+async function predatesPushedCommit(runs: CIRun[], cwd: string): Promise<boolean> {
+  const pushedAt = Number(await git(["log", "-1", "--format=%ct", "@{upstream}"], cwd)) * 1000
+  return pushedAt > 0 && runs.every((run) => Date.parse(run.createdAt) < pushedAt)
+}
+
 async function fetchRuns(branch: string, cwd: string): Promise<CIRun[]> {
   const repo = await getRepoSlug(cwd)
   if (repo) {
     const cached = await getIssueStoreReader().getCiBranchRuns<CIRun>(repo, branch)
     // Partial sync snapshots cannot identify the newest run per workflow.
     // Refresh them rather than treating an unnamed historical failure as current.
-    if (cached?.every((run) => run.workflowName && run.createdAt && run.event)) {
+    if (
+      cached?.every((run) => run.workflowName && run.createdAt && run.event) &&
+      !(await predatesPushedCommit(cached, cwd))
+    ) {
       return cached.filter((r) => r.event !== "dynamic" && r.event !== "workflow_run")
     }
   }

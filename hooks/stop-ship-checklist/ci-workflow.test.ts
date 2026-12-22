@@ -108,6 +108,38 @@ for (const conclusion of ["success", "failure"]) {
   })
 }
 
+test("ignores a cached pass that is older than the pushed commit", async () => {
+  const cwd = await tempDirs.create()
+  const remote = await tempDirs.create()
+  await gitHelpers.git(["init", "--bare", remote], cwd)
+  await gitHelpers.git(["init", "-b", "main"], cwd)
+  await gitHelpers.git(["config", "user.name", "Test User"], cwd)
+  await gitHelpers.git(["config", "user.email", "test@example.com"], cwd)
+  await gitHelpers.git(["config", "commit.gpgsign", "false"], cwd)
+  await gitHelpers.git(["commit", "--allow-empty", "-m", "pushed"], cwd)
+  await gitHelpers.git(["remote", "add", "origin", remote], cwd)
+  await gitHelpers.git(["push", "-u", "origin", "main"], cwd)
+
+  const run = { status: "completed", databaseId: 1 }
+  const at = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString()
+  const cache = new issueStore.IssueStore(":memory:")
+  using _slug = spyOn(gitHelpers, "getRepoSlug").mockResolvedValue("fixtures/stale-ci")
+  using _reader = spyOn(issueStore, "getIssueStoreReader").mockReturnValue(cache.asReader())
+  using _writer = spyOn(issueStore, "getIssueStore").mockReturnValue(cache)
+  const failed = makeRun({ ...run, conclusion: "failure", createdAt: at(60_000) })
+  using query = spyOn(gitHelpers, "ghJsonViaDaemon").mockResolvedValue([failed])
+  try {
+    const passed = makeRun({ ...run, conclusion: "success", createdAt: at(-3_600_000) })
+    cache.upsertCiBranchRuns("fixtures/stale-ci", "main", [passed])
+    expect(await pollUntilComplete("main", cwd)).toEqual([failed])
+    expect(await pollUntilComplete("main", cwd)).toEqual([failed])
+    // The refreshed run is newer than the commit, so the second read came from the cache.
+    expect(query).toHaveBeenCalledTimes(1)
+  } finally {
+    cache.close()
+  }
+})
+
 test.each([
   false,
   true,

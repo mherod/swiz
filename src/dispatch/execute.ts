@@ -34,7 +34,7 @@ import {
   resolveProjectHooks,
   type StateHistoryEntry,
 } from "../settings.ts"
-import { type IdleSecondsProvider, resolveStopContinuationMode } from "../stop-continuation.ts"
+import { type IdleSecondsProvider, resolveSessionStopMode } from "../stop-continuation.ts"
 import { renderStopFinding } from "../stop-feedback.ts"
 import { syncCodexUpdatePlanFromTranscriptSummary } from "../tasks/codex-update-plan.ts"
 import {
@@ -812,7 +812,7 @@ async function applyStopContinuationPolicy(
 ): Promise<HookGroup[]> {
   if (!isStopLikeDispatchEvent(ctx.canonicalEvent)) return groups
   const effective = (ctx.payload as EnrichedDispatchPayload)._effectiveSettings!
-  const mode = await resolveStopContinuationMode(effective, idleSecondsProvider)
+  const mode = await resolveSessionStopMode(effective, ctx.payload, idleSecondsProvider)
   // Always replace inbound state: each stop gets a fresh device activity decision.
   ctx.payload._stopContinuationMode = mode
   if (mode === "all") return groups

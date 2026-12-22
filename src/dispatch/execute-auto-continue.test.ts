@@ -3,8 +3,10 @@ import { join } from "node:path"
 import stopGitStatus from "../../hooks/stop-git-status.ts"
 import { resolveShipChecklistContext } from "../../hooks/stop-ship-checklist/context.ts"
 import stopShipChecklist from "../../hooks/stop-ship-checklist.ts"
+import { IssueStore } from "../issue-store.ts"
 import { bundledHookManifest, hookIdentifier } from "../manifest.ts"
 import type { SwizHook } from "../SwizHook.ts"
+import { canonicalClaimPath, fileClaimProjectKey } from "../session-file-claims.ts"
 import {
   getSwizSettingsPath,
   invalidateSettingsCache,
@@ -37,7 +39,8 @@ async function fixtureGit(...args: string[]): Promise<void> {
 
 async function runStopCli(
   sessionId = crypto.randomUUID(),
-  standalone = false
+  standalone = false,
+  extra: Record<string, unknown> = {}
 ): Promise<Record<string, any>> {
   const proc = Bun.spawn(
     standalone
@@ -52,7 +55,7 @@ async function runStopCli(
         SWIZ_NO_DAEMON: "1",
         AI_TEST_NO_BACKEND: "1",
       }),
-      stdin: new Response(JSON.stringify({ cwd: project, session_id: sessionId })),
+      stdin: new Response(JSON.stringify({ cwd: project, session_id: sessionId, ...extra })),
       stdout: "pipe",
       stderr: "pipe",
     }
@@ -297,6 +300,47 @@ describe("git stop gate without auto-continue", () => {
     })
   }
 })
+
+test("with auto-continue off, blocks on the session's unpushed commit until a task is running", async () => {
+  const session = crypto.randomUUID()
+  const defaults = await readSwizSettings({ home })
+  await writeSwizSettings(
+    { ...defaults, autoContinue: false, gitStatusGate: true, autoSteer: false, ci: false },
+    { home }
+  )
+  const remote = await tempDirs.create()
+  await fixtureGit("init", "--bare", remote)
+  await fixtureGit("init", "-b", "main")
+  await fixtureGit("config", "user.name", "Test User")
+  await fixtureGit("config", "user.email", "test@example.com")
+  await fixtureGit("commit", "--allow-empty", "-m", "initial")
+  await fixtureGit("remote", "add", "origin", remote)
+  await fixtureGit("push", "-u", "origin", "main")
+  await Bun.write(join(project, "export.ts"), "export const done = true\n")
+  await fixtureGit("add", "export.ts")
+  await fixtureGit("commit", "-m", "export")
+
+  // Without an edit record the commit is not this session's to deliver.
+  expect((await runStopCli(session)).decision).toBeUndefined()
+
+  const store = new IssueStore(join(home, ".swiz", "issues.db"))
+  store.recordSessionEdit(
+    fileClaimProjectKey(project),
+    session,
+    canonicalClaimPath(join(project, "export.ts")),
+    Date.now()
+  )
+  store.close()
+  const blocked = await runStopCli(session)
+  expect(blocked.decision).toBe("block")
+  expect(blocked.reason).toMatch(/push/i)
+
+  const running = { background_tasks: [{ id: "b1", type: "shell", status: "running" }] }
+  expect((await runStopCli(session, false, running)).decision).toBeUndefined()
+
+  await fixtureGit("push", "origin", "main")
+  expect((await runStopCli(session)).decision).toBeUndefined()
+}, 20000)
 
 describe("idle delivery stop selection", () => {
   for (const daemonContext of [false, true]) {

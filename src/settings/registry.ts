@@ -12,7 +12,7 @@ export const SETTINGS_REGISTRY: SettingDef[] = [
     docs: {
       description: "Automatically continue after a stop event instead of waiting for user input",
       effectExplanation:
-        "Controls whether the agent automatically resumes work after hitting a stop point. When disabled, the agent pauses and waits for you to manually continue.",
+        "Controls whether the agent automatically resumes work after hitting a stop point. When disabled, the agent starts no new work, but must still push its own commits and settle their CI unless a background task is running, push-gate is on, or you told it not to push.",
       enableDescription: "Enable stop auto-continue behavior",
       disableDescription: "Disable stop auto-continue behavior",
     },
