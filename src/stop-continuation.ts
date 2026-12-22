@@ -27,7 +27,8 @@ export async function resolveStopContinuationMode(
 
 /**
  * Auto-continue off means "do not start new work", not "abandon this session's own commit".
- * A running background task lifts the delivery checks, since it wakes the agent when it finishes.
+ * A running background task lifts that duty, since it wakes the agent when it finishes. Delivery
+ * chosen by the idle setting is unaffected.
  * With push-gate on, the user approves each push, so an unpushed commit is not the agent's to finish.
  */
 export async function resolveSessionStopMode(
@@ -36,9 +37,7 @@ export async function resolveSessionStopMode(
   readIdleSeconds?: IdleSecondsProvider
 ): Promise<StopContinuationMode> {
   const mode = await resolveStopContinuationMode(settings, readIdleSeconds)
-  if (mode === "all") return mode
-  if (hasRunningBackgroundTask(input)) return "commit"
-  if (mode === "delivery" || settings.pushGate) return mode
+  if (mode !== "commit" || settings.pushGate || hasRunningBackgroundTask(input)) return mode
   return (await sessionMustFinishDelivery(input)) ? "delivery" : "commit"
 }
 

@@ -73,6 +73,26 @@ describe("session delivery at stop", () => {
     expect(await mode()).toBe("commit")
   })
 
+  test("an edit an earlier commit already shipped does not claim a later commit", async () => {
+    editAt(SESSION, Date.now() - 60_000)
+    expect(await mode()).toBe("delivery")
+
+    const later = Date.now() + 60 * 60_000
+    const date = new Date(later).toISOString()
+    await Bun.write(join(cwd, "a.ts"), "export const a = 2\n")
+    const proc = Bun.spawn(["git", "commit", "-am", "someone else's", "--date", date], {
+      cwd,
+      env: { ...process.env, GIT_COMMITTER_DATE: date },
+      stdout: "ignore",
+      stderr: "ignore",
+    })
+    expect(await proc.exited).toBe(0)
+    expect(await mode()).toBe("commit")
+
+    editAt(SESSION, later - 60_000)
+    expect(await mode()).toBe("delivery")
+  })
+
   test("ignores an edit made long after the commit", async () => {
     editAt(SESSION, Date.now() + 10 * 60_000)
     expect(await mode()).toBe("commit")

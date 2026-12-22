@@ -43,6 +43,7 @@ const CI_RUN_FIELDS = "databaseId,status,conclusion,workflowName,createdAt,event
 
 /** Runs cached before the last push say nothing about the commit it delivered. */
 async function predatesPushedCommit(runs: CIRun[], cwd: string): Promise<boolean> {
+  if (runs.length === 0) return false
   const pushedAt = Number(await git(["log", "-1", "--format=%ct", "@{upstream}"], cwd)) * 1000
   return pushedAt > 0 && runs.every((run) => Date.parse(run.createdAt) < pushedAt)
 }

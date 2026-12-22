@@ -81,6 +81,7 @@ export function userDeclinedPush(lines: string[]): boolean {
 }
 
 interface CommitFiles {
+  sha: string
   committedAt: number
   files: string[]
 }
@@ -90,19 +91,36 @@ function parseCommits(log: string): CommitFiles[] {
     .split("\u001e")
     .filter(Boolean)
     .map((record) => {
-      const [seconds, ...files] = record.split("\n").filter(Boolean)
-      return { committedAt: Number(seconds) * 1000, files }
+      const [header = "", ...files] = record.split("\n").filter(Boolean)
+      const [sha = "", seconds] = header.split(" ")
+      return { sha, committedAt: Number(seconds) * 1000, files }
     })
 }
 
 /** The latest commit, plus any others not yet on the upstream branch. */
 async function deliveryCommits(cwd: string): Promise<CommitFiles[]> {
-  const log = ["-c", "core.quotePath=off", "log", "--format=%x1e%ct", "--name-only", "--no-renames"]
+  const log = [
+    "-c",
+    "core.quotePath=off",
+    "log",
+    "--format=%x1e%H %ct",
+    "--name-only",
+    "--no-renames",
+  ]
   const logs = await Promise.all([
     git([...log, "-1", "HEAD"], cwd),
     git([...log, `-${MAX_OUTGOING_COMMITS}`, "@{upstream}..HEAD"], cwd),
   ])
   return logs.flatMap(parseCommits)
+}
+
+/**
+ * When the commit before `sha` that touched `path` was written. An edit older than that was already
+ * delivered. Author time survives a rebase, so rebasing does not make this session's edits look old.
+ */
+async function previousCommitAt(cwd: string, sha: string, path: string): Promise<number> {
+  const seconds = await git(["log", "-1", "--format=%at", `${sha}^`, "--", path], cwd)
+  return Number(seconds) * 1000
 }
 
 /**
@@ -128,14 +146,16 @@ export async function sessionOwnsDelivery(cwd: string, sessionId: string): Promi
         .some((edit) => edit.updated_at <= to)
     )
 
-  return commits.some(({ committedAt, files }) =>
-    files.some((file) => {
+  for (const { sha, committedAt, files } of commits) {
+    for (const file of files) {
       const path = canonicalClaimPath(resolve(root, file))
       const editedAt = ownEditAt(path)
-      if (!editedAt || editedAt > committedAt + COMMIT_HOOK_SLACK_MS) return false
-      return !peerEditedBetween(path, editedAt, committedAt)
-    })
-  )
+      if (!editedAt || editedAt > committedAt + COMMIT_HOOK_SLACK_MS) continue
+      if (peerEditedBetween(path, editedAt, committedAt)) continue
+      if (editedAt > (await previousCommitAt(cwd, sha, path))) return true
+    }
+  }
+  return false
 }
 
 /** Missing evidence never blocks a stop. */
