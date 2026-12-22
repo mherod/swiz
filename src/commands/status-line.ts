@@ -26,6 +26,7 @@ import {
   readProjectState,
   readSwizSettings,
 } from "../settings.ts"
+import { compactSkillLabels } from "../skill-usage.ts"
 import { getRecentlyInvokedSkillsForCurrentSession } from "../skill-utils.ts"
 import { findTaskStoreForSession } from "../task-roots.ts"
 import { isIncompleteTaskStatus } from "../tasks/task-recovery.ts"
@@ -1255,7 +1256,7 @@ const MAX_ACTIVE_SKILLS = 6
 
 export function formatActiveSkillsSegment(skills: string[] | null | undefined): string {
   if (!skills || skills.length === 0) return ""
-  const uniqueSkills = [...new Set(skills)]
+  const uniqueSkills = compactSkillLabels(skills)
   if (uniqueSkills.length <= MAX_ACTIVE_SKILLS) {
     return uniqueSkills.map((s) => `\x1b[95m/${s}${R}`).join(" ")
   }

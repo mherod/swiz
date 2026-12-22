@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { type JsonLike, type ToolHookInput, toolHookInputSchema } from "./schemas.ts"
+import { collapseSkillAliases } from "./skill-usage.ts"
 import {
   formatCurrentSessionUsageWindow,
   formatSkillFileReadFallback,
@@ -221,7 +222,7 @@ async function resolveActiveSkillsContextUncached(
           return !alreadyReadOrInvoked && path ? [{ name, path }] : []
         })
       : []
-    return { skills, windowText, skillFiles }
+    return { skills: collapseSkillAliases(skills), windowText, skillFiles }
   } catch {
     return null
   }

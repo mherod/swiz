@@ -802,6 +802,21 @@ describe("formatActiveSkillsSegment", () => {
     expect(occurrencesOfCompact).toBe(1)
   })
 
+  it("lists a plugin skill once, without its prefix", () => {
+    const seg = formatActiveSkillsSegment([
+      "plugg-core:plugg-platform",
+      "plugg-reporting:plain-language-reporting",
+      "plugg-platform",
+      "plain-language-reporting",
+    ])
+    expect(Bun.stripANSI(seg)).toBe("/plugg-platform /plain-language-reporting")
+  })
+
+  it("keeps plugin prefixes when two plugins share a skill name", () => {
+    const seg = formatActiveSkillsSegment(["alpha:deploy", "beta:deploy", "deploy", "commit"])
+    expect(Bun.stripANSI(seg)).toBe("/alpha:deploy /beta:deploy /commit")
+  })
+
   it("caps to 6 distinct skills and appends ⋯+N overflow indicator", () => {
     const skills = ["one", "two", "three", "four", "five", "six", "seven", "eight"]
     const seg = formatActiveSkillsSegment(skills)

@@ -54,6 +54,32 @@ function pushUniqueSkill(skills: string[], skill: string | undefined): void {
   if (skill && !skills.includes(skill)) skills.push(skill)
 }
 
+function bareSkillName(skill: string): string {
+  return skill.slice(skill.lastIndexOf(":") + 1)
+}
+
+/**
+ * Drop repeats, including the bare name of a plugin skill already listed as `plugin:skill`.
+ * One plugin invocation is detected under both names: the Skill tool input carries the
+ * prefix and the activation banner's directory does not. For presentation only — gates
+ * match on bare names, so detection must keep reporting both.
+ */
+export function collapseSkillAliases(skills: readonly string[]): string[] {
+  const unique = [...new Set(skills)]
+  const pluginSkills = new Set(unique.filter((s) => s.includes(":")).map(bareSkillName))
+  return unique.filter((s) => s.includes(":") || !pluginSkills.has(s))
+}
+
+/** Shortest unambiguous labels: the plugin prefix stays only when two plugins share a skill name. */
+export function compactSkillLabels(skills: readonly string[]): string[] {
+  const collapsed = collapseSkillAliases(skills)
+  const bareNames = collapsed.map(bareSkillName)
+  return collapsed.map((skill, i) => {
+    const bare = bareNames[i]!
+    return bareNames.indexOf(bare) === bareNames.lastIndexOf(bare) ? bare : skill
+  })
+}
+
 function extractSkillNamesFromSkillMdPathText(
   text: string,
   options: { allowBasenamePath?: boolean } = {}

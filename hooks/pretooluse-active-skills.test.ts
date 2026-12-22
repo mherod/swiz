@@ -65,6 +65,17 @@ describe("active-skills tool hooks", () => {
     expect(output.hookSpecificOutput?.additionalContext).toBe("Currently active skill: /commit.")
   })
 
+  test("announces a plugin skill once under its invocable name", async () => {
+    const result = await evaluatePosttooluseActiveSkills(
+      activeSkillInput(["plugg-core:plugg-platform", "plugg-platform", "commit"])
+    )
+    const output = hookOutputSchema.parse(result)
+
+    expect(output.hookSpecificOutput?.additionalContext).toBe(
+      "Currently active skills: /plugg-core:plugg-platform, /commit."
+    )
+  })
+
   test("stays silent before and after tools when all skill evidence is stale", async () => {
     const input = activeSkillInput(["commit"])
     input._currentSessionToolUsage.events = [
