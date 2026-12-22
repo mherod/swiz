@@ -18,8 +18,24 @@ const COMMIT_HOOK_SLACK_MS = 5 * 60_000
 const MAX_OUTGOING_COMMITS = 50
 
 const runningTasksSchema = z.object({
-  background_tasks: z.array(z.object({ status: z.string().optional() }).nullable()),
+  background_tasks: z.array(
+    z.object({ type: z.string().optional(), status: z.string().optional() }).nullable()
+  ),
 })
+
+/** Work done by another agent, which ends by itself. A shell may be a server that never does. */
+const AGENT_TASK_TYPES = new Set(["subagent", "workflow"])
+
+/** True while a background agent or workflow, which may be using the checkout, is running. */
+export function hasRunningBackgroundAgent(input: StopHookInput): boolean {
+  const parsed = runningTasksSchema.safeParse(input)
+  return (
+    parsed.success &&
+    parsed.data.background_tasks.some(
+      (task) => task?.status === "running" && AGENT_TASK_TYPES.has(task.type ?? "")
+    )
+  )
+}
 
 /**
  * True when the agent left something running that will wake it on completion, so stopping is only

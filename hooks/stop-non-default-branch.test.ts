@@ -542,6 +542,67 @@ describe("no open PR always blocks", () => {
   })
 })
 
+describe("background agents still running (#1058)", () => {
+  const running = (type?: string) => [{ id: "b1", type, status: "running" }]
+
+  async function stop(cwd: string, background_tasks?: unknown) {
+    return hookOutputSchema.parse(
+      await evaluateStopNonDefaultBranch({
+        session_id: "test-session",
+        cwd,
+        transcript_path: "",
+        background_tasks,
+      } as never)
+    )
+  }
+
+  test("a running agent or workflow postpones the block and nothing else does", async () => {
+    const dir = await createGitRepo("feature/agents")
+    for (const type of ["subagent", "workflow"]) {
+      const output = await stop(dir, running(type))
+      expect(output.decision).toBeUndefined()
+      expect(output.systemMessage).toContain("'feature/agents'")
+      expect(output.systemMessage).toContain("postponed, not cleared")
+    }
+    const finished = [{ id: "b1", type: "subagent", status: "completed" }]
+    const others = [undefined, null, [], [null], finished, running("shell"), running("monitor")]
+    for (const tasks of [...others, running()]) {
+      expect((await stop(dir, tasks)).decision).toBe("block")
+    }
+  })
+
+  test("covers the trunk-mode block too", async () => {
+    const dir = await createGitRepo("feature/trunk")
+    await enableTrunkMode(dir)
+    expect((await stop(dir)).reason).toContain("main")
+    expect((await stop(dir, running("subagent"))).decision).toBeUndefined()
+  })
+
+  test("says nothing when the branch would not block anyway", async () => {
+    expect(await stop(await createGitRepo(), running("subagent"))).toEqual({})
+  })
+
+  test("another session's files still hold the stop", async () => {
+    const dir = await createGitRepo("feature/shared")
+    await writeFile(join(dir, "peer.ts"), "peer work\n")
+    await writeFile(join(dir, "mine.ts"), "my work\n")
+    const peers = spyOn(ownershipUtils, "resolvePeerHeldFiles").mockResolvedValue({
+      known: true,
+      files: ["peer.ts"],
+    })
+    const ownership = spyOn(ownershipUtils, "resolveSessionFileOwnershipResult").mockResolvedValue({
+      known: true,
+      ownership: { editedByUs: ["mine.ts"], editedByOthers: ["peer.ts"], unattributed: [] },
+    })
+    try {
+      expect((await stop(dir, running("subagent"))).decision).toBe("block")
+    } finally {
+      ownership.mockRestore()
+      peers.mockRestore()
+    }
+  })
+})
+
 describe("restricted stop continuation", () => {
   test("commit mode skips the generic feature-branch block", async () => {
     const dir = await createGitRepo("feature/commit-mode")

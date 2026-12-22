@@ -34,6 +34,7 @@ import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import { type StopHookInput, stopHookInputSchema } from "../src/schemas.ts"
 import { readProjectSettings } from "../src/settings.ts"
 import { skillAdvice } from "../src/skill-utils.ts"
+import { hasRunningBackgroundAgent } from "../src/stop-delivery.ts"
 import { recoveryPolicy } from "../src/utils/detached-head-recovery.ts"
 import { getDefaultBranch, getGitStatusV2, isDefaultBranch } from "../src/utils/git-utils.ts"
 import { checkCheckout, listWorktrees } from "../src/utils/git-worktree-state.ts"
@@ -316,8 +317,27 @@ export async function evaluateStopNonDefaultBranch(input: StopHookInput): Promis
     : await optionalGithubCheck(() =>
         evaluateBranchPrs(input, cwd, branch, defaultBranch, peerHeldFiles)
       )
-  if (result !== deferredGithubCheck) return result
-  return await deferredBranchOutput(input, cwd, branch, defaultBranch, peerHeldFiles)
+  const output =
+    result === deferredGithubCheck
+      ? await deferredBranchOutput(input, cwd, branch, defaultBranch, peerHeldFiles)
+      : result
+  return pauseForBackgroundAgent(input, branch, output)
+}
+
+/** The agent resumes when its background agents finish, and they may still be using this branch. */
+function pauseForBackgroundAgent(
+  input: StopHookInput,
+  branch: string,
+  output: SwizHookOutput
+): SwizHookOutput {
+  if (!("decision" in output) || output.decision !== "block") return output
+  if (!hasRunningBackgroundAgent(input)) return output
+  return {
+    systemMessage:
+      `Background agents are still running, so you may stop on '${branch}' for now. ` +
+      "This check is postponed, not cleared: finish or leave the branch once they are done.",
+    suppressOutput: true,
+  }
 }
 
 async function deferredBranchOutput(
