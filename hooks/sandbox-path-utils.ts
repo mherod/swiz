@@ -86,24 +86,86 @@ function isLiteralIssueSegment(segment: string, spans: ShellTokenSpan[]): boolea
   )
 }
 
-function maskLiteralIssueSegment(segment: string): string {
-  const spans = tokenizeShellSegmentWithSpans(segment)
-  if (!isLiteralIssueSegment(segment, spans)) return segment
-  const start = commandTokenIndex(spans.map(({ value }) => value))
-  const masked = segment.split("")
-  for (let index = start + 3; index < spans.length; index++) {
+/** Find the values of the given flags, whether separate or attached with `=`. */
+function flagValueSpans(
+  spans: ShellTokenSpan[],
+  from: number,
+  flags: ReadonlySet<string>
+): ShellTokenSpan[] {
+  const values: ShellTokenSpan[] = []
+  for (let index = from; index < spans.length; index++) {
     const token = spans[index]!
     if (token.value === "--") break
     const equals = token.value.indexOf("=")
     const flag = equals < 0 ? token.value : token.value.slice(0, equals)
-    if (!ISSUE_TEXT_FLAGS.has(flag)) continue
+    if (!flags.has(flag)) continue
     const value = equals < 0 ? spans[++index] : token
-    if (!value) break
+    if (value) values.push(value)
+  }
+  return values
+}
+
+function maskSpans(segment: string, spans: ShellTokenSpan[]): string {
+  const masked = segment.split("")
+  for (const { start, end } of spans) {
     /** Retain a word placeholder, so neighboring syntax never joins together. */
-    masked.fill(" ", value.start, value.end)
-    masked[value.start] = "0"
+    masked.fill(" ", start, end)
+    masked[start] = "0"
   }
   return masked.join("")
+}
+
+function maskLiteralIssueSegment(segment: string): string {
+  const spans = tokenizeShellSegmentWithSpans(segment)
+  if (!isLiteralIssueSegment(segment, spans)) return segment
+  const start = commandTokenIndex(spans.map(({ value }) => value))
+  return maskSpans(segment, flagValueSpans(spans, start + 3, ISSUE_TEXT_FLAGS))
+}
+
+const GH_FILTER_FLAGS = new Set(["--jq", "-q"])
+const SCRIPT_SHELLS = new Set(["sh", "bash", "zsh"])
+/** Options that take no value, so the word after them is still the filter. */
+const JQ_VALUELESS_OPTION_RE =
+  /^(?:-[screMnj]+|--(?:slurp|compact-output|raw-output|exit-status|monochrome-output|null-input|join-output))$/
+/** Words that could name a file: a module load, or an absolute path. */
+const JQ_FILE_ACCESS_RE = /\b(?:import|include)\b|^\//
+
+/** Matches `gh …` and `sh <script> gh …`, the form skill helpers use. */
+function runsGh([program = "", script = "-", command]: string[]): boolean {
+  if (program === "gh") return true
+  return SCRIPT_SHELLS.has(program) && !script.startsWith("-") && command === "gh"
+}
+
+/** Locate jq programs passed to `gh` or to `jq` itself. */
+function jqFilterSpans(spans: ShellTokenSpan[]): ShellTokenSpan[] {
+  const words = spans.slice(commandTokenIndex(spans.map(({ value }) => value)))
+  const tokens = words.map(({ value }) => value)
+  if (runsGh(tokens)) return flagValueSpans(words, 1, GH_FILTER_FLAGS)
+  if (tokens[0] !== "jq") return []
+  const filter = words.slice(1).find(({ value }) => !JQ_VALUELESS_OPTION_RE.test(value))
+  return filter && !filter.value.startsWith("-") ? [filter] : []
+}
+
+function maskLiteralJqSegment(segment: string): string {
+  const spans = tokenizeShellSegmentWithSpans(segment)
+  const literal = jqFilterSpans(spans).filter(
+    ({ value, start, end }) =>
+      LITERAL_SHELL_WORD_RE.test(segment.slice(start, end)) &&
+      !JQ_FILE_ACCESS_RE.test(value.replace(/^--?[a-z]+=/, ""))
+  )
+  return maskSpans(segment, literal)
+}
+
+function maskSegments(command: string, mask: (segment: string) => string): string {
+  let cursor = 0
+  const chunks: string[] = []
+  for (const segment of splitShellSegments(command)) {
+    const start = command.indexOf(segment, cursor)
+    chunks.push(command.slice(cursor, start), mask(segment))
+    cursor = start + segment.length
+  }
+  chunks.push(command.slice(cursor))
+  return chunks.join("")
 }
 
 /**
@@ -112,15 +174,16 @@ function maskLiteralIssueSegment(segment: string): string {
  * body-file operands, other commands, substitutions and redirects are not exempt.
  */
 export function maskLiteralIssueTextArguments(command: string): string {
-  let cursor = 0
-  const chunks: string[] = []
-  for (const segment of splitShellSegments(command)) {
-    const start = command.indexOf(segment, cursor)
-    chunks.push(command.slice(cursor, start), maskLiteralIssueSegment(segment))
-    cursor = start + segment.length
-  }
-  chunks.push(command.slice(cursor))
-  return chunks.join("")
+  return maskSegments(command, maskLiteralIssueSegment)
+}
+
+/**
+ * Exclude literal jq programs from path inspection. Their `join(` reads as a
+ * JavaScript path builder and their leading `.` as a hidden folder. Filters that
+ * load modules, and every other word in the command, are still inspected.
+ */
+export function maskLiteralJqFilters(command: string): string {
+  return maskSegments(command, maskLiteralJqSegment)
 }
 
 /**

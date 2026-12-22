@@ -166,6 +166,59 @@ describe("pretooluse-protect-sandbox (shell commands)", () => {
     expect(result.decision).toBe("deny")
   })
 
+  describe("jq filter text", () => {
+    const FILTER = `'.[] | "\\(.number) \\([.files[].path] | join(","))"'`
+    const ASSIGN = 'D="${CLAUDE_SKILLS_ROOT:-$HOME/.claude/skills}/scripts/github-delivery.sh"'
+
+    test.each([
+      ["a skill helper", `${ASSIGN}; sh "$D" gh pr list --json number,files --jq ${FILTER}`],
+      ["plain gh", `${ASSIGN}; gh pr list --json number,files --jq ${FILTER}`],
+      ["the short flag", `${ASSIGN}; gh pr list --json number,files -q ${FILTER}`],
+      ["an attached value", `${ASSIGN}; gh pr list --json number,files --jq=${FILTER}`],
+      ["jq itself", `${ASSIGN}; jq -r ${FILTER} pulls.json`],
+    ])("allows a filter passed to %s", async (_label, command) => {
+      const result = await runPinnedHomeBashHook(command)
+      expect(result.decision).toBeUndefined()
+    })
+
+    test.each([
+      ["a built path", `bun -e 'join(homedir(), ".ssh/id_rsa")'`, ".ssh/id_rsa"],
+      [
+        "a built path after a filter",
+        `gh pr list --jq ${FILTER}; bun -e 'join(homedir(), ".ssh/id_rsa")'`,
+        ".ssh/id_rsa",
+      ],
+      [
+        "a redirect after a filter",
+        `gh pr list --jq ${FILTER} > $HOME/.ssh/config`,
+        "$HOME/.ssh/config",
+      ],
+      ["a file read by jq", `jq -r ${FILTER} $HOME/.ssh/config`, "$HOME/.ssh/config"],
+      [
+        "a filter flag given to another program",
+        `bun --jq 'join(homedir(), ".ssh/id_rsa")'`,
+        ".ssh/id_rsa",
+      ],
+      ["an expanding value", `gh pr list --jq "$HOME/.ssh/config"`, "$HOME/.ssh/config"],
+      [
+        "an absolute path given as a filter",
+        `gh pr list -q ${join(TEST_HOME, ".ssh", "config")}`,
+        ".ssh/config",
+      ],
+      [
+        "a filter that imports a module",
+        `D=$HOME; jq 'import "~/.ssh/x" as $x; join(",")' pulls.json`,
+        "~/.ssh/x",
+      ],
+    ])("still blocks %s and names the real path", async (_label, command, path) => {
+      const result = await runPinnedHomeBashHook(command)
+      expect(result.decision).toBe("deny")
+      const attempted = result.stdout.match(/Attempted path: .*?\.\\n/)?.[0] ?? ""
+      expect(attempted).toContain(path)
+      expect(attempted).not.toContain(".files[]")
+    })
+  })
+
   test("allows Codex shell commands to write within ~/.codex", async () => {
     const result = await runPinnedHomeBashHook(
       `bun -e "await Bun.write('${join(TEST_HOME, ".codex", "config.toml")}', '')"`,

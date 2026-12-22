@@ -38,6 +38,7 @@ import {
   isSafeReadOnlyShellCommand,
   isSessionToolResultsPath,
   maskLiteralIssueTextArguments,
+  maskLiteralJqFilters,
   resolveCanonical,
   SAFE_READ_ONLY_INSPECTION_HINT,
 } from "./sandbox-path-utils.ts"
@@ -304,7 +305,7 @@ async function shouldBlockShellCommand(
   if (!homeDir || !command) return null
   const canonicalHomeDir = await resolveCanonical(homeDir)
   const canonicalCwd = await resolveCanonical(cwd)
-  const hasPathBuilder = PATH_BUILDER_RE.test(command)
+  const hasPathBuilder = PATH_BUILDER_RE.test(maskLiteralJqFilters(command))
   const context: ShellPathContext = {
     command,
     cwd: canonicalCwd,
@@ -336,7 +337,8 @@ async function shouldBlockShellCommand(
 
 async function classifyCommandPaths(ctx: ShellPathContext): Promise<BlockedShellPath | null> {
   const seen = new Set<string>()
-  for (const rawToken of collectShellPathCandidates(ctx.command, ctx.hasPathBuilder)) {
+  const inspected = maskLiteralJqFilters(ctx.command)
+  for (const rawToken of collectShellPathCandidates(inspected, ctx.hasPathBuilder)) {
     for (const candidate of candidateValues(rawToken)) {
       if (seen.has(candidate)) continue
       seen.add(candidate)
