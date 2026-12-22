@@ -6,6 +6,7 @@ import {
   assertGhCallAvailable,
   GH_CALL_LIMIT_EXIT_CODE,
   GhCallLimitReached,
+  ghCallLimitMessage,
   recordGhIncident,
   reserveGhCall,
   setGhCallWindowForTests,
@@ -47,7 +48,23 @@ test("100 calls fit in a rolling minute and only expired slots reopen", () => {
   }
 })
 
-// PROCESS_CONTRACT_TEST: separate CLI and shell processes must share the quota and exit silently.
+test("the skip message names the active limit and when to retry", () => {
+  const now = spyOn(Date, "now").mockReturnValue(100_000)
+  try {
+    expect(ghCallLimitMessage("issue")).toContain("a GitHub call limit was reached")
+    fill(1)
+    now.mockReturnValue(120_000)
+    fill(99)
+    expect(ghCallLimitMessage("issue")).toEndWith("is used up. Retry in 40s.")
+    recordGhIncident("HTTP 503", true)
+    expect(ghCallLimitMessage("issue")).toEndWith("are paused (HTTP 503). Retry in 60s.")
+  } finally {
+    now.mockRestore()
+  }
+})
+
+// PROCESS_CONTRACT_TEST: separate CLI and shell processes must share the quota.
+// The gh wrapper and shim exit silently; other CLI commands explain the skip on stderr.
 async function run(command: string[], home: string) {
   const preload = join(home, "github-fetch-fixture.ts")
   const argv =
@@ -310,9 +327,11 @@ test("identity probes, the gh wrapper and shell shim share the same budget", asy
   expect(await run(shell, home)).toEqual({ code: 0, out: "ran repo view\n", err: "" })
   expect(await run(shell, home)).toEqual(skipped)
   expect(await run([process.execPath, cli, "gh", "issue", "close", "1"], home)).toEqual(skipped)
-  expect(
-    await run([process.execPath, cli, "issue", "sync", "fixture/repo", "--force"], home)
-  ).toEqual(skipped)
+  const sync = await run([process.execPath, cli, "issue", "sync", "fixture/repo", "--force"], home)
+  expect(sync).toMatchObject({ code: GH_CALL_LIMIT_EXIT_CODE, out: "" })
+  expect(sync.err).toMatch(
+    /^swiz issue stopped before finishing: .*100 GitHub calls per minute is used up\. Retry in \d+s\.\n$/
+  )
   const local = await run(
     [process.execPath, cli, "issue", "cache-bust", "--repo", "fixture/repo"],
     home

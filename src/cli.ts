@@ -2,7 +2,11 @@ import { CONFIGURABLE_AGENTS } from "./agents.ts"
 import { createHelpCommand } from "./commands/help.ts"
 import { stderrLog } from "./debug.ts"
 import { suggest } from "./fuzzy.ts"
-import { GH_CALL_LIMIT_EXIT_CODE, GhCallLimitReached } from "./gh-call-window.ts"
+import {
+  GH_CALL_LIMIT_EXIT_CODE,
+  GhCallLimitReached,
+  ghCallLimitMessage,
+} from "./gh-call-window.ts"
 import { tryReplayPendingMutations } from "./issue-store.ts"
 import { validateDispatchRoutes } from "./manifest.ts"
 import type { Command } from "./types.ts"
@@ -79,6 +83,11 @@ export function shouldReplayPendingMutations(command: string): boolean {
   return !["dispatch", "gh", "worktree"].includes(command)
 }
 
+/** Hooks and the gh wrapper read exit 75 themselves; extra stderr would pollute their output. */
+function explainsCallLimit(command: string): boolean {
+  return !["dispatch", "gh"].includes(command)
+}
+
 async function run(): Promise<void> {
   const help = createHelpCommand(commands)
   commands.set("help", help)
@@ -110,6 +119,9 @@ async function run(): Promise<void> {
     await resolved.command.run(resolved.rest)
   } catch (err) {
     if (err instanceof GhCallLimitReached) {
+      if (explainsCallLimit(resolved.name)) {
+        stderrLog("CLI error handler — GitHub call limit", ghCallLimitMessage(resolved.name))
+      }
       process.exitCode = GH_CALL_LIMIT_EXIT_CODE
       return
     }

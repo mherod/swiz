@@ -134,6 +134,37 @@ export function assertGhCallAvailable(): void {
   if (getGhCallWindowStats().remaining === 0) abortGhCall()
 }
 
+/** When the oldest call in a full window expires, or undefined if the window is not full. */
+function nextSlotAt(now: number): number | undefined {
+  try {
+    const row = database()
+      .query<{ count: number; oldest: number | null }, [number]>(
+        "SELECT count(*) AS count, min(started_at) AS oldest FROM gh_calls WHERE started_at > ?"
+      )
+      .get(now - WINDOW_MS)
+    return row && row.count >= MAX_CALLS && row.oldest !== null ? row.oldest + WINDOW_MS : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Explain a skipped command to the person who ran it, naming only a cause that still holds. */
+export function ghCallLimitMessage(command: string): string {
+  const now = Date.now()
+  const retryIn = (at: number) => `Retry in ${Math.max(1, Math.ceil((at - now) / 1000))}s.`
+  const stopped = `swiz ${command} stopped before finishing`
+  const { incident } = getGhCallWindowStats()
+  if (incident) {
+    return `${stopped}: GitHub calls are paused (${incident.reason}). ${retryIn(incident.retryAt)}`
+  }
+  const slotAt = nextSlotAt(now)
+  if (slotAt !== undefined) {
+    return `${stopped}: swiz's shared limit of ${MAX_CALLS} GitHub calls per minute is used up. ${retryIn(slotAt)}`
+  }
+  // The window may have reopened since the throw, or GitHub's own quota may be spent.
+  return `${stopped}: a GitHub call limit was reached. Retry in a minute; if it persists, check \`gh api rate_limit\`.`
+}
+
 export function githubVerificationCooldownMessage(
   operation: string,
   recovery = "Run swiz gh --identity to check the account when GitHub is available."
