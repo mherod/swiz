@@ -14,9 +14,14 @@ import {
   type SwizShellHook,
 } from "../src/SwizHook.ts"
 import type { ShellHookInput } from "../src/schemas.ts"
+import { stripQuotedShellStrings } from "../src/utils/shell-patterns.ts"
+
+/** Constructs that execute quoted text, where a quoted sleep is a real wait. */
+const RUNS_QUOTED_TEXT_RE = /\b(?:ba|da|k|z)?sh\b[^|;&\n]*\s-\w*c\b|\b(?:eval|ssh|xargs)\b|\$\(|`/
 
 function evaluate(input: ShellHookInput): SwizHookOutput {
-  const command = input.tool_input?.command || ""
+  const raw = input.tool_input?.command || ""
+  const command = RUNS_QUOTED_TEXT_RE.test(raw) ? raw : stripQuotedShellStrings(raw)
 
   const sleepMatch = command.match(/sleep\s+(\d+)/)
   if (!sleepMatch) return preToolUseAllow("")
@@ -29,6 +34,7 @@ function evaluate(input: ShellHookInput): SwizHookOutput {
       `Do not use \`sleep ${duration}\`—long delays block and waste time.`,
       "",
       "Instead, use one of these patterns:",
+      "  • Nothing else to do: start the wait as a background command if your agent supports it, then end your turn",
       "  • Poll with timeout: `timeout 120 bash -c 'while ! condition; do sleep 2; done'`",
       "  • Wait for process: `wait $pid` (if you have the PID)",
       "  • Check service: `timeout 30 bash -c 'until curl -s http://localhost:3000; do sleep 1; done'`",

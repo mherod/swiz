@@ -32,6 +32,26 @@ describe("pretooluse-long-sleep", () => {
     })
   })
 
+  describe("quoted text", () => {
+    test.each([
+      'rg -n "sleep 400" src',
+      "rg -n 'sleep 400' hooks/shim.sh",
+      'git log --grep "sleep 60"',
+    ])("allows a mention: %s", async (command) => {
+      expect((await runHook(command)).decision).toBe("allow")
+    })
+
+    test.each([
+      "sh -c 'sleep 400'",
+      'bash -lc "sleep 400"',
+      "eval 'sleep 400'",
+      'echo "$(sleep 400)"',
+      'echo "done" && sleep 400',
+    ])("denies a real wait: %s", async (command) => {
+      expect((await runHook(command)).decision).toBe("deny")
+    })
+  })
+
   describe("allowed (< 30s)", () => {
     test("sleep 29 is allowed", async () => {
       const result = await runHook("sleep 29")
