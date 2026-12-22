@@ -1,48 +1,83 @@
-import { join } from "node:path"
-import { isInlineHookDef, manifest } from "../../../manifest.ts"
-import { HOOKS_DIR } from "../../../swiz-hook-commands.ts"
+import {
+  type HookGroup,
+  hookIdentifier,
+  type InlineHookDef,
+  isInlineHookDef,
+  manifest,
+} from "../../../manifest.ts"
 import type { CheckResult, DiagnosticCheck } from "../types.ts"
 
-/** Validate that every handler path referenced in the manifest resolves to an existing file. */
-async function checkManifestHandlerPaths(): Promise<CheckResult> {
-  const hookFiles = [
-    ...new Set(
-      manifest.flatMap((g) => g.hooks.flatMap((h) => (isInlineHookDef(h) ? [] : [h.file])))
-    ),
-  ]
+const NAME = "Manifest handler paths"
 
-  if (hookFiles.length === 0) {
+/** Describe why the dispatcher could not run an inline hook, if it could not. */
+function findHandlerProblem(
+  def: InlineHookDef,
+  event: string,
+  hooksById: Map<string, InlineHookDef["hook"]>
+): string | undefined {
+  // Types rule these cases out, but a broken import still yields them at runtime.
+  const hook = def.hook as Partial<InlineHookDef["hook"]> | undefined
+  if (!hook?.name?.trim()) return `unnamed hook on ${event}`
+  if (typeof hook.run !== "function") return `${hook.name} on ${event} has no run function`
+
+  // One hook may serve several events. Two different hooks may not share an id,
+  // because hooks are disabled by it.
+  const id = hookIdentifier(def)
+  const existing = hooksById.get(id)
+  if (existing && existing !== def.hook) return `${id} is used by two different hooks`
+  hooksById.set(id, def.hook)
+  return undefined
+}
+
+function summarizeHandlers(
+  inlineCount: number,
+  uniqueCount: number,
+  fileCount: number
+): CheckResult {
+  if (inlineCount > 0) {
     return {
-      name: "Manifest handler paths",
+      name: NAME,
       status: "pass",
-      detail: `no handler files in manifest (hooks root: ${HOOKS_DIR})`,
+      detail: `all ${inlineCount} inline handlers callable (${uniqueCount} unique hooks)`,
     }
   }
-
-  const missing: string[] = []
-  for (const file of hookFiles) {
-    const abs = join(HOOKS_DIR, file)
-    if (!(await Bun.file(abs).exists())) {
-      missing.push(file)
-    }
-  }
-
-  if (missing.length === 0) {
+  if (fileCount > 0) {
     return {
-      name: "Manifest handler paths",
-      status: "pass",
-      detail: `all ${hookFiles.length} handler paths valid (hooks root: ${HOOKS_DIR})`,
+      name: NAME,
+      status: "warn",
+      detail: `no inline handlers to verify; ${fileCount} file-based hooks`,
+    }
+  }
+  return { name: NAME, status: "fail", detail: "no handlers registered in the manifest" }
+}
+
+/** Verify that every inline manifest hook has a usable handler and identifier. */
+export function checkManifestHandlers(groups: HookGroup[] = manifest): CheckResult {
+  const hooksById = new Map<string, InlineHookDef["hook"]>()
+  const problems: string[] = []
+  let inlineCount = 0
+  let fileCount = 0
+
+  for (const group of groups) {
+    for (const def of group.hooks) {
+      if (!isInlineHookDef(def)) {
+        fileCount++
+        continue
+      }
+      inlineCount++
+      const problem = findHandlerProblem(def, group.event, hooksById)
+      if (problem) problems.push(problem)
     }
   }
 
-  return {
-    name: "Manifest handler paths",
-    status: "fail",
-    detail: `${missing.length} missing handler paths: ${missing.join(", ")}`,
+  if (problems.length > 0) {
+    const detail = `${problems.length} broken: ${problems.join(", ")}`
+    return { name: NAME, status: "fail", detail }
   }
+  return summarizeHandlers(inlineCount, hooksById.size, fileCount)
 }
 
 export const manifestPathsCheck: DiagnosticCheck = {
   name: "manifest-paths",
-  run: () => checkManifestHandlerPaths().then((r) => [r]),
+  run: async () => [checkManifestHandlers()],
 }

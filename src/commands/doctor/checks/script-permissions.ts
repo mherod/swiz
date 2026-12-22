@@ -1,6 +1,10 @@
 import { chmod, stat } from "node:fs/promises"
 import type { CheckResult, DiagnosticCheck } from "../types.ts"
-import { collectExecutableScriptPaths } from "./shared-scripts.ts"
+import {
+  buildScriptPathSourceMap,
+  collectInstalledHookCommands,
+  countDispatchCommands,
+} from "./shared-scripts.ts"
 
 function buildPermissionsResult(opts: {
   fix: boolean
@@ -45,9 +49,25 @@ function buildPermissionsResult(opts: {
   }
 }
 
+function describeNoScripts(dispatchCount: number): CheckResult {
+  const name = "Script execute permissions"
+  if (dispatchCount === 0) {
+    return { name, status: "warn", detail: "no hook commands installed, so no scripts to check" }
+  }
+  return {
+    name,
+    status: "pass",
+    detail: `not needed: ${dispatchCount} dispatch commands use swiz, no script files referenced`,
+  }
+}
+
 /** Check (and optionally fix) execute permissions on all referenced hook scripts. */
-async function checkScriptExecutePermissions(fix: boolean): Promise<CheckResult> {
-  const paths = await collectExecutableScriptPaths()
+export async function checkScriptExecutePermissions(
+  fix: boolean,
+  commands: string[]
+): Promise<CheckResult> {
+  const paths = [...buildScriptPathSourceMap(commands).keys()]
+  if (paths.length === 0) return describeNoScripts(countDispatchCommands(commands))
   const notExecutable: string[] = []
   const fixed: string[] = []
   const fixFailed: string[] = []
@@ -77,5 +97,7 @@ async function checkScriptExecutePermissions(fix: boolean): Promise<CheckResult>
 
 export const scriptPermissionsCheck: DiagnosticCheck = {
   name: "script-permissions",
-  run: (ctx) => checkScriptExecutePermissions(ctx.fix).then((r) => [r]),
+  run: async (ctx) => [
+    await checkScriptExecutePermissions(ctx.fix, await collectInstalledHookCommands()),
+  ],
 }

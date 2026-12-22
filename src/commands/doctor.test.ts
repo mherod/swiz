@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { AGENTS } from "../agents.ts"
-import { hookIdentifier, isInlineHookDef, manifest } from "../manifest.ts"
+import { manifest } from "../manifest.ts"
 import type { Command } from "../types.ts"
 import { runCommandInProcess, useTempDir } from "../utils/test-utils.ts"
 import { CLEANUP_LAUNCH_AGENT_CHECK_NAME } from "./doctor/checks/cleanup-launch-agent.ts"
@@ -200,15 +200,12 @@ describe("swiz doctor", () => {
 
     test("reports hook scripts check", () => {
       expect(result.stdout).toContain("Hook scripts")
-      expect(result.stdout).toMatch(/Hook scripts.*manifest scripts found/)
+      expect(result.stdout).toMatch(/Hook scripts.*[1-9]\d* hook registrations/)
     })
 
     test("reports manifest handler paths as valid in a healthy install", () => {
       expect(result.stdout).toContain("Manifest handler paths")
-      // Check for either the positive summary or the "no handler files" message
-      expect(result.stdout).toMatch(
-        /Manifest handler paths.*(handler paths valid|no handler files in manifest)/
-      )
+      expect(result.stdout).toMatch(/Manifest handler paths.*all [1-9]\d* inline handlers/)
     })
 
     test("reports script execute permissions check", () => {
@@ -220,20 +217,9 @@ describe("swiz doctor", () => {
       expect(result.stdout).toContain("Installed config scripts")
     })
 
-    test("installed config scripts check includes manifest scripts in scope", () => {
-      // In tests, we might be running with a sparse manifest if hooks/ is empty
-      const manifestScriptCount = new Set(
-        manifest.flatMap((g) =>
-          g.hooks.flatMap((h) => (isInlineHookDef(h) ? [] : [hookIdentifier(h)]))
-        )
-      ).size
-      const match = result.stdout.match(/all (\d+) executable scripts are present/)
-      if (match) {
-        const count = parseInt(match[1]!, 10)
-        expect(count).toBeGreaterThanOrEqual(manifestScriptCount)
-      } else {
-        expect(result.stdout).toContain("all 0 executable scripts are present")
-      }
+    test("does not report empty script checks as verified", () => {
+      expect(result.stdout).toMatch(/Installed config scripts.*no hook commands installed/)
+      expect(result.stdout).not.toMatch(/all 0 /)
     })
 
     test("reports GitHub CLI auth status", () => {

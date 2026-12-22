@@ -2,12 +2,12 @@ import { chmod, mkdir } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { type AgentSettingsId, getAgentSettingsSearchPaths } from "../../../agent-paths.ts"
 import { CONFIGURABLE_AGENTS } from "../../../agents.ts"
-import { isInlineHookDef, manifest } from "../../../manifest.ts"
+import { type HookGroup, isInlineHookDef, manifest } from "../../../manifest.ts"
 import { HOOKS_DIR } from "../../../swiz-hook-commands.ts"
 import { collectHookCommands, extractScriptPaths } from "../../../utils/config-commands.ts"
 import { messageFromUnknownError } from "../../../utils/hook-json-helpers.ts"
 
-async function extractPathsFromSettingsFile(
+async function readHookCommands(
   settingsPath: string,
   agent: (typeof CONFIGURABLE_AGENTS)[number]
 ): Promise<string[]> {
@@ -23,52 +23,46 @@ async function extractPathsFromSettingsFile(
     ? ((settings.hooks as Record<string, unknown>) ?? {})
     : ((settings[agent.hooksKey] as Record<string, unknown>) ?? {})
   const hooks = typeof hooksRaw === "object" && !Array.isArray(hooksRaw) ? hooksRaw : {}
-  return [...collectHookCommands(hooks)].flatMap((cmd) => extractScriptPaths(cmd))
+  return collectHookCommands(hooks)
 }
 
-/** Collect deduplicated script file paths referenced in installed agent hook configs. */
-export async function collectInstalledConfigScriptPaths(): Promise<string[]> {
-  const paths: string[] = []
+/** Collect every hook command in the installed agent configs. */
+export async function collectInstalledHookCommands(): Promise<string[]> {
+  const commands: string[] = []
   for (const agent of CONFIGURABLE_AGENTS) {
     const agentId = agent.id as AgentSettingsId
     for (const settingsPath of getAgentSettingsSearchPaths(agentId)) {
-      paths.push(...(await extractPathsFromSettingsFile(settingsPath, agent)))
+      commands.push(...(await readHookCommands(settingsPath, agent)))
     }
   }
-  return [...new Set(paths)]
+  return commands
 }
 
-/** Verify that all executable script paths (manifest + config) exist and are executable. */
-export async function buildScriptPathSourceMap(): Promise<Map<string, "manifest" | "config">> {
+export function countDispatchCommands(commands: string[]): number {
+  return commands.filter((command) => command.includes("swiz dispatch")).length
+}
+
+/** Collect the deduplicated files behind file-based hooks. Inline hooks have none. */
+export function collectHookFiles(groups: HookGroup[]): string[] {
+  const files = groups.flatMap((group) =>
+    group.hooks.flatMap((hook) => (isInlineHookDef(hook) ? [] : [hook.file]))
+  )
+  return [...new Set(files)]
+}
+
+/** Map each script file that must exist and be executable to where it is referenced. */
+export function buildScriptPathSourceMap(commands: string[]): Map<string, "manifest" | "config"> {
   const pathSource = new Map<string, "manifest" | "config">()
-  for (const group of manifest) {
-    for (const hook of group.hooks) {
-      if (isInlineHookDef(hook)) continue
-      pathSource.set(join(HOOKS_DIR, hook.file), "manifest")
-    }
-  }
-  for (const p of await collectInstalledConfigScriptPaths()) {
-    if (!pathSource.has(p)) pathSource.set(p, "config")
+  for (const file of collectHookFiles(manifest)) pathSource.set(join(HOOKS_DIR, file), "manifest")
+  for (const path of commands.flatMap(extractScriptPaths)) {
+    if (!pathSource.has(path)) pathSource.set(path, "config")
   }
   return pathSource
 }
 
-/** Collect all script file paths that should have execute permission. */
-export async function collectExecutableScriptPaths(): Promise<string[]> {
-  const paths: string[] = []
-  for (const group of manifest) {
-    for (const hook of group.hooks) {
-      if (isInlineHookDef(hook)) continue
-      paths.push(join(HOOKS_DIR, hook.file))
-    }
-  }
-  paths.push(...(await collectInstalledConfigScriptPaths()))
-  return [...new Set(paths)]
-}
-
 /** Return config-referenced script paths that do not exist on disk. */
 export async function findMissingConfigScriptPaths(): Promise<string[]> {
-  const configPaths = await collectInstalledConfigScriptPaths()
+  const configPaths = new Set((await collectInstalledHookCommands()).flatMap(extractScriptPaths))
   const missing: string[] = []
   for (const p of configPaths) {
     if (!(await Bun.file(p).exists())) missing.push(p)
