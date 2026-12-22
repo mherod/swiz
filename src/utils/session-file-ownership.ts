@@ -195,7 +195,10 @@ function classifyWithClaims(
   return ownership
 }
 
-/** Only an unaccounted-for file can inherit ownership from the sole live session. */
+/**
+ * Only an unaccounted-for file can inherit ownership from the sole live session, and only if it
+ * changed after that session began (#1037).
+ */
 async function resolveUnattributed(
   { newerRevisions, ...ownership }: ClassifiedFiles,
   options: {
@@ -220,10 +223,13 @@ async function resolveUnattributed(
   if (!inheritable.length || !isSoleLiveSession(sessionId, await listLiveSessionIds(cwd, nowMs))) {
     return corrected
   }
+  const { changedBeforeSession } = await import("./session-start-changes.ts")
+  const earlier = await changedBeforeSession(gitRoot, inheritable, transcriptPath)
+  const inherited = new Set(inheritable.filter((file) => !earlier.has(file)))
   return {
     ...corrected,
-    editedByUs: [...corrected.editedByUs, ...inheritable],
-    unattributed: corrected.unattributed.filter((file) => newerRevisions?.has(file)),
+    editedByUs: [...corrected.editedByUs, ...inherited],
+    unattributed: corrected.unattributed.filter((file) => !inherited.has(file)),
   }
 }
 
