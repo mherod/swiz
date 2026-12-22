@@ -3,6 +3,7 @@ import {
   DAEMON_OPENROUTER_API_KEY_ENV,
   daemonLaunchAgentPlistHasDirectBypass,
   daemonLaunchAgentPlistHasOpenRouterApiKey,
+  daemonLaunchAgentPlistHasWatcher,
 } from "../../install/daemon-helpers.ts"
 import type { DiagnosticCheck } from "../types.ts"
 
@@ -30,6 +31,14 @@ export const daemonLaunchAgentEnvCheck: DiagnosticCheck = {
           status: "fail",
           detail:
             "SWIZ_DIRECT missing; daemon crash-loops on the global-link guard — run swiz daemon --install",
+        }
+      }
+      if (daemonLaunchAgentPlistHasWatcher(plist)) {
+        return {
+          name: "Daemon LaunchAgent env",
+          status: "warn",
+          detail:
+            "outdated file watcher; daemon restarts on source edits and holds extra files open — run swiz daemon --install",
         }
       }
       if (daemonLaunchAgentPlistHasOpenRouterApiKey(plist)) {

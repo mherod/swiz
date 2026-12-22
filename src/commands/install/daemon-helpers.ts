@@ -60,6 +60,11 @@ export function daemonLaunchAgentPlistHasDirectBypass(plist: string): boolean {
   return /<key>SWIZ_DIRECT<\/key>\s*<string>\s*1\s*<\/string>/.test(plist)
 }
 
+/** True when a plist from an older version still restarts the daemon on source edits. */
+export function daemonLaunchAgentPlistHasWatcher(plist: string): boolean {
+  return /\s--watch\s|<key>WatchPaths<\/key>/.test(plist)
+}
+
 export function daemonLaunchAgentPlistHasOpenRouterApiKey(plist: string): boolean {
   const keyPattern = new RegExp(
     `<key>${DAEMON_OPENROUTER_API_KEY_ENV}</key>\\s*<string>([\\s\\S]*?)</string>`

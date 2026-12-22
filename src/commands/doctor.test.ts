@@ -426,6 +426,44 @@ describe("swiz doctor", () => {
     expect(result.stdout).not.toContain("secret-doctor-key")
   }, 60_000)
 
+  // `swiz daemon restart` reuses the installed arguments, so only a reinstall
+  // removes the watchers an older version wrote (#1036).
+  test.each([
+    ["bun --watch", "run --watch", ""],
+    ["launchd WatchPaths", "run", "<key>WatchPaths</key><array><string>/repo</string></array>"],
+  ])(
+    "warns when the daemon LaunchAgent still uses %s",
+    async (_label, run, watchPaths) => {
+      const home = await createTempHome()
+      const launchAgentsDir = join(home, "Library", "LaunchAgents")
+      await mkdir(launchAgentsDir, { recursive: true })
+      await writeFile(
+        join(launchAgentsDir, "com.swiz.daemon.plist"),
+        `<plist version="1.0">
+  <dict>
+    <key>ProgramArguments</key>
+    <array><string>exec bun ${run} /repo/index.ts daemon --port 7943</string></array>
+    ${watchPaths}
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>SWIZ_DIRECT</key>
+      <string>1</string>
+      <key>OPENROUTER_API_KEY</key>
+      <string>secret-doctor-key</string>
+    </dict>
+  </dict>
+</plist>`
+      )
+
+      const result = await runDoctor(home)
+
+      expect(result.stdout).toContain("restarts on source edits")
+      expect(result.stdout).toContain("run swiz daemon --install")
+      expect(result.stdout).not.toContain("secret-doctor-key")
+    },
+    60_000
+  )
+
   // ── Missing/invalid config script detection: share one home ───────────
   // ── Config script detection + malformed settings + config sync ──────
   // These tests each need custom settings.json but are independent,
