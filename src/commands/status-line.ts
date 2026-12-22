@@ -27,6 +27,7 @@ import {
   readSwizSettings,
 } from "../settings.ts"
 import { compactSkillLabels, pluginNamesFromSkills } from "../skill-usage.ts"
+import { SKILL_WINDOW_MAX_SKILLS } from "../skill-utils.ts"
 import { findTaskStoreForSession } from "../task-roots.ts"
 import { isIncompleteTaskStatus } from "../tasks/task-recovery.ts"
 import { readTasksAcrossStores } from "../tasks/task-repository.ts"
@@ -1268,8 +1269,10 @@ function buildModeSeg(
 /** Max distinct plugins or skills printed inline before collapsing into an overflow indicator. */
 const MAX_ACTIVE_NAMES = 6
 
-function renderCappedNames(names: string[], color: string): string {
-  const shown = names.slice(0, MAX_ACTIVE_NAMES).map((name) => `${color}${name}${R}`)
+function renderCappedNames(names: string[], color: string, activeCount = names.length): string {
+  const shown = names
+    .slice(0, MAX_ACTIVE_NAMES)
+    .map((name, index) => `${index < activeCount ? color : DIM}${name}${R}`)
   const overflow = names.length - shown.length
   if (overflow > 0) shown.push(`${DIM}⋯${R}${color}+${overflow}${R}`)
   return shown.join(" ")
@@ -1280,9 +1283,17 @@ export function formatActivePluginsSegment(skills: string[] | null | undefined):
   return renderCappedNames(pluginNamesFromSkills(skills ?? []), "\x1b[94m")
 }
 
+/** Newest first. Skills too old to satisfy a gate are dimmed: they need reading again. */
 export function formatActiveSkillsSegment(skills: string[] | null | undefined): string {
-  const labels = compactSkillLabels(skills ?? []).map((skill) => `/${skill}`)
-  return renderCappedNames(labels, "\x1b[95m")
+  const labels = compactSkillLabels(skills ?? [])
+  const baseNames = labels.map((label) => label.split(":").pop()!)
+  const active = new Set([...new Set(baseNames)].slice(0, SKILL_WINDOW_MAX_SKILLS))
+  const firstInactive = baseNames.findIndex((name) => !active.has(name))
+  return renderCappedNames(
+    labels.map((skill) => `/${skill}`),
+    "\x1b[95m",
+    firstInactive === -1 ? labels.length : firstInactive
+  )
 }
 
 function buildLine3(options: {

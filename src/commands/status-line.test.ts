@@ -828,6 +828,14 @@ describe("formatGitHubCiSegment", () => {
 })
 
 describe("formatActiveSkillsSegment", () => {
+  it("dims skills beyond the three that still satisfy gates", () => {
+    const active = "\x1b[95m"
+    const dim = "\x1b[2m"
+    const seg = formatActiveSkillsSegment(["push", "commit", "qa", "test"])
+    for (const name of ["push", "commit", "qa"]) expect(seg).toContain(`${active}/${name}`)
+    expect(seg).toContain(`${dim}/test`)
+  })
+
   it("returns empty string when skills are null, undefined or empty", () => {
     expect(formatActiveSkillsSegment(null)).toBe("")
     expect(formatActiveSkillsSegment(undefined)).toBe("")
