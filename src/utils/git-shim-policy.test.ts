@@ -7,7 +7,7 @@ import { resolveProjectIdentity } from "../project-identity.ts"
 import { swizPushCooldownSentinelPath } from "../temp-paths.ts"
 import { inspectOutgoingPush } from "./git-push-policy.ts"
 import { gitAt } from "./git-worktree-state.ts"
-import { useTempDir } from "./test-utils.ts"
+import { acquireEnvLock, releaseEnvLockFn, useTempDir } from "./test-utils.ts"
 
 const tmp = useTempDir("swiz-git-policy-")
 const shim = resolve(import.meta.dir, "../../hooks/shim.sh")
@@ -222,11 +222,13 @@ describe("outgoing history", () => {
   // These checks run in-process, so keep the developer's own size limits out of them.
   const originalHome = process.env.HOME
   beforeEach(async () => {
+    await acquireEnvLock()
     process.env.HOME = await tmp.create()
   })
   afterEach(() => {
     if (originalHome === undefined) delete process.env.HOME
     else process.env.HOME = originalHome
+    releaseEnvLockFn()
   })
   test("blocks a temporary commit without a transcript or upstream", async () => {
     const { repo, push, bare, save } = await remoteFixture("/bin/bash")
