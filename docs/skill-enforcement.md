@@ -76,7 +76,11 @@ one-shot blocks rather than unbypassable requirements.
 
 The central gate also fails open when the required skill is not installed or no transcript
 path is available. A valid invocation must otherwise fall inside the configured recency
-window (`skillRecencyMaxTurns` and `skillRecencyMaxAgeMinutes`).
+window (`skillRecencyMaxTurns` and `skillRecencyMaxAgeMinutes`). Tool results count as turns, so an
+invocation in the last 10 minutes always counts too, or for `skillRecencyMaxAgeMinutes` if shorter.
+
+Hooks that relax while a skill is active use a tighter window: at most 30 turns, with no
+10-minute minimum. Compaction resets both windows.
 
 ### Specialized file and PR-comment gates
 

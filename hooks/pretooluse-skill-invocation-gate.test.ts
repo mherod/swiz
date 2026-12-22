@@ -337,15 +337,21 @@ describe("pretooluse-skill-invocation-gate", () => {
     expect(
       (result as { hookSpecificOutput?: { permissionDecisionReason?: string } }).hookSpecificOutput
         ?.permissionDecisionReason
-    ).toContain("last 30 turns and last 20 minutes")
+    ).toContain("last 100 turns and last 20 minutes, or any in the last 10 minutes")
   })
 
-  it("blocks gh pr create when pr-open is outside the last thirty turns", async () => {
+  it.each([
+    { minutesAgo: 9, decision: "allow" },
+    { minutesAgo: 15, decision: "deny" },
+  ])("decides $decision for pr-open used $minutesAgo minutes and 101 turns ago", async ({
+    minutesAgo,
+    decision,
+  }) => {
+    const usedAt = Date.now() - minutesAgo * 60_000
     const result = await runPrOpenGateSubprocess([
-      assistantLine([{ type: "tool_use", name: "Skill", input: { skill: "pr-open" } }]),
-      // Thirty-one user/assistant turn pairs push the window past the Skill call.
-      // Turns count user messages now, not raw JSONL lines.
-      ...Array.from({ length: 31 }, (_, index) => [
+      assistantLine([{ type: "tool_use", name: "Skill", input: { skill: "pr-open" } }], usedAt),
+      // Push the call past the turn limit; only the ten-minute minimum can still allow it.
+      ...Array.from({ length: 101 }, (_, index) => [
         JSON.stringify({
           timestamp: new Date(Date.now() - 60_000 + index * 100).toISOString(),
           type: "user",
@@ -358,7 +364,7 @@ describe("pretooluse-skill-invocation-gate", () => {
     expect(
       (result as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput
         ?.permissionDecision
-    ).toBe("deny")
+    ).toBe(decision)
   })
 
   async function runPrMergeGateSubprocess(

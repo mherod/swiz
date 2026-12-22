@@ -553,11 +553,11 @@ export const SETTINGS_REGISTRY: SettingDef[] = [
     ],
     kind: "numeric",
     scopes: ["global", "project"],
-    default: 30,
+    default: 100,
     docs: {
       description: "Max session turns to look back when checking skill recency gates",
       effectExplanation:
-        "Controls how far back skill-invocation gates scan for recent skill usage. Higher values mean gates stay satisfied longer into a session.",
+        "Controls how far back skill-invocation gates scan for recent skill usage. Tool results count as turns. Skills used in the last 10 minutes always count. Higher values mean gates stay satisfied longer into a session.",
       valuePlaceholder: "turns",
     },
   },

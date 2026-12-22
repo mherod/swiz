@@ -34,7 +34,11 @@ import {
   type SwizToolHook,
 } from "../src/SwizHook.ts"
 import { toolHookInputSchema } from "../src/schemas.ts"
-import { resolveSkillRecencyOptions, wasEditUnblockSkillRecentlyUsed } from "../src/skill-utils.ts"
+import {
+  activeSkillWindow,
+  resolveSkillRecencyOptions,
+  wasEditUnblockSkillRecentlyUsed,
+} from "../src/skill-utils.ts"
 import { resolveSessionLines } from "../src/utils/transcript.ts"
 
 function describeAction(toolName: string, key: string): string {
@@ -80,7 +84,10 @@ async function shouldStandDown(
   if (level !== "red" && level !== "cooldown") return false
   const cwd = (input as { cwd?: string }).cwd ?? process.cwd()
   const { recencyOptions } = await resolveSkillRecencyOptions(cwd)
-  return await wasEditUnblockSkillRecentlyUsed(input as Record<string, unknown>, recencyOptions)
+  return await wasEditUnblockSkillRecentlyUsed(
+    input as Record<string, unknown>,
+    activeSkillWindow(recencyOptions)
+  )
 }
 
 function outputForAssessment(assessment: ReturnType<typeof evaluateInfraction>): SwizHookOutput {

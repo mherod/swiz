@@ -2,6 +2,7 @@ import { z } from "zod"
 import { type JsonLike, type ToolHookInput, toolHookInputSchema } from "./schemas.ts"
 import { collapseSkillAliases } from "./skill-usage.ts"
 import {
+  activeSkillWindow,
   formatCurrentSessionUsageWindow,
   formatSkillFileReadFallback,
   getRecentlyInvokedSkillsForCurrentSession,
@@ -49,10 +50,9 @@ const activeSkillsEnrichmentSchema = z.looseObject({
 
 type ActiveSkillsEnrichment = z.infer<typeof activeSkillsEnrichmentSchema>
 
-function recencyFromEffectiveSettings(input: ToolHookInput): {
-  recencyOptions: { maxTurns: number; maxAgeMs: number }
-  windowText: string
-} | null {
+function recencyFromEffectiveSettings(
+  input: ToolHookInput
+): { maxTurns: number; maxAgeMs: number } | null {
   const parsed = activeSkillsEnrichmentSchema.safeParse(input)
   const effective = parsed.success ? parsed.data._effectiveSettings : undefined
   const maxTurns = effective?.skillRecencyMaxTurns
@@ -67,8 +67,7 @@ function recencyFromEffectiveSettings(input: ToolHookInput): {
   ) {
     return null
   }
-  const recencyOptions = { maxTurns, maxAgeMs: maxAgeMinutes * 60 * 1000 }
-  return { recencyOptions, windowText: formatCurrentSessionUsageWindow(recencyOptions) }
+  return { maxTurns, maxAgeMs: maxAgeMinutes * 60 * 1000 }
 }
 
 function hasEnrichmentData(enriched: ActiveSkillsEnrichment): boolean {
@@ -211,8 +210,11 @@ async function resolveActiveSkillsContextUncached(
   try {
     const hookInput: ToolHookInput = toolHookInputSchema.parse(input)
     const cwd = hookInput.cwd ?? process.cwd()
-    const { recencyOptions, windowText } =
-      recencyFromEffectiveSettings(hookInput) ?? (await resolveSkillRecencyOptions(cwd))
+    const recencyOptions = activeSkillWindow(
+      recencyFromEffectiveSettings(hookInput) ??
+        (await resolveSkillRecencyOptions(cwd)).recencyOptions
+    )
+    const windowText = formatCurrentSessionUsageWindow(recencyOptions)
     const skills = await getRecentlyInvokedSkillsForCurrentSession(hookInput, recencyOptions)
     if (skills.length === 0) return null
     const skillFiles = includeVerifiedSkillPaths

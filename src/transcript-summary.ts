@@ -95,6 +95,8 @@ export const CURRENT_SESSION_USAGE_MAX_AGE_MS = 20 * 60 * 1000
 export interface CurrentSessionUsageRecencyOptions {
   maxTurns?: number
   maxAgeMs?: number
+  /** Events this recent always count, however many turns have passed. Off by default. */
+  minAgeMs?: number
   nowMs?: number
 }
 
@@ -799,9 +801,9 @@ export function collectCurrentSessionUsageEvents(
         const entry = tryParseJsonLine(line) as
           | { type?: string; payload?: { type?: string } }
           | undefined
-        // Treat each user/human message as a new turn so the turn-based recency
-        // window means "last N user turns" rather than "last N raw JSONL lines"
-        // (attachments, ai-title, and queue-operation entries shouldn't burn turns).
+        // Count user/human entries as turns, not raw JSONL lines (attachments, ai-title,
+        // and queue-operation entries shouldn't burn turns). Hosts also log every tool
+        // result as a user entry, so in practice a turn is closer to one tool call.
         if (isUserTurnEntry(entry)) turnIndex++
         events.push(...collectUsageEventsForEntry(entry, turnIndex))
       }
@@ -837,6 +839,7 @@ function resolveUsageRecencyOptions(
   return {
     maxTurns: options.maxTurns ?? CURRENT_SESSION_USAGE_MAX_TURNS,
     maxAgeMs: options.maxAgeMs ?? CURRENT_SESSION_USAGE_MAX_AGE_MS,
+    minAgeMs: options.minAgeMs ?? 0,
     nowMs: options.nowMs ?? Date.now(),
   }
 }
@@ -871,12 +874,13 @@ function filterRecentUsageEvents(
   lastTurnIndex: number,
   options: CurrentSessionUsageRecencyOptions = {}
 ): CurrentSessionUsageEvent[] {
-  const { maxTurns, maxAgeMs, nowMs } = resolveUsageRecencyOptions(options)
+  const { maxTurns, maxAgeMs, minAgeMs, nowMs } = resolveUsageRecencyOptions(options)
   const firstAllowedTurnIndex = Math.max(0, lastTurnIndex - maxTurns + 1)
   return events.filter(
     (event) =>
-      event.turnIndex >= firstAllowedTurnIndex &&
-      isTimestampWithinWindow(event.timestamp, nowMs, maxAgeMs)
+      (event.turnIndex >= firstAllowedTurnIndex &&
+        isTimestampWithinWindow(event.timestamp, nowMs, maxAgeMs)) ||
+      (minAgeMs > 0 && isTimestampWithinWindow(event.timestamp, nowMs, minAgeMs))
   )
 }
 
@@ -1286,8 +1290,11 @@ export function hasAgentDirectlyReadOrInvokedSkill(
 export function formatCurrentSessionUsageWindow(
   options: CurrentSessionUsageRecencyOptions = {}
 ): string {
-  const { maxTurns, maxAgeMs } = resolveUsageRecencyOptions(options)
-  return `last ${maxTurns} turns and last ${Math.floor(maxAgeMs / 60000)} minutes`
+  const { maxTurns, maxAgeMs, minAgeMs } = resolveUsageRecencyOptions(options)
+  const window = `last ${maxTurns} turns and last ${Math.floor(maxAgeMs / 60000)} minutes`
+  return minAgeMs > 0
+    ? `${window}, or any in the last ${Math.floor(minAgeMs / 60000)} minutes`
+    : window
 }
 
 export function parseTranscriptSummary(jsonlText: string): TranscriptSummary {

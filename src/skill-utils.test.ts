@@ -20,7 +20,9 @@ import {
   formatCurrentSessionUsageWindow,
   formatSkillReferenceForAgent,
   getAgentsSkillDir,
+  getRecentlyInvokedSkillsForCurrentSession,
   getSkillToolAvailabilityWarning,
+  hasActiveSkillForHookPayload,
   isAnySkillRecentlyActive,
   isSkillCandidateDir,
   parseFrontmatterField,
@@ -58,6 +60,7 @@ describe("resolveSkillRecencyOptions", () => {
       expect(result.recencyOptions).toEqual({
         maxTurns: DEFAULT_SKILL_RECENCY_MAX_TURNS,
         maxAgeMs: DEFAULT_SKILL_RECENCY_MAX_AGE_MINUTES * 60_000,
+        minAgeMs: 10 * 60_000,
       })
       expect(result.windowText).toBe(formatCurrentSessionUsageWindow(result.recencyOptions))
     } finally {
@@ -84,8 +87,42 @@ describe("resolveSkillRecencyOptions", () => {
     expect(result.recencyOptions).toEqual({
       maxTurns: 12,
       maxAgeMs: 7 * 60_000,
+      minAgeMs: 7 * 60_000,
     })
     expect(result.windowText).toBe(formatCurrentSessionUsageWindow(result.recencyOptions))
+  })
+
+  test("keeps gates satisfied through a burst of tool calls without extending active skills", async () => {
+    const cwd = await createTempDir()
+    const transcript = async (skillAgeMinutes: number, toolCalls: number) => {
+      const entry = (type: string, content: object, ageMinutes: number) =>
+        JSON.stringify({
+          type,
+          timestamp: new Date(Date.now() - ageMinutes * 60_000).toISOString(),
+          message: { role: type, content: [content] },
+        })
+      const burst = Array.from({ length: toolCalls }, () => [
+        entry("user", { type: "tool_result" }, 0),
+        entry("assistant", { type: "tool_use", name: "Bash", input: { command: "ls" } }, 0),
+      ]).flat()
+      const skill = { type: "tool_use", name: "Skill", input: { skill: "commit" } }
+      const path = join(cwd, `${skillAgeMinutes}-${toolCalls}.jsonl`)
+      await Bun.write(path, [entry("assistant", skill, skillAgeMinutes), ...burst].join("\n"))
+      return path
+    }
+    const { recencyOptions } = await resolveSkillRecencyOptions(cwd)
+    const limits = { ...recencyOptions, maxTurns: 100, maxAgeMs: 20 * 60_000 }
+    const satisfies = async (path: string) =>
+      (await getRecentlyInvokedSkillsForCurrentSession(path, limits)).includes("commit")
+
+    expect(await satisfies(await transcript(9, 150))).toBe(true)
+    expect(await satisfies(await transcript(15, 60))).toBe(true)
+    expect(await satisfies(await transcript(15, 150))).toBe(false)
+    expect(await satisfies(await transcript(25, 5))).toBe(false)
+
+    expect(await hasActiveSkillForHookPayload(await transcript(1, 20), cwd)).toBe(true)
+    expect(await hasActiveSkillForHookPayload(await transcript(1, 60), cwd)).toBe(false)
+    expect(await isAnySkillRecentlyActive(await transcript(2, 60), cwd)).toBe(false)
   })
 })
 

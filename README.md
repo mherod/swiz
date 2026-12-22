@@ -528,7 +528,7 @@ With both `allow-worktrees` and trunk mode enabled, the PreToolUse hook and shel
 | `prAgeGateMinutes` / `pr-age-gate` | `10` | No | global | Minimum PR age before merge | `15` |
 | `pushCooldownMinutes` / `push-cooldown-minutes` | `0` | No | global | Minimum interval between pushes in minutes. Zero uses 60 seconds. | `1` |
 | `taskDurationWarningMinutes` / `task-duration-warning-minutes` | `10` | No | global, project | Warn when an in-progress task runs too long | `20` |
-| `skillRecencyMaxTurns` / `skill-recency-max-turns` | `30` | No | global, project | Maximum turns searched for recent skill usage | `40` |
+| `skillRecencyMaxTurns` / `skill-recency-max-turns` | `100` | No | global, project | Maximum turns (tool results count) searched for recent skill usage; skills used in the last 10 minutes always count | `150` |
 | `skillRecencyMaxAgeMinutes` / `skill-recency-max-age-minutes` | `20` | No | global, project | Maximum age searched for recent skill usage | `30` |
 | `narratorSpeed` / `narrator-speed` | `0` | No | global | Narrator words per minute; `0` uses the system rate | `180` |
 | `memoryLineThreshold` / `memory-line-threshold` | `1400` | No | global, project | Memory-file line warning threshold | `1200` |

@@ -594,6 +594,23 @@ export function clearSkillRecencyMemoCache(): void {
   skillRecencyMemoCache.clear()
 }
 
+/** A skill used this recently satisfies skill gates, however many tool calls followed it. */
+const SKILL_GATE_MIN_AGE_MS = 10 * 60 * 1000
+const ACTIVE_SKILL_MAX_TURNS = 30
+
+/**
+ * Narrow the gate window to skills that are still running. An active skill relaxes other hooks,
+ * so this stays short: widening the gate window must not switch unrelated safeguards off for longer.
+ */
+export function activeSkillWindow(
+  options: Pick<CurrentSessionUsageRecencyOptions, "maxTurns" | "maxAgeMs">
+): CurrentSessionUsageRecencyOptions {
+  return {
+    maxTurns: Math.min(options.maxTurns ?? ACTIVE_SKILL_MAX_TURNS, ACTIVE_SKILL_MAX_TURNS),
+    maxAgeMs: options.maxAgeMs,
+  }
+}
+
 /**
  * Resolve the project-configurable skill-recency window (turns + max age) and its
  * human-readable text in one call. Replaces the per-gate `resolveNumericSetting`
@@ -615,6 +632,7 @@ export async function resolveSkillRecencyOptions(
   const recencyOptions: CurrentSessionUsageRecencyOptions = {
     maxTurns,
     maxAgeMs: maxAgeMinutes * 60 * 1000,
+    minAgeMs: Math.min(SKILL_GATE_MIN_AGE_MS, maxAgeMinutes * 60 * 1000),
   }
   const result = { recencyOptions, windowText: formatCurrentSessionUsageWindow(recencyOptions) }
 
@@ -719,7 +737,10 @@ export async function hasActiveSkillForHookPayload(
     const sourceCwd = typeof source === "object" && typeof source.cwd === "string" ? source.cwd : ""
     const resolvedCwd = cwd ?? sourceCwd
     const { recencyOptions } = await resolveSkillRecencyOptions(resolvedCwd)
-    const skills = await getRecentSkillsUsedForCurrentSession(source, recencyOptions)
+    const skills = await getRecentSkillsUsedForCurrentSession(
+      source,
+      activeSkillWindow(recencyOptions)
+    )
     return skills.length > 0
   } catch {
     return false
@@ -752,7 +773,10 @@ export async function isAnySkillRecentlyActive(
     }
 
     const { recencyOptions } = await resolveSkillRecencyOptions(cwd)
-    const skills = await getRecentlyInvokedSkillsForCurrentSession(source, recencyOptions)
+    const skills = await getRecentlyInvokedSkillsForCurrentSession(
+      source,
+      activeSkillWindow(recencyOptions)
+    )
     const active = skills.length > 0
 
     if (keyInfo) {
