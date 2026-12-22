@@ -1507,6 +1507,17 @@ describe("collaborationMode settings", () => {
     expect(settings.statusLineSegments).toEqual([...ALL_STATUS_LINE_SEGMENTS])
   })
 
+  test("upgrades pre-plugins default statusLineSegments to include plugins", async () => {
+    const home = await createTempHome()
+    const configDir = join(home, ".swiz")
+    await mkdir(configDir, { recursive: true })
+    const statusLineSegments = ALL_STATUS_LINE_SEGMENTS.filter((segment) => segment !== "plugins")
+    await writeFile(join(configDir, "settings.json"), JSON.stringify({ statusLineSegments }))
+
+    const settings = await readSwizSettings({ home })
+    expect(settings.statusLineSegments).toEqual([...ALL_STATUS_LINE_SEGMENTS])
+  })
+
   test("preserves custom statusLineSegments without forced state", async () => {
     const home = await createTempHome()
     const configDir = join(home, ".swiz")

@@ -130,6 +130,25 @@ const PRE_OWNERS_DEFAULT_STATUS_LINE_SEGMENTS: readonly StatusLineSegment[] = [
   "time",
 ]
 
+const PRE_PLUGINS_DEFAULT_STATUS_LINE_SEGMENTS: readonly StatusLineSegment[] = [
+  "repo",
+  "git",
+  "pr",
+  "model",
+  "ctx",
+  "state",
+  "tasks",
+  "skills",
+  "backlog",
+  "checks",
+  "reads",
+  "owners",
+  "metrics",
+  "mode",
+  "flags",
+  "time",
+]
+
 /**
  * DEFAULT_SETTINGS is derived from SETTINGS_REGISTRY defaults.
  * Non-registry fields (statusLineSegments, sessions) are added here.
@@ -214,6 +233,7 @@ const LEGACY_DEFAULT_SEGMENT_SETS = [
   PRE_CHECKS_DEFAULT_STATUS_LINE_SEGMENTS,
   PRE_READS_DEFAULT_STATUS_LINE_SEGMENTS,
   PRE_OWNERS_DEFAULT_STATUS_LINE_SEGMENTS,
+  PRE_PLUGINS_DEFAULT_STATUS_LINE_SEGMENTS,
 ] as const
 
 function isAnyLegacyDefault(segments: readonly StatusLineSegment[]): boolean {

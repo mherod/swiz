@@ -865,6 +865,46 @@ describe("active skills rendering", () => {
     expect(out).toContain("/fix-tests")
   })
 
+  it("shows owning plugins once, ahead of the short skill names", () => {
+    const render = (activeSegments: string[]) =>
+      Bun.stripANSI(
+        renderStatusLineFromSnapshot({
+          input: { model: { display_name: "claude-haiku" } },
+          snapshot: {
+            ...baseSnapshotForSkills,
+            activeSegments,
+            activeSkills: [
+              "plugg-core:plugg-platform",
+              "plugg-platform",
+              "plugg-core:other",
+              "commit",
+            ],
+          },
+          ctxPct: 0,
+          ctxTokens: 0,
+          ctxStats: null,
+          timeOffset: 0,
+        })
+      )
+    expect(render(["plugins", "skills"])).toContain(
+      "plugins plugg-core │ skills /plugg-platform /other /commit"
+    )
+    expect(render(["skills"])).not.toContain("plugins")
+  })
+
+  it("omits the plugins segment when no active skill belongs to a plugin", () => {
+    const out = renderStatusLineFromSnapshot({
+      input: { model: { display_name: "claude-haiku" } },
+      snapshot: { ...baseSnapshotForSkills, activeSkills: ["commit"] },
+      ctxPct: 0,
+      ctxTokens: 0,
+      ctxStats: null,
+      timeOffset: 0,
+    })
+    expect(out).toContain("/commit")
+    expect(out).not.toContain("plugins")
+  })
+
   it("suppresses skills when segment is disabled", () => {
     const out = renderStatusLineFromSnapshot({
       input: { model: { display_name: "claude-haiku" } },

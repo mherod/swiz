@@ -176,6 +176,7 @@ export const ALL_STATUS_LINE_SEGMENTS = [
   "ctx",
   "state",
   "tasks",
+  "plugins",
   "skills",
   "backlog",
   "checks",

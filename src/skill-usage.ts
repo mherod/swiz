@@ -39,12 +39,15 @@ const SWIZ_SKILL_MANAGEMENT_FLAG_RE =
 const SKILL_NAME_RE = /^[a-z][a-z0-9-]*$/
 
 const COMMAND_NAME_RE = /<command-name>([a-z][a-z0-9-]*)<\/command-name>/g
-const QUEUED_SKILL_PROMPT_RE = /^\s*[/$]([a-z][a-z0-9-]*)\b/
+const QUEUED_SKILL_PROMPT_RE = /^\s*[/$]([a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)?)\b/
 const CODEX_ATTACHED_SKILL_LINK_RE = /\[\$([a-z][a-z0-9-]*)\]\(\s*<?([^\n)>]+SKILL\.md)>?\s*\)/gi
 const CODEX_INJECTED_SKILL_RE =
   /<skill>\s*<name>\s*([a-z][a-z0-9-]*)\s*<\/name>\s*<path>\s*([^<]+SKILL\.md)\s*<\/path>/gi
 const SKILL_DIR_BANNER_RE =
-  /Base directory for this skill:\s*\S*?[\\/]skills[\\/]([a-z][a-z0-9-]*)\b/g
+  /Base directory for this skill:\s*(\S*?)[\\/]skills[\\/]([a-z][a-z0-9-]*)\b/g
+/** Owning plugin of a skills root: cache/<marketplace>/<plugin>/<version> or synced/<id>/<plugin>~g<N>. */
+const PLUGIN_ROOT_RE =
+  /[\\/]plugins[\\/](?:cache[\\/][^\\/]+[\\/]([^\\/]+)[\\/][^\\/]+|synced[\\/][^\\/]+[\\/]([^\\/]+?)(?:~g\d+)?)$/
 const SKILL_BASE_DIR_RE = /^Base directory for this skill:\s*(.+)$/im
 const SKILL_BASE_DIR_START_RE = /^\s*Base directory for this skill:/i
 const SKILL_CONTENT_HEAD_RE = /^SKILL CONTENT\s+(\S+)/im
@@ -61,8 +64,8 @@ function bareSkillName(skill: string): string {
 /**
  * Drop repeats, including the bare name of a plugin skill already listed as `plugin:skill`.
  * One plugin invocation is detected under both names: the Skill tool input carries the
- * prefix and the activation banner's directory does not. For presentation only — gates
- * match on bare names, so detection must keep reporting both.
+ * prefix and the activation banner's skill directory does not. For presentation only —
+ * gates match on bare names, so detection must keep reporting both.
  */
 export function collapseSkillAliases(skills: readonly string[]): string[] {
   const unique = [...new Set(skills)]
@@ -78,6 +81,12 @@ export function compactSkillLabels(skills: readonly string[]): string[] {
     const bare = bareNames[i]!
     return bareNames.indexOf(bare) === bareNames.lastIndexOf(bare) ? bare : skill
   })
+}
+
+/** Plugins that own the given skills, in first-use order. */
+export function pluginNamesFromSkills(skills: readonly string[]): string[] {
+  const owned = skills.filter((s) => s.includes(":"))
+  return [...new Set(owned.map((s) => s.slice(0, s.indexOf(":"))))]
 }
 
 function extractSkillNamesFromSkillMdPathText(
@@ -202,7 +211,12 @@ function extractSkillNamesFromActivationBanner(text: string): string[] {
   if (!text) return []
   const skills: string[] = []
   for (const match of text.matchAll(SKILL_DIR_BANNER_RE)) {
-    if (match[1]) skills.push(match[1])
+    const skill = match[2]
+    if (!skill) continue
+    const pluginRoot = PLUGIN_ROOT_RE.exec(match[1] ?? "")
+    const plugin = pluginRoot?.[1] ?? pluginRoot?.[2]
+    if (plugin) skills.push(`${plugin}:${skill}`)
+    skills.push(skill)
   }
   return skills
 }

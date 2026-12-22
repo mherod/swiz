@@ -26,7 +26,7 @@ import {
   readProjectState,
   readSwizSettings,
 } from "../settings.ts"
-import { compactSkillLabels } from "../skill-usage.ts"
+import { compactSkillLabels, pluginNamesFromSkills } from "../skill-usage.ts"
 import { getRecentlyInvokedSkillsForCurrentSession } from "../skill-utils.ts"
 import { findTaskStoreForSession } from "../task-roots.ts"
 import { isIncompleteTaskStatus } from "../tasks/task-recovery.ts"
@@ -1251,19 +1251,24 @@ function buildModeSeg(
   return [agentTag, vimTag].filter(Boolean).join(" ")
 }
 
-/** Max distinct skills printed inline before collapsing into an overflow indicator. */
-const MAX_ACTIVE_SKILLS = 6
+/** Max distinct plugins or skills printed inline before collapsing into an overflow indicator. */
+const MAX_ACTIVE_NAMES = 6
+
+function renderCappedNames(names: string[], color: string): string {
+  const shown = names.slice(0, MAX_ACTIVE_NAMES).map((name) => `${color}${name}${R}`)
+  const overflow = names.length - shown.length
+  if (overflow > 0) shown.push(`${DIM}⋯${R}${color}+${overflow}${R}`)
+  return shown.join(" ")
+}
+
+/** Plugins that bundle the active skills, so the skill labels themselves can stay short. */
+export function formatActivePluginsSegment(skills: string[] | null | undefined): string {
+  return renderCappedNames(pluginNamesFromSkills(skills ?? []), "\x1b[94m")
+}
 
 export function formatActiveSkillsSegment(skills: string[] | null | undefined): string {
-  if (!skills || skills.length === 0) return ""
-  const uniqueSkills = compactSkillLabels(skills)
-  if (uniqueSkills.length <= MAX_ACTIVE_SKILLS) {
-    return uniqueSkills.map((s) => `\x1b[95m/${s}${R}`).join(" ")
-  }
-  const shown = uniqueSkills.slice(0, MAX_ACTIVE_SKILLS)
-  const overflow = uniqueSkills.length - MAX_ACTIVE_SKILLS
-  const shownStr = shown.map((s) => `\x1b[95m/${s}${R}`).join(" ")
-  return `${shownStr} ${DIM}⋯${R}\x1b[95m+${overflow}${R}`
+  const labels = compactSkillLabels(skills ?? []).map((skill) => `/${skill}`)
+  return renderCappedNames(labels, "\x1b[95m")
 }
 
 function buildLine3(options: {
@@ -1285,6 +1290,7 @@ function buildLine3(options: {
     snapshot.complianceDurationLabel,
     snapshot.complianceDurationSeconds
   )
+  const pluginsSeg = formatActivePluginsSegment(activeSkills)
   const skillsSeg = formatActiveSkillsSegment(activeSkills)
   const steersSeg = formatQueuedSteersSegment(snapshot.queuedSteers)
   const checksSeg = formatExecStatsSegment(snapshot.execStats)
@@ -1295,6 +1301,7 @@ function buildLine3(options: {
   return joinGroups([
     labeledSegment(seg("state"), "state", stateSeg),
     labeledSegment(seg("tasks"), "tasks", taskSeg),
+    labeledSegment(seg("plugins"), "plugins", pluginsSeg),
     labeledSegment(seg("skills"), "skills", skillsSeg),
     labeledSegment(seg("steers"), "steers", steersSeg),
     labeledSegment(seg("backlog"), "backlog", ghCountSeg),

@@ -77,6 +77,25 @@ describe("skill usage detection", () => {
     expect(extractSkillNameFromSlashPrompt("$refine-issue 123")).toBe("refine-issue")
   })
 
+  it("resolves the owning plugin from the activation banner path", () => {
+    const banner = (path: string) =>
+      extractSkillNamesFromUserText(`Base directory for this skill: ${path}`)
+    expect(
+      banner("/Users/me/.claude/plugins/synced/a1_b2/plugg-core~g2/skills/plugg-platform")
+    ).toEqual(["plugg-core:plugg-platform", "plugg-platform"])
+    expect(banner("/Users/me/.claude/plugins/cache/openai-codex/codex/1.0.6/skills/setup")).toEqual(
+      ["codex:setup", "setup"]
+    )
+    expect(banner("/Users/me/.claude/skills/commit")).toEqual(["commit"])
+  })
+
+  it("keeps the plugin prefix of a typed slash command", () => {
+    expect(extractSkillNameFromSlashPrompt("/plugg-core:plugg-platform check")).toBe(
+      "plugg-core:plugg-platform"
+    )
+    expect(extractSkillNameFromSlashPrompt("/commit: now")).toBe("commit")
+  })
+
   it("extracts explicitly attached Codex skills from user text", () => {
     expect(
       extractSkillNamesFromUserText(
