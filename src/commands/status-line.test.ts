@@ -86,6 +86,27 @@ describe("warm session status snapshots", () => {
     expect(await getRecentlyInvokedSkillsForCurrentSession(path)).toEqual([])
   })
 
+  it("keeps recent skills visible through a burst of tool calls", async () => {
+    const path = join(makeTempProject(), "session.jsonl")
+    const timestamp = new Date().toISOString()
+    const toolUse = (name: string, input: object) => ({
+      type: "assistant",
+      timestamp,
+      message: { role: "assistant", content: [{ type: "tool_use", name, input }] },
+    })
+    // Hosts log each tool result as a user entry, which the gates' turn limit counts.
+    const burst = Array.from({ length: 40 }, () => [
+      { type: "user", timestamp, message: { role: "user", content: [{ type: "tool_result" }] } },
+      toolUse("Bash", { command: "ls" }),
+    ]).flat()
+    const skills = ["push", "commit", "push"].map((skill) => toolUse("Skill", { skill }))
+    const lines = [...skills, ...burst]
+    await Bun.write(path, lines.map((line) => JSON.stringify(line)).join("\n"))
+    // Newest first, so the capped segment hides the oldest.
+    expect(await readDisplayedSkills(path)).toEqual(["push", "commit"])
+    expect(await getRecentlyInvokedSkillsForCurrentSession(path)).toEqual([])
+  })
+
   it("uses a cached infraction level without rereading the transcript", async () => {
     let reads = 0
     const wantedLevel = await computeWantedLevel(

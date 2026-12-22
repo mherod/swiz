@@ -111,12 +111,15 @@ interface SessionStatusSnapshotDependencies {
 }
 
 /**
- * Skills used recently, for display only. Hosts carry invoked skills across compaction, so this
+ * Skills used recently, newest first, for display only. Hosts carry invoked skills across compaction, so this
  * reads past the boundary. Skill gates deliberately do not: they want the skill loaded again.
+ * Only age limits the list, because tool results count as turns and a busy session makes dozens.
  */
 export async function readDisplayedSkills(transcriptPath: string): Promise<string[]> {
-  const events = filterRecentCurrentSessionUsageEvents(await readAllTranscriptLines(transcriptPath))
-  return [...new Set(events.filter((e) => e.kind === "skill").map((e) => e.value))]
+  const lines = await readAllTranscriptLines(transcriptPath)
+  const events = filterRecentCurrentSessionUsageEvents(lines, { maxTurns: Infinity })
+  const skills = events.filter((e) => e.kind === "skill").map((e) => e.value)
+  return [...new Set(skills.reverse())]
 }
 
 const DEFAULT_SESSION_STATUS_DEPENDENCIES: SessionStatusSnapshotDependencies = {
