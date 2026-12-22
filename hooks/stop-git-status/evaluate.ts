@@ -47,10 +47,10 @@ async function checkPushCooldownOrInFlight(input: StopHookInput): Promise<SwizHo
   if (!hasUncommitted && ahead > 0 && behind === 0) {
     if (await detectBackgroundPush(cwd)) {
       return blockStopObj(
-        "A `git push` is currently running in the background.\n\n" +
-          "Wait for it to complete before stopping. " +
-          "Check the background task output with `TaskOutput <task-id>` to verify it succeeded, " +
-          "then try stopping again."
+        "A `git push` is currently running in the background for this repository.\n\n" +
+          "Wait for it to complete before stopping. If you started it, read its output. " +
+          "If another session did, run `git status -sb` once it ends to see whether your " +
+          "commits were pushed. Then try stopping again."
       )
     }
     if (await isPushCooldownActive(sessionId, cwd, branch, pushCooldownMinutes)) {

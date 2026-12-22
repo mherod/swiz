@@ -49,9 +49,9 @@ function collectAncestors(parentMap: ParentMap, startPpid: number): Set<number> 
 function checkLsofForRepoPush(lsofOut: string, gitRoot: string): boolean {
   if (!gitRoot) return false
   for (const line of lsofOut.split("\n")) {
-    if (line.startsWith("n") && line.slice(1).startsWith(gitRoot)) {
-      return true
-    }
+    if (!line.startsWith("n")) continue
+    const cwd = line.slice(1)
+    if (cwd === gitRoot || cwd.startsWith(`${gitRoot}/`)) return true
   }
   return false
 }
@@ -84,8 +84,9 @@ export async function detectBackgroundPush(cwd: string): Promise<boolean> {
   const nonAncestorPids = pushPids.filter((pid) => !ancestors.has(pid))
   if (nonAncestorPids.length === 0) return false
 
+  // Without -a, lsof ORs its filters and lists every process's directory.
   const lsofResult = await spawnWithTimeout(
-    ["lsof", "-p", nonAncestorPids.join(","), "-d", "cwd", "-Fn"],
+    ["lsof", "-a", "-p", nonAncestorPids.join(","), "-d", "cwd", "-Fn"],
     { timeoutMs: PROC_INSPECT_TIMEOUT_MS }
   )
 
