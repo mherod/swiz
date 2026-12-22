@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test"
-import { mkdir, symlink } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { chmod, mkdir, symlink } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { useTempDir } from "./utils/test-utils.ts"
 
 const tmp = useTempDir("swiz-git-hooks-prepare-")
 const preparePath = resolve(import.meta.dir, "../scripts/git-hooks.sh")
+const events = ["pre-commit", "commit-msg", "pre-push"]
+const supportsConfigHooks = [0, 1].includes(
+  Bun.spawnSync(["git", "hook", "list", "pre-commit"], { timeout: 5000 }).exitCode
+)
 
 interface Fixture {
   cwd: string
@@ -44,11 +49,16 @@ async function createFixture(): Promise<Fixture> {
 }
 
 function prepare(fixture: Fixture) {
-  return run(["sh", "scripts/git-hooks.sh", "prepare"], fixture)
+  return run(["sh", preparePath, "prepare"], fixture)
+}
+
+async function configure(fixture: Fixture, ...args: string[]) {
+  const result = await run(["git", "config", ...args], fixture)
+  expect(result.exitCode, result.output).toBe(0)
 }
 
 describe("Git hook installation", () => {
-  test("installs all three launchers idempotently without changing hooksPath", async () => {
+  test("installs all three events idempotently without changing hooksPath", async () => {
     const fixture = await createFixture()
     const result = await prepare(fixture)
     expect(result.exitCode, result.output).toBe(0)
@@ -56,11 +66,40 @@ describe("Git hook installation", () => {
     expect((await run(["git", "config", "--get", "core.hooksPath"], fixture)).exitCode).toBe(1)
     // Replace only the fixture's dispatcher. Real Git must forward argv and propagate failure.
     await Bun.write(join(fixture.cwd, "scripts/git-hooks.sh"), 'echo "$1|$2|$#"\nexit 23\n')
-    for (const event of ["pre-commit", "commit-msg", "pre-push"]) {
+    for (const event of events) {
+      if (supportsConfigHooks) {
+        const listed = await run(["git", "hook", "list", event], fixture)
+        expect(listed.output).toBe(`swiz-${event}\n`)
+      }
       const hook = await run(["git", "hook", "run", event, "--", "two words"], fixture)
       expect(hook.exitCode, hook.output).not.toBe(0)
       expect(hook.output).toContain(`${event}|two words|2`)
     }
+  })
+
+  test("keeps existing default file hooks from running twice", async () => {
+    const fixture = await createFixture()
+    const file = join(fixture.cwd, ".git/hooks/pre-commit")
+    await Bun.write(file, '#!/bin/sh\nexec sh scripts/git-hooks.sh pre-commit "$@"\n')
+    await chmod(file, 0o755)
+    const result = await prepare(fixture)
+    expect(result.exitCode, result.output).toBe(0)
+    await Bun.write(join(fixture.cwd, "scripts/git-hooks.sh"), 'echo "swiz-$1"\n')
+    for (const event of events) {
+      const actual = await run(["git", "hook", "run", event], fixture)
+      expect(actual).toEqual({ exitCode: 0, output: `swiz-${event}\n` })
+    }
+  })
+
+  test("does not install into an ancestor repository", async () => {
+    const fixture = await createFixture()
+    await configure(fixture, "--global", "core.hooksPath", "managed")
+    const config = Bun.file(join(fixture.cwd, ".git/config"))
+    const before = await config.text()
+    const nested = join(fixture.cwd, "dependency")
+    await mkdir(nested)
+    expect((await prepare({ ...fixture, cwd: nested })).exitCode).toBe(0)
+    expect(await config.text()).toBe(before)
   })
 
   test.each(["global", "local", "system"])("preserves %s hook ownership", async (scope) => {
@@ -68,22 +107,27 @@ describe("Git hook installation", () => {
     const hooksPath = join(fixture.cwd, "managed hooks")
     await mkdir(hooksPath)
     const hook = join(hooksPath, "pre-commit")
-    const original = "#!/bin/sh\nexit 91\n"
+    const original = "#!/bin/sh\necho managed-hook\nexit 91\n"
     await Bun.write(hook, original)
-    expect(
-      (await run(["git", "config", `--${scope}`, "core.hooksPath", hooksPath], fixture)).exitCode
-    ).toBe(0)
-    const configBefore = await run(["git", "config", "--show-origin", "--list"], fixture)
+    await chmod(hook, 0o755)
+    await configure(fixture, `--${scope}`, "core.hooksPath", hooksPath)
+    const pathConfig = ["git", "config", "--show-origin", "--get-all", "core.hooksPath"]
+    const configBefore = await run(pathConfig, fixture)
     const result = await prepare(fixture)
-    expect(result.exitCode).toBe(0)
-    expect(result.output).toContain("installation skipped")
+    expect(result.exitCode, result.output).toBe(0)
     expect(await Bun.file(hook).text()).toBe(original)
     expect(await Bun.file(`${hook}.old`).exists()).toBe(false)
     expect(await Bun.file(join(fixture.cwd, ".git/hooks/pre-commit")).exists()).toBe(false)
-    expect(await run(["git", "config", "--show-origin", "--list"], fixture)).toEqual(configBefore)
+    expect(await run(pathConfig, fixture)).toEqual(configBefore)
+    await Bun.write(join(fixture.cwd, "scripts/git-hooks.sh"), 'echo "swiz-$1"\n')
+    const actual = await run(["git", "hook", "run", "pre-commit"], fixture)
+    expect(actual.exitCode).not.toBe(0)
+    expect(actual.output).toContain("managed-hook")
+    if (supportsConfigHooks) expect(actual.output).toContain("swiz-pre-commit")
+    else expect(result.output).toContain("installation skipped")
   })
 
-  test("reports a missing external directory without changing the configuration", async () => {
+  test("preserves a missing external directory and its global configuration", async () => {
     const fixture = await createFixture()
     const hooksPath = join(fixture.cwd, "missing hooks")
     expect(
@@ -93,21 +137,75 @@ describe("Git hook installation", () => {
     const result = await prepare(fixture)
     expect(result.exitCode).toBe(0)
     expect(result.output).toContain(`configured hook directory is missing: ${hooksPath}`)
-    expect(result.output).toContain("does not install Git hooks")
+    expect(existsSync(hooksPath)).toBe(false)
     expect(await Bun.file(fixture.env.GIT_CONFIG_GLOBAL!).text()).toBe(before)
     expect(await Bun.file(join(fixture.cwd, ".git/hooks/pre-commit")).exists()).toBe(false)
   })
 
-  test("preserves an explicitly empty hooksPath", async () => {
+  test.each(["", "/dev/null"])("respects an explicitly disabled hooksPath %s", async (path) => {
     const fixture = await createFixture()
-    expect((await run(["git", "config", "--global", "core.hooksPath", ""], fixture)).exitCode).toBe(
-      0
-    )
+    await configure(fixture, "--global", "core.hooksPath", path)
+    const config = Bun.file(join(fixture.cwd, ".git/config"))
+    const before = await config.text()
     const result = await prepare(fixture)
     expect(result.exitCode).toBe(0)
     expect(result.output).toContain("installation skipped")
+    expect(await config.text()).toBe(before)
     expect(await Bun.file(join(fixture.cwd, "pre-commit")).exists()).toBe(false)
     expect(await Bun.file(join(fixture.cwd, ".git/hooks/pre-commit")).exists()).toBe(false)
+  })
+
+  test.skipIf(!supportsConfigHooks)("registers each event once alongside a verifier", async () => {
+    const fixture = await createFixture()
+    await configure(fixture, "--global", "core.hooksPath", join(fixture.cwd, "missing hooks"))
+    await configure(fixture, "--local", "hook.verifier.command", "echo verifier")
+    await configure(fixture, "--local", "hook.verifier.event", "pre-push")
+    const result = await prepare(fixture)
+    expect(result.exitCode, result.output).toBe(0)
+    const config = Bun.file(join(fixture.cwd, ".git/config"))
+    const before = await config.text()
+    expect((await prepare(fixture)).exitCode).toBe(0)
+    expect(await config.text()).toBe(before)
+    await Bun.write(join(fixture.cwd, "scripts/git-hooks.sh"), 'echo "$1|$2|$#"\nexit 23\n')
+    for (const event of events) {
+      const listed = await run(["git", "hook", "list", "--show-scope", event], fixture)
+      const verifier = event === "pre-push" ? "local\tverifier\n" : ""
+      expect(listed.output).toBe(`${verifier}local\tswiz-${event}\n`)
+      const actual = await run(["git", "hook", "run", event, "--", "two words"], fixture)
+      expect(actual.exitCode).not.toBe(0)
+      expect(actual.output).toContain(`${event}|two words|2`)
+      if (event === "pre-push") expect(actual.output).toContain("verifier")
+    }
+  })
+
+  test.skipIf(!supportsConfigHooks)(
+    "refuses a name collision before writing any hook",
+    async () => {
+      const fixture = await createFixture()
+      await configure(fixture, "--global", "core.hooksPath", "managed")
+      await configure(fixture, "--global", "hook.swiz-pre-push.command", "echo custom")
+      const config = Bun.file(join(fixture.cwd, ".git/config"))
+      const before = await config.text()
+      const result = await prepare(fixture)
+      expect(result.exitCode).not.toBe(0)
+      expect(result.output).toContain("swiz-pre-push")
+      expect(await config.text()).toBe(before)
+    }
+  )
+
+  test.skipIf(!supportsConfigHooks)("honours disabled events and named hooks", async () => {
+    const fixture = await createFixture()
+    await configure(fixture, "--global", "core.hooksPath", "managed")
+    await configure(fixture, "--global", "hook.pre-commit.enabled", "false")
+    await configure(fixture, "--local", "hook.swiz-commit-msg.enabled", "false")
+    const result = await prepare(fixture)
+    expect(result.exitCode, result.output).toBe(0)
+    expect(result.output).toContain("disabled Git hook swiz-pre-commit")
+    expect(result.output).toContain("disabled Git hook swiz-commit-msg")
+    const config = await Bun.file(join(fixture.cwd, ".git/config")).text()
+    expect(config).not.toContain("scripts/git-hooks.sh pre-commit")
+    expect(config).not.toContain("scripts/git-hooks.sh commit-msg")
+    expect(config).toContain("scripts/git-hooks.sh pre-push")
   })
 
   test("propagates malformed Git configuration errors", async () => {
@@ -141,3 +239,48 @@ describe("Git hook installation", () => {
     expect(await Bun.file(join(fixture.cwd, ".git/hooks/pre-commit")).exists()).toBe(false)
   })
 })
+
+// PROCESS_CONTRACT_TEST: use the real Git lifecycle, Bun, lint-staged, Biome
+// and commitlint. Keep the daemon and unrelated project-wide tasks in the fixture.
+test.skipIf(!supportsConfigHooks)(
+  "git commit stores lint-staged fixes even when the managed directory is missing",
+  async () => {
+    const fixture = await createFixture()
+    const { cwd, env } = fixture
+    const root = resolve(import.meta.dir, "..")
+    await symlink(join(root, "node_modules"), join(cwd, "node_modules"))
+    await symlink(process.execPath, join(cwd, "bun"))
+    await symlink(process.execPath, join(cwd, "bunx"))
+    await symlink(Bun.which("git")!, join(cwd, "git"))
+    env.PATH = `${cwd}:/usr/bin:/bin`
+    await configure(fixture, "--global", "core.hooksPath", join(cwd, "missing hooks"))
+    await configure(fixture, "--local", "user.name", "Swiz Test")
+    await configure(fixture, "--local", "user.email", "swiz@example.test")
+    await Bun.write(
+      join(cwd, "commitlint.config.cjs"),
+      Bun.file(join(root, "commitlint.config.cjs"))
+    )
+    await Bun.write(
+      join(cwd, "package.json"),
+      JSON.stringify({ scripts: { lint: "true", typecheck: "true" } })
+    )
+    await Bun.write(
+      join(cwd, ".lintstagedrc.json"),
+      JSON.stringify({ "*.ts": "biome format --write" })
+    )
+    await Bun.write(join(cwd, "scripts/check-disk-space.ts"), "")
+    await Bun.write(join(cwd, "index.ts"), 'if (Bun.argv[2] === "dispatch") await Bun.stdin.text()')
+    const result = await prepare(fixture)
+    expect(result.exitCode, result.output).toBe(0)
+    const filename = "staged example.ts"
+    const source = "export const answer=42"
+    await Bun.write(join(cwd, filename), source)
+    expect((await run(["git", "add", "--", filename], fixture)).exitCode).toBe(0)
+    expect((await run(["git", "show", `:${filename}`], fixture)).output).toBe(source)
+    const commit = await run(["git", "commit", "-m", "test(hooks): format staged source"], fixture)
+    expect(commit.exitCode, commit.output).toBe(0)
+    const landed = await run(["git", "show", `HEAD:${filename}`], fixture)
+    expect(landed.output).toBe("export const answer = 42;\n")
+  },
+  30_000
+)

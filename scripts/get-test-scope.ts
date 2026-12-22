@@ -171,6 +171,7 @@ function findParentBundleTests(file: string): string[] {
 // Explicit source→test mappings for files whose test names don't match the
 // standard sibling convention (e.g. governance bundle → thin-wrapper tests).
 const TEST_ALIASES: Record<string, string[]> = {
+  "scripts/install-git-hooks.ts": ["src/git-hooks-prepare.test.ts"],
   "scripts/git-hooks.sh": [
     "src/git-hooks.test.ts",
     "src/git-hooks-prepare.test.ts",

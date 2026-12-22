@@ -13,28 +13,44 @@ launcher() {
 }
 
 prepare() {
-  # Exit 0 with empty stdout is still an explicit hooksPath. Never set or unset it.
-  if paths=$(git config --path --get-all core.hooksPath); then
-    printf '%s\n' "$paths" | while IFS= read -r path; do
-      printf 'prepare: preserving configured core.hooksPath "%s".\n' "$path" >&2
-      if [ -n "$path" ] && [ ! -d "$path" ]; then
-        printf 'prepare: configured hook directory is missing: %s\n' "$path" >&2
-        echo 'Repair the external hook manager. This prepare step does not install Git hooks.' >&2
-      fi
-    done
-    echo 'prepare: installation skipped to preserve configured Git hooks.' >&2
-    return
-  else
-    [ "$?" -eq 1 ] || die 'Cannot inspect Git hook configuration.'
-  fi
-
   # A source archive or a dependency inside another project must never install
   # hooks into an ancestor repository.
   [ -e .git ] || return 0
+  if path=$(git config --path --get core.hooksPath); then
+    printf 'prepare: preserving configured core.hooksPath "%s".\n' "$path" >&2
+    if [ -z "$path" ] || [ "$path" = /dev/null ]; then
+      echo 'prepare: installation skipped because the hook path is disabled.' >&2
+      return
+    fi
+    if [ ! -d "$path" ]; then
+      printf 'prepare: configured hook directory is missing: %s\n' "$path" >&2
+    fi
+  else
+    [ "$?" -eq 1 ] || die 'Cannot inspect Git hook configuration.'
+  fi
   root=$(git rev-parse --show-toplevel)
   [ "$root" = "$(pwd -P)" ] || die 'prepare: expected the Swiz worktree root.'
   common=$(git rev-parse --git-common-dir)
-  install_launchers "$common/hooks"
+
+  # Keep existing default-directory installations on one delivery mechanism.
+  # In particular, migrate old launchers before Git can execute them.
+  if [ -z "$path" ]; then
+    for event in pre-commit commit-msg pre-push; do
+      if [ -e "$common/hooks/$event" ] || [ -L "$common/hooks/$event" ]; then
+        install_launchers "$common/hooks"
+        return
+      fi
+    done
+  fi
+
+  # Probe the actual Git client. Older versions support "hook run" but not "list".
+  if git hook list pre-commit >/dev/null 2>&1 || [ "$?" -eq 1 ]; then
+    bun "$(dirname "$0")/install-git-hooks.ts"
+  elif [ -n "$path" ]; then
+    echo 'prepare: installation skipped. Git needs config-based hooks to coexist with core.hooksPath.' >&2
+  else
+    install_launchers "$common/hooks"
+  fi
 }
 
 # Match the complete generated 2.1.3 shell script as data, never by invoking it.

@@ -22,9 +22,11 @@ Run these commands from a checkout. `bun link` installs the `swiz` executable fr
 
 ### Git hooks in this checkout
 
-`bun run prepare` uses [Git's own hooks](scripts/git-hooks.sh). It installs three small launchers in the repository's Git directory when no `core.hooksPath` is configured. It preserves managed hook paths, including empty values and missing directories. Inspect the current owner with `git config --show-origin --get-all core.hooksPath`.
+`bun run prepare` registers [Swiz's hooks](scripts/git-hooks.sh) in the repository's [local Git config](scripts/install-git-hooks.ts) on Git clients that support `git hook list`. Git runs these hooks alongside other registered hooks and any executable in the configured hook directory. Swiz leaves `core.hooksPath` and managed files untouched. A missing managed directory still needs attention from its owner, but Swiz's config hooks work independently.
 
-In Git's default hook directory, prepare recognises the unmodified Lefthook 2.1.3 template and saves each old launcher alongside its replacement with a `.before-swiz` suffix. A custom hook or a conflicting backup stops installation before any launcher changes.
+Check `git hook list --show-scope pre-commit` for `local swiz-pre-commit`. Repeat with `commit-msg` and `pre-push` to check the other events. Running prepare again preserves existing registrations. A conflicting hook name stops installation. Swiz respects disabled events and hooks and skips installation for an empty hook path or `/dev/null`.
+
+Older Git clients with a managed hook path report that installation was skipped. Older clients using Git's default hook directory and checkouts with existing default launchers use file hooks. In that directory only, prepare saves unmodified Lefthook 2.1.3 launchers with a `.before-swiz` suffix before replacing them. A custom hook or a conflicting backup stops installation before any launcher changes.
 
 - **Pre-commit** runs the local `lint-staged` fixers, lint and typecheck for matching staged paths, then checks similarity, memory and the index before restarting the daemon. The fixers run without stashing or hiding changes.
 - **Commit-msg** passes the message file to Swiz before running commitlint.
