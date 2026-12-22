@@ -27,12 +27,14 @@ import {
   readSwizSettings,
 } from "../settings.ts"
 import { compactSkillLabels, pluginNamesFromSkills } from "../skill-usage.ts"
-import { getRecentlyInvokedSkillsForCurrentSession } from "../skill-utils.ts"
 import { findTaskStoreForSession } from "../task-roots.ts"
 import { isIncompleteTaskStatus } from "../tasks/task-recovery.ts"
 import { readTasksAcrossStores } from "../tasks/task-repository.ts"
 import { findAllProviderSessions } from "../transcript-sessions.ts"
-import { collectCurrentSessionUsageEvents } from "../transcript-summary.ts"
+import {
+  collectCurrentSessionUsageEvents,
+  filterRecentCurrentSessionUsageEvents,
+} from "../transcript-summary.ts"
 import type { Command } from "../types.ts"
 import {
   type ExecutionStatsSummary,
@@ -105,14 +107,23 @@ interface SessionStatusSnapshotDependencies {
   readLines: typeof readSessionLines
   /** Whole transcript, ignoring compaction/system boundaries — the read rate spans the session. */
   readAllLines: typeof readAllTranscriptLines
-  readSkills: typeof getRecentlyInvokedSkillsForCurrentSession
+  readSkills: typeof readDisplayedSkills
+}
+
+/**
+ * Skills used recently, for display only. Hosts carry invoked skills across compaction, so this
+ * reads past the boundary. Skill gates deliberately do not: they want the skill loaded again.
+ */
+export async function readDisplayedSkills(transcriptPath: string): Promise<string[]> {
+  const events = filterRecentCurrentSessionUsageEvents(await readAllTranscriptLines(transcriptPath))
+  return [...new Set(events.filter((e) => e.kind === "skill").map((e) => e.value))]
 }
 
 const DEFAULT_SESSION_STATUS_DEPENDENCIES: SessionStatusSnapshotDependencies = {
   findSessions: findAllProviderSessions,
   readLines: readSessionLines,
   readAllLines: readAllTranscriptLines,
-  readSkills: getRecentlyInvokedSkillsForCurrentSession,
+  readSkills: readDisplayedSkills,
 }
 
 export async function computeSessionStatusSnapshot(
@@ -1420,7 +1431,7 @@ async function applySnapshotFallbacks(
 ): Promise<string[] | null | undefined> {
   let activeSkills = snapshot.activeSkills
   if (activeSkills == null && sessionPath) {
-    activeSkills = await getRecentlyInvokedSkillsForCurrentSession(sessionPath).catch(() => null)
+    activeSkills = await readDisplayedSkills(sessionPath).catch(() => null)
   }
   if (snapshot.execStats === undefined) snapshot.execStats = await readExecStatsForCwd(cwd)
   if (snapshot.queuedSteers === undefined) {

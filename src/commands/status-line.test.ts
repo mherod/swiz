@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { projectKeyFromCwd } from "../project-key.ts"
 import { DEFAULT_SETTINGS } from "../settings.ts"
+import { getRecentlyInvokedSkillsForCurrentSession } from "../skill-utils.ts"
 import { findTaskStoreForSession } from "../task-roots.ts"
 import { acquireEnvLock, releaseEnvLockFn, useTempDir } from "../utils/test-utils.ts"
 import {
@@ -25,6 +26,7 @@ import {
   formatTaskCountSegment,
   getContextStatsPath,
   readContextStats,
+  readDisplayedSkills,
   renderStatusLineFromSnapshot,
   renderWantedStars,
   summarizeGitHubCiRuns,
@@ -59,6 +61,29 @@ describe("warm session status snapshots", () => {
       readsPerMinute: 0,
     })
     expect(calls).toEqual({ find: 1, lines: 1, skills: 1 })
+  })
+
+  it("keeps recently used skills visible after a compaction", async () => {
+    const dir = makeTempProject()
+    const path = join(dir, "session.jsonl")
+    const skillUse = (skill: string, ageMs: number) => ({
+      type: "assistant",
+      timestamp: new Date(Date.now() - ageMs).toISOString(),
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", name: "Skill", input: { skill } }],
+      },
+    })
+    const lines = [
+      skillUse("expired", 60 * 60_000),
+      skillUse("plugg-reporting:reporting", 5000),
+      { type: "system", subtype: "compact_boundary", timestamp: new Date().toISOString() },
+      { type: "user", message: { role: "user", content: "Summary of earlier work" } },
+    ]
+    await Bun.write(path, lines.map((line) => JSON.stringify(line)).join("\n"))
+    expect(await readDisplayedSkills(path)).toEqual(["plugg-reporting:reporting"])
+    // Gates still require the skill to be loaded again after compaction.
+    expect(await getRecentlyInvokedSkillsForCurrentSession(path)).toEqual([])
   })
 
   it("uses a cached infraction level without rereading the transcript", async () => {
