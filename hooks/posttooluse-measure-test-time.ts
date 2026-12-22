@@ -13,6 +13,7 @@ const posttooluseMeasureTestTime: SwizHook<PostToolHookInput> = {
   event: "postToolUse",
   matcher: "Bash",
   timeout: 5,
+  sideEffect: true,
 
   run(input) {
     return evaluate(input)

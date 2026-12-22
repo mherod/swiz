@@ -21,7 +21,7 @@ const ADVISORY_WRITE_HOOKS = new Set([
 ])
 
 const WRITE_PATTERN =
-  /Bun\.write|writeFile|appendFile|\.record[A-Z]\w*\(|\.set[A-Z]?\w*\(|\.upsert|\.insert|\.mutate\(|Sentinel\(|markPushPrompted|scheduleAutoSteer|\.save\(/
+  /Bun\.write|writeFile|appendFile|\.record[A-Z]\w*\(|\.set[A-Z]?\w*\(|\.upsert|\.insert|\.mutate\(|Sentinel\(|markPushPrompted|scheduleAutoSteer|evaluateCompletedMeasurement\(|\.save\(/
 
 const postToolHooks = bundledHookManifest
   .filter((group) => group.event === "postToolUse")
@@ -66,6 +66,9 @@ describe("stateful postToolUse hooks during skills", () => {
     expect(kept).toContain("posttooluse-task-list-sync")
     expect(kept).toContain("posttooluse-session-edits")
     expect(kept).toContain("posttooluse-dependency-setup")
+    // Start markers are written during skills, so their finish hooks must run too.
+    expect(kept).toContain("posttooluse-measure-lint-time")
+    expect(kept).toContain("posttooluse-measure-test-time")
     // Control: an advisory hook is still dropped.
     expect(kept).not.toContain("posttooluse-task-count-context")
   })
