@@ -30,6 +30,13 @@ describe("pretooluse-long-sleep", () => {
       const result = await runHook("sleep 30")
       expect(result.reason).toContain("Poll with timeout")
     })
+
+    test("accepts the background wait it recommends", async () => {
+      const { reason } = await runHook("sleep 400")
+      const suggested = reason?.match(/`(until [^`]+)` as a background command/)?.[1]
+      expect(suggested).toBeDefined()
+      expect((await runHook(suggested!)).decision).toBe("allow")
+    })
   })
 
   describe("quoted text", () => {

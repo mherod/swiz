@@ -34,7 +34,7 @@ function evaluate(input: ShellHookInput): SwizHookOutput {
       `Do not use \`sleep ${duration}\`—long delays block and waste time.`,
       "",
       "Instead, use one of these patterns:",
-      "  • Nothing else to do: start the wait as a background command if your agent supports it, then end your turn",
+      "  • Nothing else to do: run `until <condition>; do sleep 5; done` as a background command if your agent supports it, then end your turn",
       "  • Poll with timeout: `timeout 120 bash -c 'while ! condition; do sleep 2; done'`",
       "  • Wait for process: `wait $pid` (if you have the PID)",
       "  • Check service: `timeout 30 bash -c 'until curl -s http://localhost:3000; do sleep 1; done'`",
