@@ -11,6 +11,7 @@ import {
   splitShellSegments,
   tokenizeShellSegment,
 } from "./utils/shell-patterns.ts"
+import { substitutionBodies } from "./utils/shell-substitutions.ts"
 
 /**
  * Normalize shell backslash-newline continuations so that
@@ -112,7 +113,6 @@ const GIT_COMMAND_WRAPPERS = new Set([
   "xargs",
   "xcrun",
 ])
-const SHELL_SUBCOMMAND_RE = /(?:\$\(|[<>]\()([^()]*)\)|`([^`]*)`/g
 const HEREDOC_SUBCOMMAND_RE = /(?<!\\)(?:\\\\)*(?:\$\(([^()]*)\)|`([^`]*)`)/g
 const SHELL_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/
 
@@ -223,19 +223,7 @@ function gitTokenKind(token: string): "canonical" | "binary-path" | null {
   return executableBasename(token) === "git" ? "binary-path" : null
 }
 
-function maskSingleQuotedStrings(command: string): string {
-  return command.replace(/'[^']*'/g, (match) => " ".repeat(match.length))
-}
-
-export function extractExecutableSubcommands(command: string): string[] {
-  const subcommands: string[] = []
-  const executableText = maskSingleQuotedStrings(command)
-  for (const match of executableText.matchAll(SHELL_SUBCOMMAND_RE)) {
-    const body = match[1] ?? match[2]
-    if (body?.trim()) subcommands.push(body)
-  }
-  return subcommands
-}
+export { substitutionBodies as extractExecutableSubcommands }
 
 function shellCommandBody(tokens: string[]): string | null {
   for (let index = 1; index < tokens.length; index++) {
@@ -314,7 +302,7 @@ function findUnsafeGitEnvironment(
   for (const rawSegment of splitShellSegments(executable)) {
     const segment = normalizeCommand(rawSegment).normalize("NFKC")
     unsafe ??= unsafeEnvironmentAssignment(tokenizeShellSegment(segment))
-    for (const body of extractExecutableSubcommands(segment)) {
+    for (const body of substitutionBodies(segment)) {
       const nested = findUnsafeGitEnvironment(body, unsafe, depth + 1)
       if (nested) return nested
     }
@@ -447,7 +435,7 @@ function collectGitInvocations(command: string, depth: number): GitInvocation[] 
   // Parse real shell syntax before continuation folding or Unicode normalization
   // can turn literal input into delimiters and conceal executable commands.
   const parsed = splitHeredocBodies(command)
-  const usages = collectSubstitutionUsages(extractExecutableSubcommands(parsed.command), depth)
+  const usages = collectSubstitutionUsages(substitutionBodies(parsed.command), depth)
   for (const heredoc of parsed.heredocs) usages.push(...collectHeredocUsages(heredoc, depth))
 
   for (const segment of splitShellSegments(normalizeCommand(parsed.command).normalize("NFKC"))) {

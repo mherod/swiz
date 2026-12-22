@@ -24,6 +24,7 @@ import {
 import { isFileEditTool, isShellTool } from "../src/tool-matchers.ts"
 import { buildIssueGuidance, isSettingDisableCommand } from "../src/utils/inline-hook-helpers.ts"
 import { splitShellSegments, tokenizeShellSegment } from "../src/utils/shell-patterns.ts"
+import { substitutionBodiesWithHeredocs } from "../src/utils/shell-substitutions.ts"
 import {
   buildProtectedTaskStorageDenyReason,
   isAllowedMarkdownShellReadCommand,
@@ -305,17 +306,14 @@ async function shouldBlockShellCommand(
   if (!homeDir || !command) return null
   const canonicalHomeDir = await resolveCanonical(homeDir)
   const canonicalCwd = await resolveCanonical(cwd)
-  const hasPathBuilder = PATH_BUILDER_RE.test(maskLiteralJqFilters(command))
   const context: ShellPathContext = {
-    command,
+    ...commandPathTraits(command),
     cwd: canonicalCwd,
     sessionCwd: await resolveCanonical(sessionCwd),
     homeDir: canonicalHomeDir,
     allowCodexHome,
-    hasHomeReference: HOME_REFERENCE_RE.test(command),
-    hasPathBuilder,
   }
-  const blocked = await classifyCommandPaths(context)
+  const blocked = (await classifyNestedCommands(context)) ?? (await classifyCommandPaths(context))
   if (blocked) return blocked
 
   // Bare filenames (e.g. `tee config`) also inherit the explicit hidden cwd.
@@ -331,6 +329,26 @@ async function shouldBlockShellCommand(
   ) {
     if (!(await isAllowedHiddenCwdCommand(context)))
       return { kind: "hidden-home", path: canonicalCwd }
+  }
+  return null
+}
+
+function commandPathTraits(command: string) {
+  return {
+    command,
+    hasHomeReference: HOME_REFERENCE_RE.test(command),
+    hasPathBuilder: PATH_BUILDER_RE.test(maskLiteralJqFilters(command)),
+  }
+}
+
+/** Check the commands inside `$(…)` and backticks too, since quotes around one do not stop it. */
+async function classifyNestedCommands(ctx: ShellPathContext): Promise<BlockedShellPath | null> {
+  for (const body of substitutionBodiesWithHeredocs(ctx.command)) {
+    const nested = { ...ctx, ...commandPathTraits(maskLiteralIssueTextArguments(body)) }
+    const deeper = await classifyNestedCommands(nested)
+    if (deeper) return deeper
+    const blocked = await classifyCommandPaths(nested)
+    if (blocked && blocked.kind !== "markdown-read") return blocked
   }
   return null
 }
