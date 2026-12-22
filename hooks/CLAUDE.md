@@ -73,7 +73,7 @@
 - Use `sanitizeSessionId()` for `/tmp` names.
 - DO: Use `src/temp-paths.ts` for `/tmp` paths; no `/tmp/*` literals.
 - DO NOT hardcode `/tmp` sentinel session IDs in tests; use unique IDs or `mtime` checks.
-- For `pgrep` checks, use ancestry (`process.ppid`) and scope (`lsof -p <pid> -d cwd -Fn`).
+- For `pgrep` checks, use ancestry (`process.ppid`) and scope (`lsof -a -p <pid> -d cwd -Fn`). **DON'T** omit `-a`: `lsof` then ORs its filters and lists every process's directory.
 - Reference implementation: `hooks/stop-ship-checklist.ts` (git + CI + issues). `hooks/stop-git-status.ts` exports `collectGitWorkflowStop` / `evaluateStopGitStatus` for tests.
 - For `~/.claude/projects/` lookups, import `projectKeyFromCwd` from `src/transcript-utils.ts` — DO NOT reimplement.
 - In `hook-utils.ts`, lazy `await import(...)` for `projectKeyFromCwd` (circular import avoidance).
