@@ -2,13 +2,14 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { chmod, mkdir, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import {
+  GhCallLimitReached,
   getGhCallWindowStats,
   recordGhIncident,
   reserveGhCall,
   setGhCallWindowForTests,
 } from "./gh-call-window.ts"
 import { githubCredential } from "./github-credential.ts"
-import { githubIdentities } from "./github-identity.ts"
+import { githubCredentialHelper, githubIdentities } from "./github-identity.ts"
 import { installGithubFetchFixture } from "./utils/github-auth-fixture.ts"
 import { makeTempGitRepo, useTempDir } from "./utils/test-utils.ts"
 
@@ -147,11 +148,69 @@ test("a second configured remote can select its own saved account on the same ho
   await expect(get("unknown")).rejects.toThrow(/conflict/)
 })
 
-test("an exhausted call budget leaves the next configured Git helper available", async () => {
-  await git("config", "--unset", pin)
+const reply = `username=${login}\npassword=${token}\n\n`
+
+function exhaustCalls() {
   for (let call = 0; call < 100; call++) reserveGhCall()
-  expect(await get()).toBe("")
+}
+
+test.each([
+  "pinned",
+  "unpinned",
+])("an exhausted call budget still returns the %s keychain login", async (setup) => {
+  await accounts({ [login]: {} })
+  if (setup === "unpinned") await git("config", "--unset", pin)
+  const requests: string[] = []
+  restore = installGithubFetchFixture(login, email, (url) => {
+    requests.push(url.pathname)
+    return undefined
+  })
+  exhaustCalls()
+  expect(await get()).toBe(reply)
+  expect(
+    await githubCredential(
+      "get",
+      'protocol=https\nhost=github.com\npath=org/example.git\ncapability[]=authtype\nwwwauth[]=Basic realm="GitHub"\n\n'
+    )
+  ).toBe(reply)
+  expect(requests).toEqual([])
+  expect(reserveGhCall).toThrow(GhCallLimitReached)
   expect(getGhCallWindowStats().used).toBe(100)
+})
+
+test("an exhausted call budget cannot select a conflicting login", async () => {
+  await accounts({ [login]: {} })
+  exhaustCalls()
+  await expect(get("other-user")).rejects.toThrow(/conflict/)
+})
+
+// PROCESS_CONTRACT_TEST: swiz resets every other helper, so an empty reply leaves Git without a login.
+test.each([
+  "pinned",
+  "unpinned",
+])("Git gets the %s login through the installed helper with no calls left", async (setup) => {
+  await accounts({ [login]: {} })
+  if (setup === "unpinned") await git("config", "--unset", pin)
+  await git("config", "credential.https://github.com.helper", "")
+  await git("config", "--add", "credential.https://github.com.helper", githubCredentialHelper())
+  await git("config", "credential.https://github.com.useHttpPath", "true")
+  setGhCallWindowForTests(join(cwd, ".cache", "swiz", "gh-calls.db"))
+  exhaustCalls()
+  const proc = Bun.spawn(["git", "credential", "fill"], {
+    cwd,
+    env: { ...process.env, HOME: cwd, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" },
+    stdin: new Blob(["protocol=https\nhost=github.com\npath=org/example.git\n\n"]),
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [code, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ])
+  expect(stderr).toBe("")
+  expect(code).toBe(0)
+  expect(stdout).toContain(reply.trimEnd())
 })
 
 test("a missing named credential leaves Git's next helper available", async () => {

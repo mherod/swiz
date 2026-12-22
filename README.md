@@ -844,7 +844,7 @@ swiz doctor clean --project myrepo          # limit Claude cleanup to a specific
 
 ### `swiz gh`
 
-Swiz allows up to 100 GitHub calls in any rolling 60 seconds per user. Native HTTP requests and `gh` subprocesses share this allowance across repositories, the daemon, hooks, CLI, and shell shim. Each identity request, page, redirect, and CLI fallback uses a slot. When the allowance runs out, foreground GitHub commands exit silently with status 75. Capacity returns as earlier calls reach 60 seconds old.
+Swiz allows up to 100 GitHub calls in any rolling 60 seconds per user. Native HTTP requests and `gh` subprocesses share this allowance across repositories, the daemon, hooks, CLI, and shell shim. Each identity request, page, redirect, and CLI fallback uses a slot. When the allowance runs out, foreground GitHub commands exit silently with status 75. Capacity returns as earlier calls reach 60 seconds old. When Git asks Swiz for a login, reading the saved `gh` credential still works with no allowance left, because that read stays on your machine. It uses a slot only when one is free.
 
 Swiz also pauses GitHub calls for 60 seconds after HTTP 429, HTTP 410, or an explicit GitHub quota error. Two HTTP 5xx responses, request timeouts, or GitHub connection failures within one minute trigger the same pause. Swiz honors a longer `Retry-After` or exhausted-quota reset reported by GitHub. Local operations continue, queued issue changes keep their place, and the next eligible GitHub operation runs automatically once the pause expires.
 

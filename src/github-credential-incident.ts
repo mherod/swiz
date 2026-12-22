@@ -147,7 +147,7 @@ export async function configuredCredentialDuringIncident(
     } catch (error) {
       if (!(error instanceof GhCallLimitReached)) return ""
       // The online fetch lookup can require its short-lived receipt for keychain access.
-      // The named auth-token lookup below is local and still consumes a CLI call slot.
+      // The named auth-token lookup below is local and works without a free call slot.
     }
   }
 
@@ -160,7 +160,8 @@ async function localCliCredential(
   options: IdentityOptions
 ) {
   const gh = Bun.which("gh", { cwd: options.cwd, PATH: options.env?.PATH })
-  if (!gh || !reserveLocalCliCall()) return ""
+  if (!gh) return ""
+  recordLocalCliCall()
   const args = login
     ? [gh, "auth", "token", "--hostname", host, "--user", login]
     : [gh, "auth", "git-credential", "get"]
@@ -181,12 +182,14 @@ function parseLoginReply(output: string): string {
   return gitReply(username, token)
 }
 
-function reserveLocalCliCall(): boolean {
+/**
+ * Use a slot when one is free, but never refuse the lookup. It reads local storage without contacting
+ * GitHub, and Swiz resets other credential helpers, so an empty reply leaves Git without a login.
+ */
+function recordLocalCliCall(): void {
   try {
     reserveGhCall({ allowDuringIncident: true })
-    return true
   } catch (error) {
-    if (error instanceof GhCallLimitReached) return false
-    throw error
+    if (!(error instanceof GhCallLimitReached)) throw error
   }
 }
