@@ -4,27 +4,42 @@ import { evaluatePretooluseBlockPreexistingDismissals } from "./pretooluse-block
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-/** Build a JSONL entry for a shell tool_use + its tool_result. */
-function shellCommandEntry(command: string): string {
+let callCount = 0
+
+/** A tool call as Claude Code records it: a block with an id inside an assistant message. */
+function toolCallEntry(name: string, input: Record<string, string>): string {
+  callCount++
   return JSON.stringify({
     type: "assistant",
+    message: { content: [{ type: "tool_use", id: `toolu_${callCount}`, name, input }] },
+  })
+}
+
+/**
+ * The matching result: a block inside a user message, tied to its call by id. It answers the
+ * latest call, or an earlier one when `callsBack` says how many calls to skip.
+ */
+function toolResultEntry(
+  text: string,
+  { isError = false, callsBack = 0 }: { isError?: boolean; callsBack?: number } = {}
+): string {
+  return JSON.stringify({
+    type: "user",
     message: {
       content: [
         {
-          type: "tool_use",
-          name: "Bash",
-          input: { command },
+          type: "tool_result",
+          tool_use_id: `toolu_${callCount - callsBack}`,
+          is_error: isError,
+          content: [{ type: "text", text }],
         },
       ],
     },
   })
 }
 
-function toolResultEntry(text: string): string {
-  return JSON.stringify({
-    type: "tool_result",
-    content: [{ type: "text", text }],
-  })
+function shellCommandEntry(command: string): string {
+  return toolCallEntry("Bash", { command })
 }
 
 function assistantTextEntry(text: string): string {
@@ -37,33 +52,20 @@ function assistantTextEntry(text: string): string {
 }
 
 function editToolEntry(file: string, oldStr: string, newStr: string): string {
-  return JSON.stringify({
-    type: "assistant",
-    message: {
-      content: [
-        {
-          type: "tool_use",
-          name: "Edit",
-          input: { file_path: file, old_string: oldStr, new_string: newStr },
-        },
-      ],
-    },
-  })
+  return toolCallEntry("Edit", { file_path: file, old_string: oldStr, new_string: newStr })
 }
 
 function readToolEntry(file: string): string {
-  return JSON.stringify({
-    type: "assistant",
-    message: {
-      content: [
-        {
-          type: "tool_use",
-          name: "Read",
-          input: { file_path: file },
-        },
-      ],
-    },
-  })
+  return toolCallEntry("Read", { file_path: file })
+}
+
+/** A failed check followed by a dismissal: the gate blocks unless something after this clears it. */
+function dismissedLintFailure(): string {
+  return makeTranscript(
+    shellCommandEntry("bun run lint"),
+    toolResultEntry("src/foo.ts:10:5 warning: Unused variable\n✖ 1 problem", { isError: true }),
+    assistantTextEntry("This warning is pre-existing.")
+  )
 }
 
 function systemBoundaryEntry(): string {
@@ -73,14 +75,16 @@ function systemBoundaryEntry(): string {
 async function runHook(opts: {
   toolName?: string
   command?: string
+  filePath?: string
   transcriptContent: string
   isGitRepo?: boolean
+  payload?: Record<string, string>
 }): Promise<SimpleHookResult> {
   const toolName = opts.toolName ?? "Bash"
   const toolInput =
     toolName === "Bash"
       ? { command: opts.command ?? "echo hello" }
-      : { file_path: "/tmp/test.ts", old_string: "a", new_string: "b" }
+      : { file_path: opts.filePath ?? "/tmp/test.ts", old_string: "a", new_string: "b" }
 
   const output = await evaluatePretooluseBlockPreexistingDismissals(
     {
@@ -89,6 +93,7 @@ async function runHook(opts: {
       transcript_path: "/test/transcript.jsonl",
       session_id: "test",
       cwd: "/test/repo",
+      ...opts.payload,
     },
     {
       runtime: {
@@ -270,7 +275,8 @@ describe("pretooluse-block-preexisting-dismissals", () => {
         shellCommandEntry("bun run lint"),
         toolResultEntry("src/foo.ts:10:5 warning: Unused variable\n✖ 1 problem"),
         assistantTextEntry("This warning is pre-existing."),
-        editToolEntry("src/foo.ts", "const x = 1", "")
+        editToolEntry("src/foo.ts", "const x = 1", ""),
+        toolResultEntry("Done")
       )
       const result = await runHook({ transcriptContent: transcript })
       expect(result.blocked).toBe(false)
@@ -283,7 +289,8 @@ describe("pretooluse-block-preexisting-dismissals", () => {
         shellCommandEntry("bun run lint"),
         toolResultEntry("src/foo.ts:10:5 warning: Unused variable\n✖ 1 problem"),
         assistantTextEntry("This warning is pre-existing."),
-        shellCommandEntry("bun run lint --only src/changed.ts")
+        shellCommandEntry("bun run lint --only src/changed.ts"),
+        toolResultEntry("Done")
       )
       const result = await runHook({ transcriptContent: transcript })
       expect(result.blocked).toBe(false)
@@ -296,7 +303,8 @@ describe("pretooluse-block-preexisting-dismissals", () => {
         shellCommandEntry("bun run lint"),
         toolResultEntry("src/foo.ts:10:5 warning: Unused variable\n✖ 1 problem"),
         assistantTextEntry("This warning is pre-existing."),
-        shellCommandEntry("git diff main -- src/foo.ts")
+        shellCommandEntry("git diff main -- src/foo.ts"),
+        toolResultEntry("Done")
       )
       const result = await runHook({ transcriptContent: transcript })
       expect(result.blocked).toBe(false)
@@ -307,7 +315,8 @@ describe("pretooluse-block-preexisting-dismissals", () => {
         shellCommandEntry("bun run lint"),
         toolResultEntry("src/foo.ts:10:5 warning: Unused variable\n✖ 1 problem"),
         assistantTextEntry("This warning is pre-existing."),
-        shellCommandEntry("git log --oneline -5 src/foo.ts")
+        shellCommandEntry("git log --oneline -5 src/foo.ts"),
+        toolResultEntry("Done")
       )
       const result = await runHook({ transcriptContent: transcript })
       expect(result.blocked).toBe(false)
@@ -649,7 +658,8 @@ describe("pretooluse-block-preexisting-dismissals", () => {
         // Session boundary (compaction)
         systemBoundaryEntry(),
         // Current session: fix applied
-        editToolEntry("src/foo.ts", "const x = 1", "")
+        editToolEntry("src/foo.ts", "const x = 1", ""),
+        toolResultEntry("Done")
       )
       const result = await runHook({ transcriptContent: transcript })
       expect(result.blocked).toBe(false)
@@ -670,5 +680,153 @@ describe("pretooluse-block-preexisting-dismissals", () => {
       const result = await runHook({ transcriptContent: transcript })
       expect(result.blocked).toBe(false)
     })
+  })
+
+  describe("only a check's own output counts", () => {
+    test("a file that mentions errors is not a failed check", async () => {
+      const transcript = makeTranscript(
+        readToolEntry("src/errors.ts"),
+        toolResultEntry("12: return new Failure('error: request failed')"),
+        assistantTextEntry("That handling is pre-existing.")
+      )
+      expect((await runHook({ transcriptContent: transcript })).blocked).toBe(false)
+    })
+
+    test("parallel results are matched to their own calls", async () => {
+      const transcript = makeTranscript(
+        shellCommandEntry("bun run lint"),
+        shellCommandEntry("rg -n error src"),
+        toolResultEntry("src/foo.ts:10:5 error: Missing return", { isError: true, callsBack: 1 }),
+        toolResultEntry("src/bar.ts:3: nothing to report"),
+        assistantTextEntry("This error is pre-existing.")
+      )
+      expect((await runHook({ transcriptContent: transcript })).blocked).toBe(true)
+    })
+
+    test("a checker run by name counts", async () => {
+      const transcript = makeTranscript(
+        shellCommandEntry("bunx tsc --noEmit"),
+        toolResultEntry("src/a.ts(1,1): error TS2322: Type mismatch", { isError: true }),
+        assistantTextEntry("This error is pre-existing.")
+      )
+      expect((await runHook({ transcriptContent: transcript })).blocked).toBe(true)
+    })
+
+    test.each([
+      " 98 pass\n 0 fail\nRan 98 tests across 2 files.",
+      "# pass 12\n# fail 0",
+      "Checked 40 files. Found 0 errors.",
+      "Errors: 0, Warnings: 0",
+      "(pass) shows an error when the request fails",
+      "$ biome lint --error-on-warnings app lib",
+      "/docs/platform/error-pages.html",
+      "- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.",
+    ])("a passing check is not a problem: %s", async (output) => {
+      const transcript = makeTranscript(
+        shellCommandEntry("bun test src/foo.test.ts"),
+        toolResultEntry(output),
+        assistantTextEntry("The other behaviour is pre-existing.")
+      )
+      expect((await runHook({ transcriptContent: transcript })).blocked).toBe(false)
+    })
+
+    test("a real failure beside a clean count still counts", async () => {
+      const transcript = makeTranscript(
+        shellCommandEntry("bun test src/foo.test.ts && bun run lint"),
+        toolResultEntry(" 98 pass\n 0 fail\nFound 3 errors.", { isError: true }),
+        assistantTextEntry("Those are pre-existing.")
+      )
+      expect((await runHook({ transcriptContent: transcript })).blocked).toBe(true)
+    })
+  })
+
+  describe("talking about a dismissal is not making one", () => {
+    test.each([
+      'The hook blocks calling a problem "pre-existing" without proof.',
+      "The `pre-existing` pattern matched.",
+    ])("quoted wording is allowed: %s", async (said) => {
+      const transcript = makeTranscript(
+        shellCommandEntry("bun run lint"),
+        toolResultEntry("src/foo.ts:10:5 error: Missing return", { isError: true }),
+        assistantTextEntry(said)
+      )
+      expect((await runHook({ transcriptContent: transcript })).blocked).toBe(false)
+    })
+  })
+
+  describe("evidence must have run", () => {
+    test("history checked before the claim is evidence", async () => {
+      const transcript = makeTranscript(
+        shellCommandEntry("bun run lint"),
+        toolResultEntry("src/foo.ts:10:5 error: Missing return", { isError: true }),
+        shellCommandEntry("git -C /test/repo blame -L 10,10 src/foo.ts"),
+        toolResultEntry("a1b2c3d4 (Dev 2025-01-01 10) return"),
+        assistantTextEntry("This error is pre-existing: the line dates from January 2025.")
+      )
+      expect((await runHook({ transcriptContent: transcript })).blocked).toBe(false)
+    })
+
+    test("a call that a hook refused is not evidence", async () => {
+      const transcript = makeTranscript(
+        dismissedLintFailure(),
+        shellCommandEntry("git log --oneline -5 src/foo.ts"),
+        toolResultEntry("PreToolUse:Bash hook error: Sync tasks first", { isError: true })
+      )
+      expect((await runHook({ transcriptContent: transcript })).blocked).toBe(true)
+    })
+
+    test("a refused edit is not a fix", async () => {
+      const transcript = makeTranscript(
+        dismissedLintFailure(),
+        editToolEntry("src/other.ts", "a", "b"),
+        toolResultEntry("PreToolUse:Edit hook error: BLOCKED", { isError: true })
+      )
+      expect((await runHook({ transcriptContent: transcript })).blocked).toBe(true)
+    })
+
+    test("the call being judged is not its own evidence", async () => {
+      const transcript = makeTranscript(
+        dismissedLintFailure(),
+        editToolEntry("/tmp/test.ts", "a", "b")
+      )
+      const result = await runHook({ toolName: "Edit", transcriptContent: transcript })
+      expect(result.blocked).toBe(true)
+    })
+
+    test("a check sent to the background has not passed yet", async () => {
+      const transcript = makeTranscript(
+        dismissedLintFailure(),
+        shellCommandEntry("bun run lint"),
+        toolResultEntry("Command running in background with ID: b1. Output is being written.")
+      )
+      expect((await runHook({ transcriptContent: transcript })).blocked).toBe(true)
+    })
+  })
+
+  describe("every remedy the message offers is possible", () => {
+    test("a file named in the output can be edited, and others cannot", async () => {
+      const transcriptContent = dismissedLintFailure()
+      const edit = (filePath: string) => runHook({ toolName: "Edit", filePath, transcriptContent })
+      expect((await edit("/test/repo/src/foo.ts")).blocked).toBe(false)
+      expect((await edit("/test/repo/src/other.ts")).blocked).toBe(true)
+    })
+
+    test.each([
+      "bun run lint src/foo.ts",
+      "git log -5 src/foo.ts",
+      "git -C /test/repo blame src/foo.ts",
+      "git diff main -- src/foo.ts",
+    ])("allowed while blocked: %s", async (command) => {
+      const transcriptContent = dismissedLintFailure()
+      expect((await runHook({ command, transcriptContent })).blocked).toBe(false)
+      expect((await runHook({ command: "echo hello", transcriptContent })).blocked).toBe(true)
+    })
+  })
+
+  test("a subagent is not judged on its parent's transcript", async () => {
+    const transcriptContent = dismissedLintFailure()
+    const result = await runHook({ transcriptContent, payload: { agent_id: "agent-1" } })
+    expect(result.blocked).toBe(false)
+    expect((await runHook({ transcriptContent })).blocked).toBe(true)
   })
 })

@@ -52,7 +52,26 @@ test("prose at the end of a long cold scan proves nothing", async () => {
 test("streamed diagnostic ownership keeps evidence across compaction and large histories", async () => {
   const path = await history(
     [
-      { type: "tool_result", content: "warning: compilation diagnostic" },
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: "check", name: "Bash", input: { command: "bun run build" } },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "check",
+              content: "warning: compilation diagnostic",
+            },
+          ],
+        },
+      },
       { type: "system", subtype: "compact_boundary" },
     ],
     [{ type: "assistant", message: { content: "These are pre-existing warnings." } }]
