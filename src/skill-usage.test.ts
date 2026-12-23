@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test"
+import { join } from "node:path"
 import {
+  compactSkillLabels,
   extractSkillInvocationPreamble,
   extractSkillNameFromCapturedSkillDetail,
   extractSkillNameFromSkillMdPathText,
@@ -9,7 +11,11 @@ import {
   extractSkillNamesFromShellSkillUsageCommand,
   extractSkillNamesFromUserText,
   formatSkillToolInputDetail,
+  pluginNamesFromSkills,
 } from "./skill-usage.ts"
+import { useTempDir } from "./utils/test-utils.ts"
+
+const tmp = useTempDir("swiz-skill-usage-")
 
 describe("skill usage detection", () => {
   it("extracts skill names from SKILL.md paths", () => {
@@ -87,6 +93,34 @@ describe("skill usage detection", () => {
       ["codex:setup", "setup"]
     )
     expect(banner("/Users/me/.claude/skills/commit")).toEqual(["commit"])
+  })
+
+  describe("plugins synced into a folder named by catalog id", () => {
+    const pluginId = "833bb33c-76b0-42dd-ac4a-913788404db2"
+    const banner = (root: string) =>
+      extractSkillNamesFromUserText(
+        `Base directory for this skill: ${root}/skills/vercel-firewall\n\n# Firewall`
+      )
+
+    it("names the plugin from its manifest", async () => {
+      const root = join(await tmp.create(), "plugins", "synced", "a1_b2", `${pluginId}~g2`)
+      await Bun.write(join(root, ".claude-plugin", "plugin.json"), '{"name":"vercel"}')
+      // Manifests for other agents can use a different name.
+      await Bun.write(join(root, ".plugin", "plugin.json"), '{"name":"vercel-plugin"}')
+
+      const skills = ["vercel:vercel-firewall", ...banner(root)]
+      expect(banner(root)).toEqual(["vercel:vercel-firewall", "vercel-firewall"])
+      expect(pluginNamesFromSkills(skills)).toEqual(["vercel"])
+      expect(compactSkillLabels(skills)).toEqual(["vercel-firewall"])
+    })
+
+    it("reports only the skill when the manifest cannot name the plugin", async () => {
+      const synced = join(await tmp.create(), "plugins", "synced", "a1_b2")
+      const invalid = join(synced, `${pluginId}~g3`)
+      await Bun.write(join(invalid, ".claude-plugin", "plugin.json"), "{")
+      expect(banner(join(synced, pluginId))).toEqual(["vercel-firewall"])
+      expect(banner(invalid)).toEqual(["vercel-firewall"])
+    })
   })
 
   it("keeps the plugin prefix of a typed slash command", () => {

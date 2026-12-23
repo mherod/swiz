@@ -6,6 +6,9 @@
  * opening the skill file directly.
  */
 
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { z } from "zod"
 import { extractSkillNamesFromCodexSkillQueryCode } from "./skill-query-usage.ts"
 import {
   extractCodexExecCommands,
@@ -48,6 +51,8 @@ const SKILL_DIR_BANNER_RE =
 /** Owning plugin of a skills root: cache/<marketplace>/<plugin>/<version> or synced/<id>/<plugin>~g<N>. */
 const PLUGIN_ROOT_RE =
   /[\\/]plugins[\\/](?:cache[\\/][^\\/]+[\\/]([^\\/]+)[\\/][^\\/]+|synced[\\/][^\\/]+[\\/]([^\\/]+?)(?:~g\d+)?)$/
+/** Some marketplaces sync a plugin into a folder named by its catalog id instead of its name. */
+const PLUGIN_ID_DIRECTORY_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const SKILL_BASE_DIR_RE = /^Base directory for this skill:\s*(.+)$/im
 const SKILL_BASE_DIR_START_RE = /^\s*Base directory for this skill:/i
 const SKILL_CONTENT_HEAD_RE = /^SKILL CONTENT\s+(\S+)/im
@@ -207,14 +212,39 @@ function extractSkillNamesFromLegacyCommandTags(text: string): string[] {
   return skills
 }
 
+const pluginManifestSchema = z.object({ name: z.string().min(1) })
+
+/** Successful lookups only: transcript scans repeat them, and a missing folder may be synced again. */
+const manifestPluginNames = new Map<string, string>()
+
+function pluginNameFromManifest(pluginRoot: string): string | null {
+  const known = manifestPluginNames.get(pluginRoot)
+  if (known) return known
+  try {
+    const manifestPath = join(pluginRoot, ".claude-plugin", "plugin.json")
+    const { name } = pluginManifestSchema.parse(JSON.parse(readFileSync(manifestPath, "utf8")))
+    manifestPluginNames.set(pluginRoot, name)
+    return name
+  } catch {
+    return null
+  }
+}
+
+/** Plugin that owns a skills root, or null when there is none or only its catalog id is known. */
+function owningPluginName(skillsRoot: string): string | null {
+  const match = PLUGIN_ROOT_RE.exec(skillsRoot)
+  const directory = match?.[1] ?? match?.[2]
+  if (!directory) return null
+  return PLUGIN_ID_DIRECTORY_RE.test(directory) ? pluginNameFromManifest(skillsRoot) : directory
+}
+
 function extractSkillNamesFromActivationBanner(text: string): string[] {
   if (!text) return []
   const skills: string[] = []
   for (const match of text.matchAll(SKILL_DIR_BANNER_RE)) {
     const skill = match[2]
     if (!skill) continue
-    const pluginRoot = PLUGIN_ROOT_RE.exec(match[1] ?? "")
-    const plugin = pluginRoot?.[1] ?? pluginRoot?.[2]
+    const plugin = owningPluginName(match[1] ?? "")
     if (plugin) skills.push(`${plugin}:${skill}`)
     skills.push(skill)
   }
