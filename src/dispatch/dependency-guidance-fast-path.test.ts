@@ -94,6 +94,9 @@ describe("dependency guidance preservation", () => {
             stderr: "pipe",
             env: neutralAgentEnv({
               HOME: directory,
+              // The circuit marker is named after the port. In the shared temp folder, a later
+              // run that gets the same port would start with this run's open circuit.
+              TMPDIR: directory,
               SWIZ_DIRECT: "1",
               SWIZ_NO_DAEMON: "",
               SWIZ_DAEMON_PORT: String(server.port),
