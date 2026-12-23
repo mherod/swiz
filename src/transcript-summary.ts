@@ -60,8 +60,7 @@ export interface TranscriptSummary {
   /**
    * Raw JSONL lines from the current session only (post-compaction boundary).
    * Mirrors the output of readSessionLines() from hook-utils.ts.
-   * Hooks that previously called readSessionLines() or Bun.file(transcriptPath).text()
-   * should consume this field instead to avoid redundant I/O.
+   * Hooks should use this field rather than reading the transcript again.
    */
   sessionLines: string[]
   /** Milliseconds elapsed from first to last message in session (0 if single message). */

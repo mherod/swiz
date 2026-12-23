@@ -463,13 +463,9 @@ async function resolveTranscriptLines(
   transcriptPath: string,
   cachedLines?: string[]
 ): Promise<string[]> {
-  if (cachedLines) return cachedLines.filter((l) => l.trim())
-  try {
-    const text = await Bun.file(transcriptPath).text()
-    return text.split("\n").filter((l) => l.trim())
-  } catch {
-    return []
-  }
+  // The caller's line index counts from the current session's first line, not the file's.
+  const lines = cachedLines ?? (await readSessionLines(transcriptPath))
+  return lines.filter((l) => l.trim())
 }
 
 function extractUserContent(entry: unknown): unknown[] | null {

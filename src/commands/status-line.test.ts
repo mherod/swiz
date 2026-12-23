@@ -15,6 +15,7 @@ import {
   computeSessionStatusSnapshot,
   computeWantedLevel,
   computeWarmStatusLineSnapshot,
+  displayedSkills,
   formatActiveSkillsSegment,
   formatCountSegment,
   formatExecStatsSegment,
@@ -26,7 +27,7 @@ import {
   formatTaskCountSegment,
   getContextStatsPath,
   readContextStats,
-  readDisplayedSkills,
+  readRecentTranscriptLines,
   renderStatusLineFromSnapshot,
   renderWantedStars,
   summarizeGitHubCiRuns,
@@ -36,8 +37,14 @@ import {
 const tmp = useTempDir("swiz-status-line-")
 
 describe("warm session status snapshots", () => {
-  it("resolves the provider once and captures skills and infractions together", async () => {
-    const calls = { find: 0, lines: 0, skills: 0 }
+  it("resolves the provider once and shares one recent read between skills and read rate", async () => {
+    const calls = { find: 0, lines: 0, recent: 0 }
+    const use = (name: string, input: object) =>
+      JSON.stringify({
+        type: "assistant",
+        timestamp: new Date().toISOString(),
+        message: { role: "assistant", content: [{ type: "tool_use", name, input }] },
+      })
     const snapshot = await computeSessionStatusSnapshot("/project", "session-1", {
       findSessions: async () => {
         calls.find++
@@ -47,10 +54,9 @@ describe("warm session status snapshots", () => {
         calls.lines++
         return []
       },
-      readAllLines: async () => [],
-      readSkills: async () => {
-        calls.skills++
-        return ["morning-standup"]
+      readRecentLines: async () => {
+        calls.recent++
+        return [use("Skill", { skill: "morning-standup" }), use("Read", { file_path: "/a.ts" })]
       },
     })
 
@@ -58,9 +64,9 @@ describe("warm session status snapshots", () => {
       sessionPath: "/transcript.jsonl",
       activeSkills: ["morning-standup"],
       infractionWantedLevel: 0,
-      readsPerMinute: 0,
+      readsPerMinute: 1,
     })
-    expect(calls).toEqual({ find: 1, lines: 1, skills: 1 })
+    expect(calls).toEqual({ find: 1, lines: 1, recent: 1 })
   })
 
   it("keeps recently used skills visible after a compaction", async () => {
@@ -81,7 +87,9 @@ describe("warm session status snapshots", () => {
       { type: "user", message: { role: "user", content: "Summary of earlier work" } },
     ]
     await Bun.write(path, lines.map((line) => JSON.stringify(line)).join("\n"))
-    expect(await readDisplayedSkills(path)).toEqual(["plugg-reporting:reporting"])
+    expect(displayedSkills(await readRecentTranscriptLines(path))).toEqual([
+      "plugg-reporting:reporting",
+    ])
     // Gates still require the skill to be loaded again after compaction.
     expect(await getRecentlyInvokedSkillsForCurrentSession(path)).toEqual([])
   })
@@ -103,7 +111,7 @@ describe("warm session status snapshots", () => {
     const lines = [...skills, ...burst]
     await Bun.write(path, lines.map((line) => JSON.stringify(line)).join("\n"))
     // Newest first, so the capped segment hides the oldest.
-    expect(await readDisplayedSkills(path)).toEqual(["push", "commit"])
+    expect(displayedSkills(await readRecentTranscriptLines(path))).toEqual(["push", "commit"])
     expect(await getRecentlyInvokedSkillsForCurrentSession(path)).toEqual([])
   })
 

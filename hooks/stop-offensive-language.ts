@@ -10,7 +10,7 @@
 import type { SwizHookOutput, SwizStopHook } from "../src/SwizHook.ts"
 import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import { type StopHookInput, stopHookInputSchema } from "../src/schemas.ts"
-import { extractSessionLines } from "../src/transcript-summary.ts"
+import { readCurrentSessionLines } from "../src/transcript-summary.ts"
 import { blockStopObj } from "../src/utils/hook-response.ts"
 import {
   extractLastAssistantText,
@@ -28,9 +28,8 @@ export async function evaluateStopOffensiveLanguage(input: StopHookInput): Promi
   if (transcriptSummary?.sessionLines && Array.isArray(transcriptSummary.sessionLines)) {
     lines = transcriptSummary.sessionLines
   } else {
-    // Fallback: read full transcript and extract session-scoped lines
-    const fullText = await Bun.file(transcriptPath).text()
-    lines = extractSessionLines(fullText)
+    // Fallback: read the session-scoped lines from the end of the transcript
+    lines = (await readCurrentSessionLines(transcriptPath)) ?? []
   }
 
   if (lines.length === 0) return {}

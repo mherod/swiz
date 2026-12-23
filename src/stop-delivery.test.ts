@@ -129,18 +129,26 @@ test("treats missing or malformed background tasks as nothing running", () => {
   }
 })
 
-test("only what the user typed can decline a push, and the latest word wins", () => {
+test("only what the user typed can decline a push, and the latest word wins", async () => {
+  const path = join(await tempDirs.create(), "transcript.jsonl")
+  const declined = async (...lines: string[]) => {
+    await Bun.write(path, `${lines.join("\n")}\n`)
+    return await userDeclinedPush(path)
+  }
   const no = "Don't push yet"
-  expect(userDeclinedPush([typed(no)])).toBe(true)
-  expect(userDeclinedPush([typed([{ type: "text", text: no }])])).toBe(true)
+  const yes = "go ahead and push"
+  expect(await declined(typed(no))).toBe(true)
+  expect(await declined(typed([{ type: "text", text: no }]))).toBe(true)
   expect(
-    userDeclinedPush([
-      JSON.stringify({ type: "attachment", attachment: { type: "queued_command", prompt: no } }),
-    ])
+    await declined(
+      JSON.stringify({ type: "attachment", attachment: { type: "queued_command", prompt: no } })
+    )
   ).toBe(true)
-  expect(userDeclinedPush([typed(no), typed("go ahead and push")])).toBe(false)
-  expect(userDeclinedPush([typed(no, { isMeta: true })])).toBe(false)
-  expect(userDeclinedPush([typed(`<bash-stdout>${no}</bash-stdout>`)])).toBe(false)
+  expect(await declined(typed(no), typed(yes))).toBe(false)
+  expect(await declined(typed(yes), typed(no), typed("thanks"))).toBe(true)
+  expect(await declined(typed(no, { isMeta: true }))).toBe(false)
+  expect(await declined(typed(`<bash-stdout>${no}</bash-stdout>`))).toBe(false)
   const assistant = JSON.stringify({ type: "assistant", message: { content: no } })
-  expect(userDeclinedPush([assistant])).toBe(false)
+  expect(await declined(assistant)).toBe(false)
+  expect(await userDeclinedPush(`${path}.missing`)).toBe(false)
 })

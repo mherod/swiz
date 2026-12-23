@@ -1,8 +1,11 @@
 import { describe, expect, it } from "bun:test"
+import { join } from "node:path"
+import { useTempDir } from "../utils/test-utils.ts"
 import {
   bareTaskId,
   collectSessionOwnedTaskIds,
   isTaskOwnedBySession,
+  readSessionOwnedTaskIds,
 } from "./session-task-ownership.ts"
 
 function toolUse(id: string, name: string): string {
@@ -50,6 +53,24 @@ describe("collectSessionOwnedTaskIds", () => {
       toolResult("e", "Created #0e3a-99 — echoed by a shell command"),
     ])
     expect(owned.size).toBe(0)
+  })
+})
+
+describe("readSessionOwnedTaskIds", () => {
+  const tempDirs = useTempDir("swiz-owned-tasks-")
+
+  it("pairs calls with later results while streaming the file", async () => {
+    const path = join(await tempDirs.create(), "transcript.jsonl")
+    // Padding pushes the result into a later read chunk than its call.
+    const padding = JSON.stringify({ type: "user", message: { content: "é".repeat(400_000) } })
+    const lines = [toolUse("a", "mcp__swiz__TaskCreate"), padding, toolResult("a", "Created #x-1")]
+    await Bun.write(path, lines.join("\n"))
+    expect([...(await readSessionOwnedTaskIds(path))]).toEqual(["x-1"])
+  })
+
+  it("owns nothing when the transcript is missing or not given", async () => {
+    expect((await readSessionOwnedTaskIds("/nonexistent/transcript.jsonl")).size).toBe(0)
+    expect((await readSessionOwnedTaskIds(undefined)).size).toBe(0)
   })
 })
 

@@ -29,6 +29,7 @@ import {
   resolveSkillRecencyOptions,
   skillExistsForHookPayload,
 } from "../src/skill-utils.ts"
+import { streamJsonlLines } from "../src/utils/jsonl.ts"
 
 const SKILL_NAME = GATE_REQUIRED_SKILLS.collaborateWithAnotherAgent.name
 
@@ -42,12 +43,13 @@ async function wasSkillInvokedEarlierInSession(input: Record<string, unknown>): 
   const transcriptPath = input.transcript_path
   if (typeof transcriptPath !== "string" || !transcriptPath) return false
   try {
-    const text = await Bun.file(transcriptPath).text()
-    return hasSkillInSessionLines(text.split("\n"), SKILL_NAME)
+    for await (const line of streamJsonlLines(transcriptPath)) {
+      if (line.includes(SKILL_NAME) && hasSkillInSessionLines([line], SKILL_NAME)) return true
+    }
   } catch {
     // Unreadable transcript means no evidence of an earlier invocation; the gate stands.
-    return false
   }
+  return false
 }
 
 function formatInvokedSkills(skills: string[]): string {

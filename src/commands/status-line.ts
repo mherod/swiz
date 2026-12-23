@@ -33,6 +33,7 @@ import { isIncompleteTaskStatus } from "../tasks/task-recovery.ts"
 import { readTasksAcrossStores } from "../tasks/task-repository.ts"
 import { findAllProviderSessions } from "../transcript-sessions.ts"
 import {
+  CURRENT_SESSION_USAGE_MAX_AGE_MS,
   collectCurrentSessionUsageEvents,
   filterRecentCurrentSessionUsageEvents,
 } from "../transcript-summary.ts"
@@ -46,7 +47,7 @@ import {
   type ProjectFileOwnershipSummary,
   resolveProjectFileOwnershipSummary,
 } from "../utils/session-file-ownership.ts"
-import { readAllTranscriptLines, readSessionLines } from "../utils/transcript.ts"
+import { readSessionLines, readTranscriptLinesSince } from "../utils/transcript.ts"
 import type { SerializedDaemonMetrics } from "./daemon/cache/metrics.ts"
 import { getDaemonPort } from "./daemon/daemon-admin.ts"
 
@@ -106,19 +107,24 @@ export interface WarmStatusLineSnapshot {
 interface SessionStatusSnapshotDependencies {
   findSessions: typeof findAllProviderSessions
   readLines: typeof readSessionLines
-  /** Whole transcript, ignoring compaction/system boundaries — the read rate spans the session. */
-  readAllLines: typeof readAllTranscriptLines
-  readSkills: typeof readDisplayedSkills
+  readRecentLines: typeof readRecentTranscriptLines
+}
+
+/**
+ * Lines from the skill window, which also covers the read rate's last minute. Ignores
+ * compaction, and never loads the rest: this runs on every refresh of every session.
+ */
+export function readRecentTranscriptLines(transcriptPath: string): Promise<string[]> {
+  return readTranscriptLinesSince(transcriptPath, Date.now() - CURRENT_SESSION_USAGE_MAX_AGE_MS)
 }
 
 /**
  * Skills used recently, newest first, for display only. Hosts carry invoked skills across compaction, so this
- * reads past the boundary. Skill gates deliberately do not: they want the skill loaded again.
+ * takes lines from past the boundary. Skill gates deliberately do not: they want the skill loaded again.
  * Only age limits the list, because tool results count as turns and a busy session makes dozens.
  */
-export async function readDisplayedSkills(transcriptPath: string): Promise<string[]> {
-  const lines = await readAllTranscriptLines(transcriptPath)
-  const events = filterRecentCurrentSessionUsageEvents(lines, { maxTurns: Infinity })
+export function displayedSkills(recentLines: string[]): string[] {
+  const events = filterRecentCurrentSessionUsageEvents(recentLines, { maxTurns: Infinity })
   const skills = events.filter((e) => e.kind === "skill").map((e) => e.value)
   return [...new Set(skills.reverse())]
 }
@@ -126,8 +132,7 @@ export async function readDisplayedSkills(transcriptPath: string): Promise<strin
 const DEFAULT_SESSION_STATUS_DEPENDENCIES: SessionStatusSnapshotDependencies = {
   findSessions: findAllProviderSessions,
   readLines: readSessionLines,
-  readAllLines: readAllTranscriptLines,
-  readSkills: readDisplayedSkills,
+  readRecentLines: readRecentTranscriptLines,
 }
 
 export async function computeSessionStatusSnapshot(
@@ -152,16 +157,15 @@ export async function computeSessionStatusSnapshot(
       ? sessions.find((candidate) => candidate.id === sessionId)
       : sessions[0]
     if (!session?.path) return empty
-    const [activeSkills, lines, allLines] = await Promise.all([
-      dependencies.readSkills(session.path).catch(() => null),
+    const [lines, recentLines] = await Promise.all([
       dependencies.readLines(session.path).catch(() => null),
-      dependencies.readAllLines(session.path).catch(() => null),
+      dependencies.readRecentLines(session.path).catch(() => null),
     ])
     return {
       sessionPath: session.path,
-      activeSkills,
+      activeSkills: recentLines ? displayedSkills(recentLines) : null,
       infractionWantedLevel: lines ? standingWantedLevel(lines).wantedLevel : null,
-      readsPerMinute: allLines ? computeReadsPerMinute(allLines, Date.now(), cwd) : null,
+      readsPerMinute: recentLines ? computeReadsPerMinute(recentLines, Date.now(), cwd) : null,
     }
   } catch {
     return empty
@@ -1445,14 +1449,16 @@ async function applySnapshotFallbacks(
 ): Promise<string[] | null | undefined> {
   let activeSkills = snapshot.activeSkills
   if (activeSkills == null && sessionPath) {
-    activeSkills = await readDisplayedSkills(sessionPath).catch(() => null)
+    activeSkills = await readRecentTranscriptLines(sessionPath)
+      .then(displayedSkills)
+      .catch(() => null)
   }
   if (snapshot.execStats === undefined) snapshot.execStats = await readExecStatsForCwd(cwd)
   if (snapshot.queuedSteers === undefined) {
     snapshot.queuedSteers = await readQueuedSteerCounts(sessionId)
   }
   if (snapshot.readsPerMinute === undefined && sessionPath) {
-    snapshot.readsPerMinute = await readAllTranscriptLines(sessionPath)
+    snapshot.readsPerMinute = await readRecentTranscriptLines(sessionPath)
       .then((lines) => computeReadsPerMinute(lines, Date.now(), cwd))
       .catch(() => null)
   }

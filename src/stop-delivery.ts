@@ -11,7 +11,7 @@ import { sessionEditProjectKeys } from "./session-edit-identity.ts"
 import { canonicalClaimPath } from "./session-file-claims.ts"
 import { NO_PUSH_RE, PUSH_APPROVAL_PATTERNS } from "./transcript-push-gate.ts"
 import { tryParseJsonLine } from "./utils/jsonl.ts"
-import { readAllTranscriptLines } from "./utils/transcript.ts"
+import { reverseJsonlLines } from "./utils/jsonl-reverse.ts"
 
 /** Commit hooks can reformat a file, which records the edit shortly after the commit. */
 const COMMIT_HOOK_SLACK_MS = 5 * 60_000
@@ -84,16 +84,25 @@ function typedText(line: string): string {
     .join("\n")
 }
 
-/** True when the user's latest word on pushing was not to. */
-export function userDeclinedPush(lines: string[]): boolean {
-  let declined = false
-  for (const line of lines) {
-    const text = typedText(line)
-    if (!text) continue
-    if (NO_PUSH_RE.test(text)) declined = true
-    else if (PUSH_APPROVAL_PATTERNS.some((pattern) => pattern.test(text))) declined = false
-  }
-  return declined
+/** What one line says about pushing: true to decline, false to approve, null for neither. */
+function pushDeclinedIn(line: string): boolean | null {
+  const text = typedText(line)
+  if (!text) return null
+  if (NO_PUSH_RE.test(text)) return true
+  return PUSH_APPROVAL_PATTERNS.some((pattern) => pattern.test(text)) ? false : null
+}
+
+/** True when the user's latest word on pushing was not to. An unreadable transcript says nothing. */
+export async function userDeclinedPush(transcriptPath: string): Promise<boolean> {
+  try {
+    const file = Bun.file(transcriptPath)
+    const { size } = await file.stat()
+    for await (const line of reverseJsonlLines(file, size)) {
+      const declined = pushDeclinedIn(line)
+      if (declined !== null) return declined
+    }
+  } catch {}
+  return false
 }
 
 interface CommitFiles {
@@ -180,7 +189,7 @@ export async function sessionMustFinishDelivery(input: StopHookInput): Promise<b
   if (!cwd || !sessionId) return false
   try {
     if (!(await sessionOwnsDelivery(cwd, sessionId))) return false
-    return !transcriptPath || !userDeclinedPush(await readAllTranscriptLines(transcriptPath))
+    return !transcriptPath || !(await userDeclinedPush(transcriptPath))
   } catch {
     return false
   }

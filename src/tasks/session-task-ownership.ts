@@ -9,9 +9,10 @@
  * them would let any onlooker keep a dead row alive (the renewal loop on
  * plugg-platform #0e3a-2714/2762/2941, re-noted hourly by a non-owner).
  *
- * Leaf module: node builtins only, so dispatch-loaded hooks can import it.
+ * Leaf module: builtins and the JSONL reader only, so dispatch-loaded hooks can import it.
  */
 
+import { streamJsonlLines } from "../utils/jsonl.ts"
 import type { TaskStoreKey } from "./task-store-path.ts"
 
 const TASK_ID = "([A-Za-z0-9][\\w-]*)"
@@ -101,26 +102,36 @@ function visitBlock(
   )
 }
 
-/** Task ids this transcript's session created or moved through a status transition. */
-export function collectSessionOwnedTaskIds(lines: Iterable<string>): Set<string> {
+function createOwnedTaskCollector(): { owned: Set<string>; visit: (line: string) => void } {
   const taskToolById = new Map<string, TaskToolKind>()
   const owned = new Set<string>()
-  for (const line of lines) {
+  const visit = (line: string) => {
     // Results carry no tool name ("Created #id"), so prefilter on the block types only.
-    if (!line.includes('"tool_')) continue
+    if (!line.includes('"tool_')) return
     for (const block of contentBlocks(line)) visitBlock(block, taskToolById, owned)
   }
+  return { owned, visit }
+}
+
+/** Task ids this transcript's session created or moved through a status transition. */
+export function collectSessionOwnedTaskIds(lines: Iterable<string>): Set<string> {
+  const { owned, visit } = createOwnedTaskCollector()
+  for (const line of lines) visit(line)
   return owned
 }
 
-/** Read a transcript's owned task ids; an unreadable transcript owns nothing. */
+/**
+ * Read a transcript's owned task ids; an unreadable transcript owns nothing.
+ * Streamed, because parallel shell calls each run this over the same large file.
+ */
 export async function readSessionOwnedTaskIds(
   transcriptPath: string | undefined
 ): Promise<Set<string>> {
   if (!transcriptPath) return new Set()
+  const { owned, visit } = createOwnedTaskCollector()
   try {
-    const text = await Bun.file(transcriptPath).text()
-    return collectSessionOwnedTaskIds(text.split("\n"))
+    for await (const line of streamJsonlLines(transcriptPath)) visit(line)
+    return owned
   } catch {
     return new Set()
   }

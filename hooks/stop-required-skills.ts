@@ -27,11 +27,12 @@ import { isIncompleteTaskStatus, readHookTasks } from "../src/tasks/task-recover
 import {
   type CurrentSessionUsageEvent,
   collectCurrentSessionUsageEvents,
-  extractSessionLines,
   getCurrentSessionToolUsage,
+  readCurrentSessionLines,
 } from "../src/transcript-summary.ts"
 import { blockStopObj } from "../src/utils/hook-response.ts"
 import { type ActionPlanItem, formatActionPlan } from "../src/utils/inline-hook-helpers.ts"
+import { streamJsonlLines } from "../src/utils/jsonl.ts"
 import { cleanPeerBranch } from "../src/utils/session-branch-ownership.ts"
 
 interface RequiredStopSkillContext {
@@ -68,14 +69,6 @@ function parseTranscriptLine(line: string): unknown {
   } catch {
     return null
   }
-}
-
-function findLastSystemBoundary(lines: string[]): number {
-  for (let index = lines.length - 1; index >= 0; index--) {
-    const entry = parseTranscriptLine(lines[index] ?? "")
-    if (isRecord(entry) && entry.type === "system") return index
-  }
-  return -1
 }
 
 function isSkillInvocation(block: unknown, skillName: string): boolean {
@@ -159,17 +152,17 @@ async function hasPreCompactionSkill(
   skillName: string
 ): Promise<boolean> {
   if (!transcriptPath) return false
+  let invoked = false
   try {
-    const text = await Bun.file(transcriptPath).text()
-    const lines = text.split("\n").filter(Boolean)
-    const boundaryIdx = findLastSystemBoundary(lines)
-    if (boundaryIdx <= 0) return false
-    return lines
-      .slice(0, boundaryIdx)
-      .some((line) => entryInvokesSkill(parseTranscriptLine(line), skillName))
-  } catch {
-    return false
-  }
+    for await (const line of streamJsonlLines(transcriptPath)) {
+      // Parse only lines that can matter: the scan covers the whole transcript.
+      if (invoked ? !line.includes('"system"') : !line.includes(skillName)) continue
+      const entry = parseTranscriptLine(line)
+      if (!invoked) invoked = entryInvokesSkill(entry, skillName)
+      else if (isRecord(entry) && entry.type === "system") return true
+    }
+  } catch {}
+  return false
 }
 
 async function countIncompleteSessionTasks(input: StopHookInput): Promise<number> {
@@ -256,8 +249,8 @@ async function getAllCurrentSessionUsageEvents(
   if (summarizedEvents || !input.transcript_path) return summarizedEvents
 
   try {
-    const text = await Bun.file(input.transcript_path).text()
-    return collectCurrentSessionUsageEvents(extractSessionLines(text))
+    const lines = await readCurrentSessionLines(input.transcript_path)
+    return lines ? collectCurrentSessionUsageEvents(lines) : undefined
   } catch {
     return undefined
   }

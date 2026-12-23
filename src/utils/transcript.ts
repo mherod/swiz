@@ -12,7 +12,8 @@ import {
   readCurrentSessionLines,
 } from "../transcript-summary.ts"
 import { extractTextFromUnknownContent } from "../transcript-utils.ts"
-import { splitJsonlLines, tryParseJsonLine } from "./jsonl.ts"
+import { tryParseJsonLine } from "./jsonl.ts"
+import { reverseJsonlLines } from "./jsonl-reverse.ts"
 
 // ── ANSI stripping ────────────────────────────────────────────────────────────
 
@@ -155,16 +156,34 @@ export async function resolveSessionLines(
   return transcriptPath ? readSessionLines(transcriptPath) : []
 }
 
+/** An entry can land slightly out of order, so one old timestamp does not end the scan. */
+const OLD_ENTRIES_BEFORE_STOP = 50
+
 /**
- * Read all lines from a transcript JSONL file, ignoring the session boundary.
- * Use when a hook needs to detect patterns that span across sessions/compactions.
- * Returns all non-empty lines.
+ * Transcript lines stamped at or after `sinceMs`, oldest first, ignoring the session boundary.
+ * Reads backwards from the end and stops at older entries, so the cost follows recent activity
+ * and not file size: transcripts reach hundreds of megabytes, and the daemon reads them often.
  */
-export async function readAllTranscriptLines(transcriptPath: string): Promise<string[]> {
+export async function readTranscriptLinesSince(
+  transcriptPath: string,
+  sinceMs: number
+): Promise<string[]> {
+  const recent: string[] = []
+  let oldInARow = 0
   try {
-    const text = await Bun.file(transcriptPath).text()
-    return splitJsonlLines(text)
+    const file = Bun.file(transcriptPath)
+    const { size } = await file.stat()
+    for await (const line of reverseJsonlLines(file, size)) {
+      const entry = tryParseJsonLine(line) as { timestamp?: string } | undefined
+      const at = Date.parse(entry?.timestamp ?? "")
+      if (!Number.isFinite(at)) continue
+      if (at >= sinceMs) {
+        recent.push(line)
+        oldInARow = 0
+      } else if (++oldInARow >= OLD_ENTRIES_BEFORE_STOP) break
+    }
   } catch {
     return []
   }
+  return recent.reverse()
 }

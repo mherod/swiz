@@ -22,6 +22,7 @@ import { isShellTool } from "../src/tool-matchers.ts"
 import { gitCheckoutRefExists } from "../src/utils/git-checkout.ts"
 import { gitInvocationDirectory } from "../src/utils/git-invocation.ts"
 import { collectGitBranchChanges, gitBranchChange } from "../src/utils/git-utils.ts"
+import { streamJsonlLines } from "../src/utils/jsonl.ts"
 import {
   type ParsedGitInvocationTokens,
   parseGitInvocationTokens,
@@ -88,8 +89,18 @@ async function mainBaseDirectory(command: string, cwd: string): Promise<string |
   return null
 }
 
-function isHotfixOrReleaseIntent(transcript: string): boolean {
-  return HOTFIX_RELEASE_KEYWORDS_RE.test(transcript)
+/**
+ * Scanning the full history is intentional: release/hotfix authorization may have
+ * been declared before compaction and must remain valid for the workflow.
+ */
+async function hasHotfixOrReleaseIntent(transcriptPath: string | undefined): Promise<boolean> {
+  if (!transcriptPath) return false
+  try {
+    for await (const line of streamJsonlLines(transcriptPath)) {
+      if (HOTFIX_RELEASE_KEYWORDS_RE.test(line)) return true
+    }
+  } catch {}
+  return false
 }
 
 function extractInputDetails(hookInput: ToolHookInput): {
@@ -120,15 +131,7 @@ export async function evaluateGitFlowGate(input: unknown): Promise<SwizHookOutpu
     )
   }
 
-  // Full-history read is intentional: release/hotfix authorization may have
-  // been declared before compaction and must remain valid for the workflow.
-  const transcript = hookInput.transcript_path
-    ? await Bun.file(hookInput.transcript_path)
-        .text()
-        .catch(() => "")
-    : ""
-
-  if (isHotfixOrReleaseIntent(transcript)) {
+  if (await hasHotfixOrReleaseIntent(hookInput.transcript_path)) {
     return preToolUseAllow(
       `Hotfix/release workflow detected in transcript: ${command.substring(0, 50)}... is allowed.`
     )
