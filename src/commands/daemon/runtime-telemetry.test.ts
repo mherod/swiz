@@ -6,14 +6,26 @@ import {
   getRuntimeTelemetry,
   handleCpuProfileRoute,
   handleStartupProfileRoute,
+  startRequestedStartupProfile,
   startRuntimeTelemetry,
-  startStartupProfile,
   summariseStackTraces,
 } from "./runtime-telemetry.ts"
 
 describe("startup profile", () => {
+  /** Must stay first: the profile state is module-wide and the next test starts one. */
+  test("does not run unless asked, and says how to ask", async () => {
+    for (const env of [{}, { SWIZ_STARTUP_PROFILE: "" }, { SWIZ_STARTUP_PROFILE: "0" }]) {
+      expect(startRequestedStartupProfile(env, 1)).toBe(false)
+    }
+    const response = handleStartupProfileRoute()
+    expect(response.status).toBe(404)
+    expect(await response.text()).toContain("SWIZ_STARTUP_PROFILE=1")
+    // A profile already in flight would refuse this one.
+    expect(await captureCpuProfile(1)).not.toBeNull()
+  }, 15_000)
+
   test("is reported as running, then served from memory", async () => {
-    startStartupProfile(1)
+    expect(startRequestedStartupProfile({ SWIZ_STARTUP_PROFILE: "1" }, 1)).toBe(true)
     const running = handleStartupProfileRoute()
     expect(running.status).toBe(202)
     expect(await running.text()).toContain("still running")

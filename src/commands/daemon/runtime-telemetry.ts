@@ -10,8 +10,11 @@
  * - CPU share: how much of each window the process spent on CPU.
  * - on-demand JS profile: which functions the thread was running
  *   (`GET /debug/cpu-profile?seconds=N&traces=N`).
- * - startup profile: the same, taken automatically over the first 90 seconds of
- *   every start and kept in memory (`GET /debug/startup-profile`).
+ * - startup profile: the same over the first 90 seconds, taken only when the
+ *   daemon starts with `SWIZ_STARTUP_PROFILE=1` (`GET /debug/startup-profile`).
+ *
+ * Memory that would normally be freed is kept while a profile runs, so never
+ * leave one on by default.
  */
 
 import { profile } from "bun:jsc"
@@ -290,10 +293,9 @@ let startupProfile: StartupProfileState | null = null
  * Profile the first `seconds` of the daemon's life and keep the summary in memory.
  *
  * A restart is when the thread stalls longest, and an on-demand profile cannot be requested
- * during those stalls because the request itself waits behind them. The daemon restarts on
- * every source edit and every commit, so this is also the state hooks most often meet.
+ * during those stalls because the request itself waits behind them.
  */
-export function startStartupProfile(seconds = STARTUP_PROFILE_SECONDS): void {
+function startStartupProfile(seconds = STARTUP_PROFILE_SECONDS): void {
   if (profileInFlight) return
   startupProfile = { status: "running", startedAtMs: Date.now(), seconds }
   void runProfile(seconds, STARTUP_PROFILE_SAMPLE_INTERVAL_US).then(
@@ -308,10 +310,28 @@ export function startStartupProfile(seconds = STARTUP_PROFILE_SECONDS): void {
   )
 }
 
+/**
+ * Off unless asked for. Commits and pushes restart the daemon, so this ran often, and while it
+ * ran each status-line refresh that read a whole 431 MB transcript kept about 1.7 GB.
+ */
+export function startRequestedStartupProfile(
+  env: Record<string, string | undefined> = process.env,
+  seconds = STARTUP_PROFILE_SECONDS
+): boolean {
+  if (env.SWIZ_STARTUP_PROFILE !== "1") return false
+  startStartupProfile(seconds)
+  return true
+}
+
 /** `GET /debug/startup-profile` — what the thread was doing while the daemon started. */
 export function handleStartupProfileRoute(): Response {
   const current = startupProfile
-  if (!current) return new Response("No startup profile was taken.\n", { status: 404 })
+  if (!current) {
+    return new Response(
+      "No startup profile was taken. Set SWIZ_STARTUP_PROFILE=1 in the daemon's environment and restart it.\n",
+      { status: 404 }
+    )
+  }
   if (current.status === "done") return new Response(current.text, { headers: PLAIN_TEXT })
   if (current.status === "failed") {
     return new Response(`Startup profile failed: ${current.reason}\n`, { status: 500 })
