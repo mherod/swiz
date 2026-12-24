@@ -646,6 +646,48 @@ describe("pretooluse-low-disk-space", () => {
       }
     })
 
+    test("the hook itself requests cleanup when its own sample is low", async () => {
+      const cwd = await temp.create()
+      const preload = join(cwd, "relief.ts")
+      const utils = join(import.meta.dir, "../src/utils")
+      await Bun.write(
+        preload,
+        `import { spyOn } from "bun:test"
+         import * as fs from "node:fs/promises"
+         import * as memory from ${JSON.stringify(join(utils, "available-memory.ts"))}
+         import * as relief from ${JSON.stringify(join(utils, "disk-relief.ts"))}
+         spyOn(fs, "statfs").mockResolvedValue({bsize: 1, bavail: Number(process.env.DISK)})
+         spyOn(memory, "getAvailableMemoryBytes").mockResolvedValue(${REQUIRED_MEMORY_BYTES})
+         spyOn(relief, "withDiskRelief").mockImplementation(async (output, readings) => ({
+           ...output, systemMessage: "relief " + readings.disk.at(-1).status,
+         }))`
+      )
+      const run = (disk: number) =>
+        spawnWithTimeout(
+          [process.execPath, "--preload", preload, join(import.meta.dir, "../", HOOK)],
+          {
+            cwd,
+            env: {
+              ...process.env,
+              HOME: cwd,
+              DISK: String(disk),
+              SWIZ_CAPTURE_INCOMING: "0",
+            },
+            stdin: JSON.stringify({
+              cwd,
+              tool_name: "Bash",
+              tool_input: { command: "bun run build" },
+            }),
+          }
+        )
+      const low = await run(LOW_DISK_BYTES)
+      expect(low.stdout, low.stderr).toContain("relief low")
+      expect(low.stdout).toContain('"deny"')
+      const healthy = await run(REQUIRED_DISK_BYTES)
+      expect(healthy.exitCode, healthy.stderr).toBe(0)
+      expect(healthy.stdout).not.toContain("relief")
+    })
+
     test("exits cleanly with no output for unrelated commands", async () => {
       const result = await runBashHook(HOOK, "df -h")
       expect(result.decision).toBeUndefined()

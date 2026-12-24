@@ -12,6 +12,7 @@ const dispatchPath = join(import.meta.dir, "../commands/dispatch.ts")
 const hookPath = join(import.meta.dir, "../../hooks/pretooluse-low-disk-space.ts")
 const memoryPath = join(import.meta.dir, "../utils/available-memory.ts")
 const batteryPath = join(import.meta.dir, "../utils/battery-level.ts")
+const reliefPath = join(import.meta.dir, "../utils/disk-relief.ts")
 
 interface Scenario {
   name: string
@@ -162,9 +163,16 @@ async function fixture(scenario: Scenario) {
      import * as fs from "node:fs/promises"
      import * as memory from ${JSON.stringify(memoryPath)}
      import * as power from ${JSON.stringify(batteryPath)}
+     import * as relief from ${JSON.stringify(reliefPath)}
      spyOn(power, "getBatteryLevel").mockResolvedValue(${scenario.battery === undefined ? 100 : scenario.battery})
      spyOn(memory, "getAvailableMemoryBytes").mockResolvedValue(${
        scenario.ram === undefined ? MIN_AVAILABLE_MEMORY_BYTES : scenario.ram
+     })
+     spyOn(relief, "withDiskRelief").mockImplementation(async output => {
+       await Bun.write(${JSON.stringify(join(cwd, "relief"))}, "")
+       const specific = output.hookSpecificOutput
+       const permissionDecisionReason = "cleanup note. " + specific.permissionDecisionReason
+       return { ...output, hookSpecificOutput: { ...specific, permissionDecisionReason } }
      })
      spyOn(fs, "statfs").mockImplementation(async dir => ({
        bavail: dir === ${JSON.stringify(join(cwd, "target"))} ? ${free} : ${sessionFree},
@@ -275,6 +283,10 @@ test.each(cases)("resource preflight — $name", async (scenario) => {
     )
     expect(result.exitCode, result.stderr).toBe(0)
     const response = JSON.parse(result.stdout)
+    // Cleanup is only considered for a denial that an enabled resource guard delivers.
+    const guarded = !!scenario.deny && scenario.battery === undefined
+    expect(await Bun.file(join(cwd, "relief")).exists()).toBe(guarded)
+    if (guarded) assertDenial(response, event, "cleanup note", "")
     if (scenario.deny) {
       expect(requests).toBe(0)
       if (scenario.battery !== undefined) {

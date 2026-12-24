@@ -11,7 +11,7 @@ import { TMP_ROOT } from "../temp-paths.ts"
 const LOCK_STALE_MS = 30_000
 const HEARTBEAT_MS = 5_000
 
-function pidAlive(pid: number): boolean {
+export function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return true

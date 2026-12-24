@@ -45,6 +45,8 @@ describe("disk recovery at low space", () => {
     'ps -axo pid,etime,comm | rg "/(go|gopls)$" | head -20',
     "swiz settings show --project | rg trunk",
     "git worktree prune --dry-run",
+    "sleep 25",
+    "sleep 25 && df -h",
   ])("allows %s through the disk gate", (command) => {
     expect(isDiskRecoveryCommand(command)).toBe(true)
   })
@@ -95,6 +97,8 @@ describe("disk recovery at low space", () => {
     "sort --compress-program=./build",
     "du -sh . > /tmp/huge.log",
     "env PATH=./custom-bin df",
+    "sleep 25 && bun run build",
+    "sleep $(bun run build)",
   ])("rejects ambiguous or chained commands: %s", (command) => {
     expect(isDiskRecoveryCommand(command)).toBe(false)
   })

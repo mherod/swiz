@@ -1,4 +1,5 @@
 import { detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
+import type { SwizHookOutput } from "../SwizHook.ts"
 import type { ResourceReadings, ResourceShortage } from "../utils/launch-resources.ts"
 import { mayExecuteShell } from "../utils/shell-execution.ts"
 import { recordDiskDecision } from "./disk-decision.ts"
@@ -9,6 +10,12 @@ async function uncheckedCommandDenial() {
   const { preToolUseDeny } = await import("../SwizHook.ts")
   const { RESOURCE_CHECK_FAILED } = await import("../utils/launch-resources.ts")
   return preToolUseDeny(RESOURCE_CHECK_FAILED)
+}
+
+function denialReason(output: SwizHookOutput): string | undefined {
+  return "hookSpecificOutput" in output
+    ? output.hookSpecificOutput?.permissionDecisionReason
+    : undefined
 }
 
 interface MeasuredShortage {
@@ -59,16 +66,19 @@ export async function tryLowDiskSpaceFastPath(
     return null
   }
 
+  // Only an enabled guard may start cleanup.
+  const { withDiskRelief } = await import("../utils/disk-relief.ts")
+  const denial = await withDiskRelief(result, readings)
   const { parseValidatedAgentDispatchWireJson } = await import("./dispatch-zod-surfaces.ts")
   const output =
     canonicalEvent === "permissionRequest"
       ? {
           hookSpecificOutput: {
             hookEventName: "PermissionRequest",
-            decision: { behavior: "deny", message: specific.permissionDecisionReason },
+            decision: { behavior: "deny", message: denialReason(denial) },
           },
         }
-      : result
+      : denial
   const response = parseValidatedAgentDispatchWireJson(
     output,
     canonicalEvent,

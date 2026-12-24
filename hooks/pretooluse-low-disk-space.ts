@@ -1156,6 +1156,8 @@ const pretooluseLowDiskSpace: SwizToolHook = {
     if (specific?.permissionDecision === "deny") {
       const { recordDiskDecision } = await import("../src/dispatch/disk-decision.ts")
       await recordDiskDecision("resourceHook", "deny", input, readings)
+      const { withDiskRelief } = await import("../src/utils/disk-relief.ts")
+      return await withDiskRelief(result, readings)
     }
     return result
   },

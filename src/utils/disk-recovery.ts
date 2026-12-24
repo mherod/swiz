@@ -38,6 +38,8 @@ const INSPECTION = new Set([
   "tr",
   "ps",
   "lsof",
+  // A blocked agent needs a way to wait while cleanup or another process finishes.
+  "sleep",
 ])
 const CLEANUP = new Set(["trash", "rmdir", "unlink", "rm"])
 const EMPTY_TRASH_SCRIPT = 'tell application "Finder" to empty trash'
