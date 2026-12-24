@@ -18,6 +18,9 @@ import {
   runStrategyPipeline,
 } from "./strategy-base.ts"
 
+/** Stop dispatches have a few seconds in all, and the agent waits for them. */
+const STOP_AUTO_STEER_TIMEOUT_MS = 4_000
+
 /** Resolved auto-steer context from an enriched payload. */
 interface StopAutoSteerContext {
   sessionId: string
@@ -86,25 +89,34 @@ async function tryOnSessionStopDelivery(enrichedPayloadStr: string): Promise<boo
   const store = getAutoSteerStore()
   if (!store.hasPending(ctx.safeSession, "on_session_stop")) return false
 
-  const { renderQueuedAutoSteerRequest, sendAutoSteer } = await import(
-    "../utils/auto-steer-helpers.ts"
-  )
+  const { autoSteerTargetFromPayload, deliverAutoSteer, renderQueuedAutoSteerRequest } =
+    await import("../utils/auto-steer-helpers.ts")
+  const opts = {
+    ...autoSteerTargetFromPayload(ctx.graceInput),
+    timeoutMs: STOP_AUTO_STEER_TIMEOUT_MS,
+  }
   const sent = new Set<string>()
   let deliveredCount = 0
   let batch = store.consumeOne(ctx.safeSession, "on_session_stop")
   while (batch.length > 0) {
     const req = batch[0]!
-    deliveredCount++
     if (!sent.has(req.message)) {
       const message = await renderQueuedAutoSteerRequest(ctx.sessionId, req, ctx.graceInput)
-      const ok = await sendAutoSteer(message, ctx.terminalApp)
-      if (ok) {
+      const delivery = await deliverAutoSteer(message, ctx.terminalApp, opts)
+      if (delivery === "not-sent") {
+        // Keep it for the next stop, and let this one run its hooks.
+        store.requeue(req.id)
+        break
+      }
+      if (delivery === "sent") {
         log(`   auto-steer: delivered on_session_stop message to terminal (${ctx.terminalApp})`)
       }
       sent.add(req.message)
     }
+    deliveredCount++
     batch = store.consumeOne(ctx.safeSession, "on_session_stop")
   }
+  if (deliveredCount === 0) return false
   log(`   on_session_stop: short-circuited ${deliveredCount} message(s) — skipping stop hooks`)
   return true
 }
@@ -122,9 +134,14 @@ async function tryAutoSteerStopBlock(
   const { getAutoSteerStore: getStore } = await import("../../src/auto-steer-store.ts")
   if (getStore().wasRecentlyDelivered(ctx.safeSession, blockReason, "on_session_stop")) return
 
-  const { renderAutoSteerMessage, sendAutoSteer } = await import("../utils/auto-steer-helpers.ts")
+  const { autoSteerTargetFromPayload, renderAutoSteerMessage, sendAutoSteer } = await import(
+    "../utils/auto-steer-helpers.ts"
+  )
   const message = await renderAutoSteerMessage(ctx.sessionId, blockReason, ctx.graceInput)
-  const sent = await sendAutoSteer(validateStopRewrite(blockReason, message), ctx.terminalApp)
+  const sent = await sendAutoSteer(validateStopRewrite(blockReason, message), ctx.terminalApp, {
+    ...autoSteerTargetFromPayload(ctx.graceInput),
+    timeoutMs: STOP_AUTO_STEER_TIMEOUT_MS,
+  })
   if (!sent) return
   log(
     `   auto-steer: sent stop block reason to terminal (${ctx.terminalApp}) — converting to allow`

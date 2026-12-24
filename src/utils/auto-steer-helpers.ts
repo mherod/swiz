@@ -7,6 +7,7 @@
 
 import { readFileSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { z } from "zod"
+import { detectCurrentAgentFromEnv, detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
 import { type AutoSteerTrigger, CHANNEL_DELIVERABLE_TRIGGER_SET } from "../auto-steer-store.ts"
 import { projectKeyFromCwd } from "../project-key.ts"
 import { isWithinUserMessageGrace } from "../tasks/task-governance-grace.ts"
@@ -17,6 +18,8 @@ import {
   swizMcpChannelStatusPath,
 } from "../temp-paths.ts"
 import { isAutoSteerDeferredForForegroundAppName } from "./auto-steer-foreground.ts"
+import type { PaneDelivery } from "./iterm-pane.ts"
+import { type DispatchTerminal, itermPaneId } from "./terminal-detection.ts"
 
 type HumaniseModule = typeof import("./humanise.ts")
 
@@ -414,8 +417,54 @@ export async function isAutoSteerAvailable(sessionId: string): Promise<string | 
 }
 
 export type SendAutoSteerOptions = {
-  /** If the user focuses a chat app before send, re-schedule this session's request (PostToolUse path). */
+  /** If a chat app is in front or the pane refuses, re-schedule for this session's next turn. */
   requeueOnForegroundDeferSessionId?: string
+  /**
+   * The iTerm2 pane the agent runs in. Callers with a dispatch payload pass its
+   * `_terminal.paneId`, or null when it has none: the daemon's own environment
+   * could name a different pane. Left out, it comes from this process.
+   */
+  paneId?: string | null
+  /** The agent running in that pane. Left out, it comes from this process. */
+  agentId?: string | null
+  /** A shorter limit for callers that hold up the agent, such as stop hooks. */
+  timeoutMs?: number
+}
+
+/** Where a dispatch payload says its agent is running. */
+export function autoSteerTargetFromPayload(
+  payload: Record<string, any>
+): Pick<SendAutoSteerOptions, "paneId" | "agentId"> {
+  const terminal = payload._terminal as Partial<DispatchTerminal> | undefined
+  // Without a terminal the hook is running on its own, next to the agent.
+  if (!terminal) return {}
+  return {
+    paneId: terminal.paneId ?? null,
+    agentId: detectCurrentAgentFromHookPayload(payload)?.id ?? null,
+  }
+}
+
+/** Null when the pane is unknown, so that only the focused session can be reached. */
+async function deliverToKnownPane(
+  message: string,
+  {
+    paneId = itermPaneId(),
+    agentId = detectCurrentAgentFromEnv()?.id,
+    timeoutMs,
+    requeueOnForegroundDeferSessionId: sid,
+  }: SendAutoSteerOptions = {}
+): Promise<PaneDelivery | null> {
+  if (!paneId) return null
+  const { deliverToItermPane } = await import("./iterm-pane.ts")
+  const delivery = await deliverToItermPane({
+    paneId,
+    message,
+    escapedMessage: escapeForAppleScript(message),
+    agentId,
+    timeoutMs,
+  })
+  if (delivery === "not-sent" && sid) await scheduleAutoSteer(sid, message)
+  return delivery
 }
 
 let autoSteerMutex: Promise<void> = Promise.resolve()
@@ -447,27 +496,30 @@ async function deferAutoSteerWhenChatForeground(
 }
 
 /**
- * Send a steering message directly to the terminal via AppleScript.
- * Use this for immediate sends (e.g. stop hooks) where there's no future
- * PostToolUse cycle to consume a scheduled request.
- *
- * Returns true if the message was sent, false if terminal unsupported or send failed.
+ * Send a steering message directly to the terminal, and say what became of it.
+ * Only `not-sent` is safe to retry: after `uncertain`, a second attempt could
+ * repeat text that already reached the agent.
  */
-export async function sendAutoSteer(
+export async function deliverAutoSteer(
   message: string,
   terminalApp?: string | null,
   opts?: SendAutoSteerOptions
-): Promise<boolean> {
-  return withAutoSteerMutex(async () => {
+): Promise<PaneDelivery> {
+  return withAutoSteerMutex(async (): Promise<PaneDelivery> => {
     const detected = terminalApp ?? (await import("./terminal-detection.ts")).detectTerminal().app
-    if (!AUTOSTEER_SUPPORTED_TERMINALS.has(detected)) return false
+    if (!AUTOSTEER_SUPPORTED_TERMINALS.has(detected)) return "not-sent"
+
+    // Reaching a known pane leaves the user's focus alone, so the chat-app
+    // deferral below does not apply to it.
+    const delivery = detected === "iterm2" ? await deliverToKnownPane(message, opts) : null
+    if (delivery) return delivery
 
     const { createScript, runScript } = await import("applescript-node")
     const escaped = escapeForAppleScript(message)
     const targetApp = TERMINAL_APP_NAME[detected as AutoSteerTerminalKind]
 
     const originalFrontApp = await getFrontmostAppName(createScript, runScript)
-    if (await deferAutoSteerWhenChatForeground(originalFrontApp, message, opts)) return false
+    if (await deferAutoSteerWhenChatForeground(originalFrontApp, message, opts)) return "not-sent"
 
     const alreadyFrontmost = originalFrontApp === targetApp
 
@@ -486,8 +538,24 @@ export async function sendAutoSteer(
       await runScript(createScript().tell(originalFrontApp).raw("activate").end())
     }
 
-    return true
-  }).catch(() => false)
+    return "sent"
+  }).catch((): PaneDelivery => "not-sent")
+}
+
+/**
+ * Send a steering message directly to the terminal.
+ * Use this for immediate sends (e.g. stop hooks) where there's no future
+ * PostToolUse cycle to consume a scheduled request.
+ *
+ * Returns true only if the message was sent. Use `deliverAutoSteer` to decide
+ * whether to retry.
+ */
+export async function sendAutoSteer(
+  message: string,
+  terminalApp?: string | null,
+  opts?: SendAutoSteerOptions
+): Promise<boolean> {
+  return (await deliverAutoSteer(message, terminalApp, opts)) === "sent"
 }
 
 /**

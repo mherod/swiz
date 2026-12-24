@@ -14,7 +14,8 @@
  * The `asap` trigger is delivered at schedule time (see scheduleAutoSteer), not
  * here, and `on_session_stop` is delivered by the Stop blocking strategy.
  *
- * Consumes scheduled requests from the SQLite queue and sends them via AppleScript.
+ * Consumes scheduled requests from the SQLite queue and types them into the
+ * agent's own iTerm2 pane, or into the focused window when the pane is unknown.
  * This is an async fire-and-forget hook — it does not block tool execution.
  *
  * Terminal detection is injected into the payload by src/commands/dispatch.ts
@@ -36,10 +37,11 @@ import {
 } from "../src/tool-matchers.ts"
 import { shouldDeferAutoSteerForForegroundChatApp } from "../src/utils/auto-steer-foreground.ts"
 import {
+  autoSteerTargetFromPayload,
   consumeAutoSteerRequest,
+  deliverAutoSteer,
   isAppleScriptTerminalApp,
   renderQueuedAutoSteerRequest,
-  sendAutoSteer,
 } from "../src/utils/auto-steer-helpers.ts"
 import { GIT_COMMIT_RE } from "../src/utils/shell-patterns.ts"
 import type { TerminalApp } from "../src/utils/terminal-detection.ts"
@@ -148,14 +150,15 @@ async function deliverTriggers(
     const req = await consumeAutoSteerRequest(sessionId, trigger)
     if (req && !sent.has(req.message)) {
       const message = await renderQueuedAutoSteerRequest(sessionId, req, graceInput)
-      const ok = await sendAutoSteer(message, app)
-      if (ok) {
-        sent.add(req.message)
-      } else {
-        // Send failed or was deferred for a foreground chat app. Re-enqueueing a
-        // fresh row would be rejected by the delivered-row dedup window, so the
+      const delivery = await deliverAutoSteer(message, app, autoSteerTargetFromPayload(graceInput))
+      if (delivery === "not-sent") {
+        // The pane was busy or a chat app was in front. Re-enqueueing a fresh
+        // row would be rejected by the delivered-row dedup window, so the
         // consumed row itself is returned to the queue for the next cycle.
         store.requeue(req.id)
+      } else {
+        // An uncertain message is not retried either: it may already be typed.
+        sent.add(req.message)
       }
     }
   }

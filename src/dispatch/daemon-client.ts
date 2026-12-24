@@ -1,7 +1,7 @@
 /** Lightweight transport shared by both CLI entry points; no manifest or engine imports. */
 import { identityHookApplies, unverifiedIdentityResponse } from "../github-hook-identity.ts"
 import { swizDaemonCircuitPath } from "../temp-paths.ts"
-import { detectTerminal } from "../utils/terminal-detection.ts"
+import { detectDispatchTerminal } from "../utils/terminal-detection.ts"
 import { callerEnv } from "./caller-env.ts"
 import { GIT_HOOK_EVENTS } from "./git-hook-events.ts"
 import { formatRecoveryOutput } from "./recovery-output.ts"
@@ -390,10 +390,7 @@ export function enrichDispatchPayload(
   agentId?: string,
   processStartedAt?: number
 ): void {
-  if (!payload._terminal) {
-    const terminal = detectTerminal()
-    payload._terminal = { app: terminal.app, name: terminal.name }
-  }
+  if (!payload._terminal) payload._terminal = detectDispatchTerminal()
   payload._env = callerEnv(payload._env ?? process.env) ?? {}
   if (agentId && !payload._agent) payload._agent = agentId
   if (processStartedAt !== undefined) {

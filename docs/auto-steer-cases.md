@@ -31,16 +31,40 @@ are defined in `src/auto-steer-store.ts`.
 
 A scheduled message reaches the agent through one of two transports:
 
-- **AppleScript terminal** (preferred): the message is typed into the active
-  iTerm2 / Terminal window. `asap` types immediately at schedule time; the other
-  PostToolUse triggers drain on the next `postToolUse` cycle; `on_session_stop`
-  drains at the Stop event.
+- **Terminal** (preferred): the message is typed into the agent's own iTerm2
+  pane, or into the active iTerm2 / Terminal window when the pane is unknown.
+  `asap` types immediately at schedule time; the other PostToolUse triggers drain
+  on the next `postToolUse` cycle; `on_session_stop` drains at the Stop event.
 - **MCP channel** (fallback when no AppleScript terminal): the message is
   enqueued and the `swiz mcp` server pushes it to the agent as a
   `<channel source="swiz">` event. Channel-deliverable triggers are defined once
   in `CHANNEL_DELIVERABLE_TRIGGERS` (`src/auto-steer-store.ts`) and consumed by
   both `swiz mcp` and the `scheduleAutoSteer` fallback. `on_session_stop` is
   excluded — by the time Stop fires the channel is tearing down with the session.
+
+### Reaching the right iTerm2 pane
+
+`swiz dispatch` reads the pane's permanent id from `ITERM_SESSION_ID` and carries
+it as `_terminal.paneId`, because the daemon cannot see the agent's environment.
+`src/utils/iterm-pane.ts` delivers to that pane without bringing iTerm2 forward or
+switching tabs:
+
+| Agent | Route |
+| --- | --- |
+| Claude Code, with [iterm-ax](https://github.com/mherod/iterm-ax-plugin) 0.1.9 or later installed as a Claude Code or Codex plugin | iterm-ax `prompt --no-label`. It refuses while the prompt box holds a draft or the agent is asking a question. |
+| Any other agent, or no usable iterm-ax | AppleScript `write text`, aimed at the pane by its id. It cannot see drafts. |
+
+AppleScript also takes over when macOS has not given iterm-ax access, when
+iterm-ax cannot be built, and for text it does not accept, such as a message that
+starts with a command character. It never takes over after a refusal.
+
+`deliverAutoSteer()` reports one of three results:
+
+| Result | Meaning | What happens next |
+| --- | --- | --- |
+| `sent` | The message was submitted. | A stop block becomes an allow. |
+| `not-sent` | Nothing was submitted: a draft, a question, a closed pane, or iterm-ax still compiling on first use. | The message stays queued. At Stop, the stop hooks still run. |
+| `uncertain` | Some of the message may have been typed. | It is not retried, and a stop block stays in force. |
 
 ## Scheduled cases
 
@@ -63,7 +87,8 @@ and the condition under which the message is emitted.
   steered — they pass `skipAutoSteer: true` and only emit PostToolUse context.
 - **Foreground defer / re-queue:** if a steer is about to be typed while a chat
   app is the frontmost window, `deferAutoSteerWhenChatForeground()` re-schedules
-  the same message (`next_turn`) instead of sending, so it is not lost.
+  the same message (`next_turn`) instead of sending, so it is not lost. An `asap`
+  message that a known iTerm2 pane refuses is re-scheduled the same way.
 - **`on_session_stop`** has no direct producer via `scheduleAutoSteer()`; it is
   driven entirely by the stop-block redelivery path (case 7) and its dedup
   bookkeeping in `blockingStrategy.ts`.

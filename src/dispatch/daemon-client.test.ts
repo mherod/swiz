@@ -23,6 +23,7 @@ const envKeys = [
   "SWIZ_DAEMON_PORT",
   "AI_TEST_NO_BACKEND",
   "TERM_PROGRAM",
+  "ITERM_SESSION_ID",
   "SWIZ_CLIENT_TEST_CONTEXT",
   "CODEX_CLIENT_TEST_CONTEXT",
   "CURSOR_CLIENT_TEST_CONTEXT",
@@ -554,6 +555,16 @@ describe("dispatch payload enrichment", () => {
     expect(payload._agent).toBe("codex")
     expect(payload._swizTiming.cliBootstrapMs).toBeGreaterThanOrEqual(0)
     expect(payload.cwd).toBe("/fixture")
+  })
+
+  test("carries the caller's iTerm2 pane, which the daemon cannot see", () => {
+    const paneId = "0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0"
+    process.env.TERM_PROGRAM = "iTerm.app"
+    process.env.ITERM_SESSION_ID = `w0t1p0:${paneId}`
+    const payload: Record<string, any> = { cwd: "/fixture" }
+    enrichDispatchPayload(payload, "claude")
+    expect(payload._terminal).toEqual({ app: "iterm2", name: "iTerm2", paneId })
+    expect(payload._env).not.toHaveProperty("ITERM_SESSION_ID")
   })
 
   test("preserves caller-supplied enrichment and timing when no new start time is supplied", () => {

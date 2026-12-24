@@ -112,6 +112,37 @@ export function detectTerminal(
   return { app: "unknown", name: "Unknown", version: null }
 }
 
+const ITERM_PANE_ID_RE = /^[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i
+
+export function isItermPaneId(id: string): boolean {
+  return ITERM_PANE_ID_RE.test(id)
+}
+
+/**
+ * iTerm2's permanent pane id, from an `ITERM_SESSION_ID` such as `w0t1p0:<id>`.
+ * The `w0t1p0` part is where the pane was opened and goes stale when tabs move.
+ */
+export function itermPaneId(env: Record<string, string | undefined> = process.env): string | null {
+  const id = env.ITERM_SESSION_ID?.split(":").at(-1) ?? ""
+  return isItermPaneId(id) ? id : null
+}
+
+/** The caller's terminal as dispatch injects it, because the daemon cannot see it. */
+export interface DispatchTerminal {
+  app: TerminalApp
+  name: string
+  /** The iTerm2 pane the agent runs in; absent for other terminals. */
+  paneId?: string
+}
+
+export function detectDispatchTerminal(
+  env: Record<string, string | undefined> = process.env
+): DispatchTerminal {
+  const { app, name } = detectTerminal(env)
+  const paneId = app === "iterm2" ? itermPaneId(env) : null
+  return paneId ? { app, name, paneId } : { app, name }
+}
+
 // ─── Shell detection ─────────────────────────────────────────────────────────
 
 export type ShellType = "zsh" | "bash" | "fish" | "nushell" | "pwsh" | "dash" | "sh" | "unknown"
