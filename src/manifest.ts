@@ -127,6 +127,7 @@ import pretooluseRequireConvertToKotlin from "../hooks/pretooluse-require-conver
 import pretooluseRequirementsGenerateGate from "../hooks/pretooluse-requirements-generate-gate.ts"
 import pretooluseSandboxGuidanceConsolidation from "../hooks/pretooluse-sandbox-guidance-consolidation.ts"
 import pretooluseSandboxedEdits from "../hooks/pretooluse-sandboxed-edits.ts"
+import pretooluseScriptedSourceEdits from "../hooks/pretooluse-scripted-source-edits.ts"
 import pretooluseSessionEdits from "../hooks/pretooluse-session-edits.ts"
 import pretooluseSkillInvocationGate from "../hooks/pretooluse-skill-invocation-gate.ts"
 import pretooluseStaleApprovalGate from "../hooks/pretooluse-stale-approval-gate.ts"
@@ -391,6 +392,7 @@ export const bundledHookManifest: HookGroup[] = [
       { hook: pretooluseInfractionEscalation },
       { hook: pretooluseBlockPreexistingDismissals },
       { hook: pretoolusBranchIntentGate },
+      { hook: pretooluseScriptedSourceEdits },
     ],
   },
   {

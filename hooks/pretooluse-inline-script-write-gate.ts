@@ -12,7 +12,9 @@ import {
   type SwizToolHook,
 } from "../src/SwizHook.ts"
 import { shellHookInputSchema } from "../src/schemas.ts"
+import { isExcludedSourcePath } from "../src/utils/edit-projection.ts"
 import { splitShellSegments } from "../src/utils/shell-patterns.ts"
+import { findFileWrites } from "../src/utils/source-write-detection.ts"
 
 // ── Shared body parser ─────────────────────────────────────────────────────────
 
@@ -275,6 +277,37 @@ export function findInlineScriptWrites(command: string): string[] {
   return [...found]
 }
 
+/** Runtimes whose write targets can be worked out. */
+const PARSED_RUNTIMES = new Set(["node/bun", "deno"])
+/** Script types that the shared source extension list leaves out. */
+const OTHER_SCRIPT_RE = /\.(?:[cm]ts|sh|bash|zsh|ps1|lua|pl)$/
+
+function isNonScriptFile(target: string): boolean {
+  return /\.\w+$/.test(target) && isExcludedSourcePath(target) && !OTHER_SCRIPT_RE.test(target)
+}
+
+async function writesOnlyNonScriptFiles(runtime: RuntimeDef, body: string): Promise<boolean> {
+  if (!PARSED_RUNTIMES.has(runtime.name)) return false
+  const writes = await findFileWrites(body)
+  return (
+    writes.length > 0 &&
+    writes.every(({ targets }) => targets.length > 0 && targets.every(isNonScriptFile))
+  )
+}
+
+/** Scripts may generate data and documents, so allow writes known to go only to such files. */
+export async function generatesOnlyNonScriptFiles(command: string): Promise<boolean> {
+  for (const segment of splitShellSegments(command)) {
+    for (const runtime of RUNTIME_DEFS) {
+      if (!runtime.segmentRe.test(segment)) continue
+      const body = runtime.extractBody(segment)
+      if (!body || !runtime.writeOps.some((op) => op.re.test(body))) continue
+      if (!(await writesOnlyNonScriptFiles(runtime, body))) return false
+    }
+  }
+  return true
+}
+
 // ── Hook implementation ────────────────────────────────────────────────────────
 
 const pretooluseInlineScriptWriteGate: SwizToolHook = {
@@ -283,7 +316,7 @@ const pretooluseInlineScriptWriteGate: SwizToolHook = {
   matcher: "Bash",
   timeout: 5,
 
-  run(input): SwizHookOutput {
+  async run(input): Promise<SwizHookOutput> {
     const parsed = shellHookInputSchema.safeParse(input)
     if (!parsed.success) return preToolUseAllow("")
 
@@ -292,6 +325,7 @@ const pretooluseInlineScriptWriteGate: SwizToolHook = {
 
     const writeOps = findInlineScriptWrites(command)
     if (writeOps.length === 0) return preToolUseAllow("")
+    if (await generatesOnlyNonScriptFiles(command)) return preToolUseAllow("")
 
     const apiList = writeOps.map((op) => `  • ${op}(...)`).join("\n")
     const noun = writeOps.length === 1 ? "operation" : "operations"
@@ -306,6 +340,8 @@ const pretooluseInlineScriptWriteGate: SwizToolHook = {
         "Use the Write or Edit tools instead:",
         "  • Write tool — create or overwrite a file with specific content",
         "  • Edit tool  — modify an existing file with targeted changes",
+        "",
+        "Node, Bun and Deno scripts may still generate other files, such as .json, .html or .txt, when the script names the path.",
       ].join("\n")
     )
   },

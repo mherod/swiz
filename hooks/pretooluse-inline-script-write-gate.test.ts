@@ -521,7 +521,7 @@ describe("hook run() integration", () => {
 
   test("denies inline eval with file write", async () => {
     const { default: hook } = await import("./pretooluse-inline-script-write-gate.ts")
-    const cmd = `node -e "require('fs').${wfs}('out.txt', 'data')"`
+    const cmd = `node -e "require('fs').${wfs}('out.ts', 'data')"`
     const input = {
       tool_name: "Bash",
       tool_input: { command: cmd },
@@ -529,6 +529,31 @@ describe("hook run() integration", () => {
     const result = (await Promise.resolve(hook.run(input))) as Record<string, unknown>
     const hso = result.hookSpecificOutput as Record<string, unknown> | undefined
     expect(hso?.permissionDecision).toBe("deny")
+  })
+
+  test.each([
+    ["allow", "a JSON file", `bun -e "await ${bw}('out.json', data)"`],
+    ["allow", "an HTML file", `node -e "require('fs').${wfs}('out.html', data)"`],
+    [
+      "allow",
+      "a text file",
+      `deno eval "await Deno.${["write", "TextFile"].join("")}('out.txt', data)"`,
+    ],
+    ["deny", "a JS module", `bun -e "await ${bw}('out.mjs', data)"`],
+    ["deny", "a component", `bun -e "await ${bw}('App.tsx', data)"`],
+    ["deny", "a shell script", `bun -e "await ${bw}('run.sh', data)"`],
+    ["deny", "an unknown path", `bun -e "await ${bw}(target, data)"`],
+    ["deny", "JSON and TypeScript", `bun -e "${bw}('a.json', x); ${bw}('a.ts', x)"`],
+    ["deny", "JSON, then TypeScript", `bun -e "${bw}('a.json', x)" && bun -e "${bw}('a.ts', x)"`],
+  ])("%s: an inline script that writes %s", async (expected, _label, command) => {
+    const { default: hook } = await import("./pretooluse-inline-script-write-gate.ts")
+    // Every case contains a write the gate recognizes, so an allow comes from the file type.
+    expect(findInlineScriptWrites(command)).not.toEqual([])
+    const result = (await hook.run({ tool_name: "Bash", tool_input: { command } })) as Record<
+      string,
+      Record<string, unknown> | undefined
+    >
+    expect(result.hookSpecificOutput?.permissionDecision).toBe(expected)
   })
 
   test("denies python3 -c inline eval with file write", async () => {

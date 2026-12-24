@@ -112,6 +112,8 @@ const MAX_DEPTH = 6
 export interface ShellInvocation {
   args: string[]
   env: Map<string, string>
+  /** Folder set by `env -C`, as typed. */
+  directory?: string
 }
 
 export interface PackageInstall {
@@ -200,11 +202,16 @@ function skipWrapperOptions(
   return index
 }
 
-function unwrap(
-  tokens: string[],
-  inheritedEnv?: Map<string, string>
-): { args: string[]; env: Map<string, string> } | null {
+function chdirOption(options: string[]): string | undefined {
+  const joined = options.find((option) => option.startsWith("--chdir="))
+  if (joined) return joined.slice("--chdir=".length)
+  const index = options.findIndex((option) => option === "-C" || option === "--chdir")
+  return index < 0 ? undefined : options[index + 1]
+}
+
+function unwrap(tokens: string[], inheritedEnv?: Map<string, string>): ShellInvocation | null {
   const env = new Map(inheritedEnv)
+  let directory: string | undefined
   let index = 0
   while (index < tokens.length) {
     const assignment = ASSIGNMENT_RE.exec(tokens[index]!)
@@ -217,12 +224,13 @@ function unwrap(
     if (!Object.hasOwn(WRAPPER_OPTIONS, wrapper)) break
     const next = skipWrapperOptions(tokens, index + 1, wrapper, env)
     if (next === null) return null
+    if (wrapper === "env") directory = chdirOption(tokens.slice(index + 1, next)) ?? directory
     index = next
     if (wrapper === "corepack" && tokens[index]) {
       tokens[index] = tokens[index]!.replace(/^(npm|npx|pnpm|pnpx|yarn)@[^/\\]+$/, "$1")
     }
   }
-  return { args: tokens.slice(index), env }
+  return { args: tokens.slice(index), env, ...(directory && { directory }) }
 }
 
 interface InstallOptions {
