@@ -15,7 +15,11 @@ import {
 } from "./doctor/check-runner.ts"
 import { DIAGNOSTIC_CHECKS } from "./doctor/checks"
 import { needsCleanupLaunchAgentRepair } from "./doctor/checks/cleanup-launch-agent.ts"
-import { codexHookCheckName, codexHookDirectories } from "./doctor/checks/codex-hook-sources.ts"
+import {
+  codexHookCheckName,
+  codexHookDirectories,
+  codexHookSourcesCheck,
+} from "./doctor/checks/codex-hook-sources.ts"
 import {
   findMissingConfigScriptPaths,
   fixMissingConfigScripts,
@@ -145,19 +149,39 @@ async function fixInvalidSkills(entries: InvalidSkillEntry[]): Promise<void> {
 
 async function fixCodexHookSources(results: CheckResult[]): Promise<void> {
   for (const directory of codexHookDirectories()) {
-    if (
-      !results.some(
-        (result) => result.name === codexHookCheckName(directory) && result.status === "warn"
-      )
-    )
-      continue
+    const check = results.find((result) => result.name === codexHookCheckName(directory))
+    if (!check || check.status === "fail") continue
+    // A stale-config install can create hooks.json alongside an inline-only configuration.
+    if (check.status !== "warn" && !hasStaleConfigWarnings(results)) continue
     const repaired = await repairCodexHookSources(directory)
     if (repaired.changed) {
+      const total = repaired.moved + repaired.duplicates
+      const review = repaired.moved ? " Review moved hooks in /hooks." : ""
       console.log(
-        `  ${GREEN}✓${RESET} Consolidated ${repaired.moved} Codex hook handler(s) into ${join(directory, "hooks.json")}; .bak backups saved. Reload Codex; moved hooks may need trust approval.\n`
+        `  ${GREEN}✓${RESET} Consolidated ${total} Codex hook handler(s) in ${join(directory, "hooks.json")} (${repaired.moved} moved, ${repaired.duplicates} duplicates removed). Saved .bak backups. Reload Codex.${review}\n`
       )
     }
   }
+}
+
+async function runCodexHookDoctor(
+  args: string[],
+  repair: typeof fixCodexHookSources
+): Promise<void> {
+  if (args.some((arg) => !["--codex-hooks", "--fix", "--verbose"].includes(arg))) {
+    throw new Error("Usage: swiz doctor --codex-hooks [--fix] [--verbose]")
+  }
+  console.log(`\n  ${BOLD}swiz doctor --codex-hooks${RESET}\n`)
+  const checks = [codexHookSourcesCheck]
+  let report = await collectDoctorChecks(false, checks)
+  const fix = args.includes("--fix")
+  if (fix && hasCodexHookSourceWarnings(report.results)) {
+    await repair(report.results)
+    report = await collectDoctorChecks(false, checks)
+  }
+  printDoctorReport(report, args.includes("--verbose"))
+  const problem = report.results.find((r) => r.status === "fail" || (fix && r.status === "warn"))
+  if (problem) throw new Error(`${problem.name}: ${problem.detail}`)
 }
 
 async function fixCleanupLaunchAgent(results: CheckResult[]): Promise<void> {
@@ -298,8 +322,8 @@ async function applyDoctorFixes(
   ctx: AutoFixContext,
   dependencies: AutoFixDependencies
 ): Promise<void> {
-  await dependencies.fixCodexHookSources(ctx.results)
   if (!ctx.aggressive) await dependencies.fixStaleConfigs(ctx.results)
+  await dependencies.fixCodexHookSources(ctx.results)
   await fixMissingConfigs()
   await fixAndReportSkillConflicts(ctx)
   await fixInvalidSkills(ctx.invalidSkillEntries)
@@ -417,12 +441,16 @@ export const doctorCommand: Command<DoctorCommandOptions> = {
   name: "doctor",
   description: "Check environment health, fix issues, and clean up old session data",
   usage:
-    "swiz doctor [--fix] [--aggressive] [--verbose] | swiz doctor clean [--older-than <time>] [--dry-run]",
+    "swiz doctor [--fix] [--aggressive] [--verbose] | swiz doctor --codex-hooks [--fix] | swiz doctor clean [--older-than <time>] [--dry-run]",
   options: [
     {
       flags: "--fix",
       description:
         "Repair Codex hook sources, stale agent configs, and the daily cleanup LaunchAgent",
+    },
+    {
+      flags: "--codex-hooks",
+      description: "Check only Codex hook sources. Add --fix to consolidate them into hooks.json",
     },
     {
       flags: "--aggressive",
@@ -452,6 +480,11 @@ export const doctorCommand: Command<DoctorCommandOptions> = {
     },
   ],
   async run(args, options) {
+    if (args.includes("--codex-hooks")) {
+      return runWithTimeout("Codex hook checks", DOCTOR_CHECK_TIMEOUT_MS, () =>
+        runCodexHookDoctor(args, options?.fixCodexHookSources ?? fixCodexHookSources)
+      )
+    }
     if (args[0] === "clean" || args[0] === "--clean") {
       await runCleanupCommand(args.slice(1), options?.codexCleanupRuntime)
       return

@@ -15,6 +15,9 @@ import { afterAll, beforeEach } from "bun:test"
 import { setGhCallWindowForTests } from "../gh-call-window.ts"
 import { removeTestSandboxHome } from "./test-sandbox-home.ts"
 
+// A developer's CODEX_HOME would override the temporary HOME used by doctor and install tests.
+delete process.env.CODEX_HOME
+
 // Unit tests that use an injected GitHub runner must never consume the developer's allowance.
 beforeEach(() => setGhCallWindowForTests(":memory:"))
 afterAll(removeTestSandboxHome)

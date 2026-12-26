@@ -62,7 +62,26 @@ function assignmentEndLine(lines: string[], startLine: number, root: string): nu
   return lines.length - 1
 }
 
-export function stripTomlRoot(text: string, root: "hooks" | "mcp_servers"): string {
+function shouldStripTable(path: string, root: string, preserveHookState?: boolean): boolean {
+  if (!isRootTomlPath(path, root)) return false
+  if (root !== "hooks" || !preserveHookState) return true
+  return !/^(?:hooks|"hooks"|'hooks')\s*\.\s*(?:state|"state"|'state')(?:\s*\.|$)/.test(path)
+}
+
+function removeHookMarker(kept: string[], path: string): void {
+  // The closing marker is inside the removed table. Drop its matching opener too.
+  const marker = kept
+    .at(-1)
+    ?.trim()
+    .match(/^# jbcontext-hook:(\w+)(?::[\w-]+)*:start$/)
+  if (marker && path === `hooks.${marker[1]}`) kept.pop()
+}
+
+export function stripTomlRoot(
+  text: string,
+  root: "hooks" | "mcp_servers",
+  options: { preserveHookState?: boolean } = {}
+): string {
   const lines = text.split("\n")
   const kept: string[] = []
   let skippingHooksTable = false
@@ -76,8 +95,9 @@ export function stripTomlRoot(text: string, root: "hooks" | "mcp_servers"): stri
     const tablePath = startsInMultilineString ? null : tomlTablePath(line)
     if (tablePath !== null) {
       seenTable = true
-      skippingHooksTable = isRootTomlPath(tablePath, root)
-      if (!skippingHooksTable) kept.push(line)
+      skippingHooksTable = shouldStripTable(tablePath, root, options.preserveHookState)
+      if (skippingHooksTable) removeHookMarker(kept, tablePath)
+      else kept.push(line)
       continue
     }
     if (skippingHooksTable) continue

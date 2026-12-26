@@ -132,6 +132,7 @@ function formatSummaryCounts(
   const passes = results.filter((r) => r.status === "pass")
   const displayedWarnings = displayResults.filter((r) => r.status === "warn")
   const hiddenWarningDetails = Math.max(0, warnings.length - displayedWarnings.length)
+  const warningLabel = warnings.length === 1 ? "warning" : "warnings"
   const detail =
     !verbose && hiddenWarningDetails > 0
       ? ` (${displayedWarnings.length} shown; use --verbose for details)`
@@ -139,7 +140,7 @@ function formatSummaryCounts(
 
   return (
     `  ${GREEN}${passes.length} passed${RESET}` +
-    (warnings.length > 0 ? `, ${YELLOW}${warnings.length} warnings${RESET}${detail}` : "") +
+    (warnings.length > 0 ? `, ${YELLOW}${warnings.length} ${warningLabel}${RESET}${detail}` : "") +
     (failures.length > 0 ? `, ${RED}${failures.length} failed${RESET}` : "")
   )
 }

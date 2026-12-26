@@ -1,6 +1,7 @@
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { inspectCodexHookSources, repairCodexHookSources } from "../codex-hook-config.ts"
 import { getHomeDirOrNull } from "../home.ts"
+import { canonicalizePath } from "../project-identity.ts"
 
 export const HOOK_REPAIR_COMMAND = "swiz manage hooks repair --codex"
 
@@ -19,10 +20,34 @@ function parseHookArgs(args: string[]): {
   return { action, project: args.includes("--project"), dryRun: args.includes("--dry-run") }
 }
 
-function resolveHookDirectory(project: boolean, options: { home?: string; cwd?: string }): string {
-  const base = project ? (options.cwd ?? process.cwd()) : (options.home ?? getHomeDirOrNull())
-  if (!base) throw new Error("HOME is not set; cannot locate Codex configuration")
-  return join(base, ".codex")
+export function codexHookHome(home?: string): string | null {
+  if (home === undefined && process.env.CODEX_HOME)
+    return canonicalizePath(resolve(process.env.CODEX_HOME))
+  const base = home ?? getHomeDirOrNull()
+  return base ? canonicalizePath(join(base, ".codex")) : null
+}
+
+export function codexProjectHookDirectory(cwd = process.cwd()): string {
+  return canonicalizePath(join(cwd, ".codex"))
+}
+
+function formatHookRepair(
+  result: Awaited<ReturnType<typeof repairCodexHookSources>>,
+  dryRun: boolean
+): string {
+  const lines = [
+    `${dryRun ? "Would move" : "Moved"} ${result.moved} hook handler(s) from config.toml into hooks.json.`,
+  ]
+  if (result.duplicates) {
+    lines.push(`${dryRun ? "Would remove" : "Removed"} ${result.duplicates} duplicate handler(s).`)
+  }
+  for (const path of result.paths) {
+    lines.push(`${dryRun ? "Would back up" : "Backed up"}: ${path}.bak`)
+  }
+  lines.push("Unrelated settings and existing trust records are retained.")
+  lines.push(dryRun ? "No files changed." : "Reload Codex.")
+  if (!dryRun && result.moved) lines.push("Review moved hooks in /hooks.")
+  return lines.join("\n")
 }
 
 export async function manageHooks(
@@ -30,7 +55,8 @@ export async function manageHooks(
   options: { home?: string; cwd?: string } = {}
 ): Promise<string> {
   const { action, project, dryRun } = parseHookArgs(args)
-  const directory = resolveHookDirectory(project, options)
+  const directory = project ? codexProjectHookDirectory(options.cwd) : codexHookHome(options.home)
+  if (!directory) throw new Error("HOME is not set; cannot locate Codex configuration")
   if (action === "validate") {
     const sources = await inspectCodexHookSources(directory)
     if (sources.conflict)
@@ -42,12 +68,5 @@ export async function manageHooks(
   const result = await repairCodexHookSources(directory, { dryRun })
   if (!result.changed)
     return `Codex hook sources already use one representation (${directory}); no changes.`
-  return [
-    `${dryRun ? "Would move" : "Moved"} ${result.moved} hook handler(s) from config.toml into hooks.json.`,
-    ...result.paths.map((path) => `${dryRun ? "Would back up" : "Backed up"}: ${path}.bak`),
-    "Existing JSON hooks, unrelated settings, and trust records are retained.",
-    dryRun
-      ? "No files changed."
-      : "Reload Codex. Moved hooks may need approval for their new source IDs.",
-  ].join("\n")
+  return formatHookRepair(result, dryRun)
 }

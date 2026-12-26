@@ -1,8 +1,5 @@
 /**
- * Shared test fixtures for creating mock provider sessions.
- *
- * Used by settings.test.ts, transcript-session-gemini.test.ts,
- * and transcript-utils-integration.test.ts.
+ * Shared test fixtures for provider sessions and configuration.
  */
 
 import { mkdir, writeFile } from "node:fs/promises"
@@ -66,6 +63,21 @@ export async function createAntigravityCliSession(
   }
 
   await Bun.write(join(logsDir, "transcript.jsonl"), `${lines.join("\n")}\n`)
+}
+
+/** Write both representations verbatim so tests can also exercise malformed input. */
+export async function createCodexHookFixture(
+  home: string,
+  toml: string,
+  json: string
+): Promise<{ home: string; directory: string; configPath: string; hooksPath: string }> {
+  const directory = join(home, ".codex")
+  await mkdir(directory, { recursive: true })
+  const configPath = join(directory, "config.toml")
+  const hooksPath = join(directory, "hooks.json")
+  await Bun.write(configPath, toml)
+  await Bun.write(hooksPath, json)
+  return { home, directory, configPath, hooksPath }
 }
 
 interface CodexSessionOptions {

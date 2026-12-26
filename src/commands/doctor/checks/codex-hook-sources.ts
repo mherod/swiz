@@ -1,12 +1,14 @@
-import { join } from "node:path"
 import { inspectCodexHookSources } from "../../../codex-hook-config.ts"
-import { getHomeDirOrNull } from "../../../home.ts"
-import { HOOK_REPAIR_COMMAND } from "../../manage-hooks.ts"
+import {
+  codexHookHome,
+  codexProjectHookDirectory,
+  HOOK_REPAIR_COMMAND,
+} from "../../manage-hooks.ts"
 import type { CheckResult, DiagnosticCheck } from "../types.ts"
 
 export function codexHookDirectories(): string[] {
-  const home = getHomeDirOrNull()
-  return [...new Set([...(home ? [join(home, ".codex")] : []), join(process.cwd(), ".codex")])]
+  const user = codexHookHome()
+  return [...new Set([...(user ? [user] : []), codexProjectHookDirectory()])]
 }
 
 export function codexHookCheckName(directory: string): string {
@@ -18,12 +20,11 @@ export async function checkCodexHookSources(directory: string): Promise<CheckRes
   try {
     const source = await inspectCodexHookSources(directory)
     if (source.conflict) {
-      const home = getHomeDirOrNull()
-      const project = !home || directory !== join(home, ".codex")
+      const project = directory !== codexHookHome()
       return {
         name,
         status: "warn",
-        detail: `Hook definitions in both ${source.hooksPath} and ${source.configPath}; run: ${HOOK_REPAIR_COMMAND}${project ? " --project" : ""}, or swiz doctor --fix (preserves custom hooks; creates backups)`,
+        detail: `Codex is loading hooks from both ${source.hooksPath} and ${source.configPath}. Run swiz doctor --codex-hooks --fix to consolidate them with backups. Preview this layer with ${HOOK_REPAIR_COMMAND}${project ? " --project" : ""} --dry-run.`,
       }
     }
     return { name, status: "pass", detail: "No conflicting hook representations" }

@@ -1205,13 +1205,18 @@ Check environment health and prerequisites. Reports the status of each detected 
 ```bash
 swiz doctor                                 # show health report
 swiz doctor --fix                          # auto-fix stale configs + move lower-priority duplicate skills aside
+swiz doctor --codex-hooks                  # check only Codex hook sources
+swiz doctor --codex-hooks --fix            # consolidate conflicting sources and recheck
 swiz doctor --aggressive                   # replace every existing agent hook entry with swiz hooks
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--fix` | Auto-fix stale agent configs by running `swiz install`, fix invalid skill entries, and report skill conflicts |
+| `--codex-hooks` | Limit checks and repairs to Codex hook definitions in `$CODEX_HOME` (default `~/.codex`) and the current directory's `.codex` folder |
 | `--aggressive` | Back up agent config files, remove all existing hook entries, and install only swiz hooks |
+
+If Codex warns that it is loading hooks from both `hooks.json` and `config.toml`, run `swiz doctor --codex-hooks --fix`. For each affected directory, Swiz backs up both files as `.bak`, moves distinct hook groups into `hooks.json`, and keeps trust records in `config.toml`. Repeating the repair after an installer adds the same groups again leaves a single copy. Reload Codex and review moved hooks in `/hooks`. To preview one directory first, run `swiz manage hooks repair --codex --dry-run` and add `--project` for the current directory.
 
 Skill conflict warnings include every skill file path, the currently active (winning) path, and the deterministic precedence order used to choose it. `swiz doctor --fix` never removes a shared `.agents` copy automatically; conflicts involving shared roots are routed to manual resolution so user and repository data cannot be discarded ambiguously.
 
