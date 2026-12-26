@@ -36,6 +36,7 @@
     "applescript-node": "^1.0.3",
     "date-fns": "4.4.0",
     "ink": "^6.8.0",
+    "jsonc-parser": "3.3.1",
     "lodash-es": "^4.18.1",
     "lru-cache": "^11.5.3",
     "motion": "^14.13.0",

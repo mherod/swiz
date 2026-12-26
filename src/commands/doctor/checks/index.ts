@@ -5,6 +5,7 @@ import { bunRuntimeCheck } from "./bun-runtime.ts"
 import { cleanupLaunchAgentCheck } from "./cleanup-launch-agent.ts"
 import { codexHookSourcesCheck } from "./codex-hook-sources.ts"
 import { codexMemoryCheck } from "./codex-memory.ts"
+import { codexPluginTimeoutCheck } from "./codex-plugin-timeout.ts"
 import { configScriptsCheck } from "./config-scripts.ts"
 import { daemonLaunchAgentEnvCheck } from "./daemon-launch-agent-env.ts"
 import { enforcementCheck } from "./enforcement.ts"
@@ -36,6 +37,7 @@ export const DIAGNOSTIC_CHECKS: DiagnosticCheck[] = [
   shellShimCheck,
   agentConfigSyncCheck,
   codexHookSourcesCheck,
+  codexPluginTimeoutCheck,
   enforcementCheck,
   codexMemoryCheck,
   gateRequiredSkillsCheck,

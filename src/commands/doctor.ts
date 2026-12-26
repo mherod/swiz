@@ -3,6 +3,7 @@ import { AGENTS } from "../agents.ts"
 import { BOLD, DIM, GREEN, RED, RESET, YELLOW } from "../ansi.ts"
 import { repairCodexHookSources } from "../codex-hook-config.ts"
 import { debugLog, stderrLog } from "../debug.ts"
+import { CODEX_SESSION_END_MAX_SEC } from "../dispatch/timeouts.ts"
 import { SWIZ_ROOT } from "../swiz-hook-commands.ts"
 import type { Command } from "../types.ts"
 import { isDaemonReady } from "./daemon/daemon-admin.ts"
@@ -20,6 +21,11 @@ import {
   codexHookDirectories,
   codexHookSourcesCheck,
 } from "./doctor/checks/codex-hook-sources.ts"
+import {
+  codexPluginTimeoutCheck,
+  needsCodexPluginTimeoutRepair,
+  repairCodexPluginTimeout,
+} from "./doctor/checks/codex-plugin-timeout.ts"
 import {
   findMissingConfigScriptPaths,
   fixMissingConfigScripts,
@@ -164,6 +170,17 @@ async function fixCodexHookSources(results: CheckResult[]): Promise<void> {
   }
 }
 
+/** Only an explicit doctor --fix may change the OpenAI plugin cache. */
+async function fixCodexPluginTimeout(results: CheckResult[]): Promise<void> {
+  if (!needsCodexPluginTimeoutRepair(results)) return
+  const path = await repairCodexPluginTimeout()
+  if (path) {
+    console.log(
+      `  ${GREEN}✓${RESET} Capped OpenAI Codex plugin SessionEnd timeouts at ${CODEX_SESSION_END_MAX_SEC}s. Saved ${path}.bak. Reload Codex and review all codex@openai-codex hooks in /hooks.\n`
+    )
+  }
+}
+
 async function runCodexHookDoctor(
   args: string[],
   repair: typeof fixCodexHookSources
@@ -172,11 +189,12 @@ async function runCodexHookDoctor(
     throw new Error("Usage: swiz doctor --codex-hooks [--fix] [--verbose]")
   }
   console.log(`\n  ${BOLD}swiz doctor --codex-hooks${RESET}\n`)
-  const checks = [codexHookSourcesCheck]
+  const checks = [codexHookSourcesCheck, codexPluginTimeoutCheck]
   let report = await collectDoctorChecks(false, checks)
   const fix = args.includes("--fix")
-  if (fix && hasCodexHookSourceWarnings(report.results)) {
-    await repair(report.results)
+  if (fix && report.results.some((r) => r.status === "warn")) {
+    if (hasCodexHookSourceWarnings(report.results)) await repair(report.results)
+    await fixCodexPluginTimeout(report.results)
     report = await collectDoctorChecks(false, checks)
   }
   printDoctorReport(report, args.includes("--verbose"))
@@ -324,6 +342,7 @@ async function applyDoctorFixes(
 ): Promise<void> {
   if (!ctx.aggressive) await dependencies.fixStaleConfigs(ctx.results)
   await dependencies.fixCodexHookSources(ctx.results)
+  await fixCodexPluginTimeout(ctx.results)
   await fixMissingConfigs()
   await fixAndReportSkillConflicts(ctx)
   await fixInvalidSkills(ctx.invalidSkillEntries)
@@ -341,6 +360,9 @@ function hasCodexHookSourceWarnings(results: CheckResult[]): boolean {
 function reportAvailableFixes(ctx: AutoFixContext): void {
   const fixables = [
     hasCodexHookSourceWarnings(ctx.results) ? "conflicting Codex hook sources" : null,
+    needsCodexPluginTimeoutRepair(ctx.results)
+      ? "OpenAI Codex plugin timeout above the limit"
+      : null,
     hasStaleConfigWarnings(ctx.results) ? "stale configs" : null,
     needsCleanupLaunchAgentRepair(ctx.results) ? "cleanup LaunchAgent issues" : null,
     ctx.invalidSkillEntries.length > 0 ? "invalid skill entries" : null,
@@ -446,11 +468,12 @@ export const doctorCommand: Command<DoctorCommandOptions> = {
     {
       flags: "--fix",
       description:
-        "Repair Codex hook sources, stale agent configs, and the daily cleanup LaunchAgent",
+        "Repair Codex hooks, OpenAI plugin timeouts, stale configs, and the cleanup LaunchAgent",
     },
     {
       flags: "--codex-hooks",
-      description: "Check only Codex hook sources. Add --fix to consolidate them into hooks.json",
+      description:
+        "Check Codex hook sources and OpenAI plugin SessionEnd timeouts. Add --fix to repair",
     },
     {
       flags: "--aggressive",

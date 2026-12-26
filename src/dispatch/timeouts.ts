@@ -17,6 +17,9 @@ export const DISPATCH_BUDGET_SEC = 8
 /** Identity hooks perform serial authenticated network reads plus local signing. */
 export const GITHUB_IDENTITY_HOOK_TIMEOUT_SEC = 7
 
+/** Codex clamps SessionEnd commands to this limit, including plugin hooks. */
+export const CODEX_SESSION_END_MAX_SEC = 3
+
 export const DISPATCH_TIMEOUTS: Readonly<Record<string, number>> = {
   stop: DISPATCH_BUDGET_SEC,
   preToolUse: DISPATCH_BUDGET_SEC,

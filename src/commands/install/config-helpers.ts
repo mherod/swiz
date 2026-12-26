@@ -1,6 +1,6 @@
 import { type AgentDef, translateEvent } from "../../agents.ts"
 import { PRE_SKILL_SHELL_COMMAND } from "../../dispatch/pre-skill-shell-command.ts"
-import { dispatchTimeoutSeconds } from "../../dispatch/timeouts.ts"
+import { CODEX_SESSION_END_MAX_SEC, dispatchTimeoutSeconds } from "../../dispatch/timeouts.ts"
 import { buildManifestForAgent } from "../../manifest.ts"
 import { isManagedSwizCommand } from "../../swiz-hook-commands.ts"
 import type { AgentInstallCapabilities } from "./claude-capabilities.ts"
@@ -56,10 +56,9 @@ function buildDispatchEntry(
 ): { eventName: string; timeout: number; cmd: string } {
   const timeoutScale = agent.id === "gemini" ? 1000 : 1
   const eventName = translateEvent(canonicalEvent, agent)
-  // Codex clamps synchronous SessionEnd handlers to a three-second ceiling.
   const timeout =
     agent.id === "codex" && eventName === "SessionEnd"
-      ? Math.min(3, dispatchTimeoutSeconds(canonicalEvent))
+      ? Math.min(CODEX_SESSION_END_MAX_SEC, dispatchTimeoutSeconds(canonicalEvent))
       : dispatchTimeoutSeconds(canonicalEvent) * timeoutScale
   const missingBinaryExit = canonicalEvent === "preSkillShellCommand" ? 1 : 0
   const cmd = `command -v swiz >/dev/null 2>&1 || exit ${missingBinaryExit}; swiz dispatch --agent ${agent.id} ${canonicalEvent} ${eventName}`
