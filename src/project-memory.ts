@@ -14,8 +14,11 @@ export interface ProjectMemoryLocation {
   index: string
 }
 
+export const PROJECT_GUIDE_ADVICE =
+  "Use /update-memory for durable rules in the nearest repository guide. Prefer AGENTS.md over CLAUDE.md in the same directory and edit a linked pair only once."
+
 export const PROJECT_MEMORY_GUIDANCE =
-  "Use /update-memory for durable rules in the nearest repository guide. Prefer AGENTS.md over CLAUDE.md in the same directory and edit a linked pair only once. " +
+  `${PROJECT_GUIDE_ADVICE} ` +
   "Keep retained project notes and their index in .swiz/memory/. " +
   "If host policy requires external storage, report that conflict with swiz doctor; " +
   "do not bypass higher-priority instructions or claim a migration is complete."

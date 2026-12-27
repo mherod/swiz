@@ -11,6 +11,7 @@ import { dirname } from "node:path"
 import { detectCurrentAgentFromHookPayload } from "../src/agent-paths.ts"
 import { git, isGitHubHost, parseRemoteUrl } from "../src/git-helpers.ts"
 import { getHomeDirOrNull } from "../src/home.ts"
+import { PROJECT_GUIDE_ADVICE } from "../src/project-memory.ts"
 import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import {
   preToolUseAllow,
@@ -153,7 +154,7 @@ async function checkHiddenHomePath(target: string, cwd: string): Promise<SwizHoo
         "",
         `  Attempted: ${target}`,
         "",
-        "Use /update-memory to add session learnings to the project CLAUDE.md file instead.",
+        PROJECT_GUIDE_ADVICE,
         "",
         SAFE_READ_ONLY_INSPECTION_HINT,
       ].join("\n")

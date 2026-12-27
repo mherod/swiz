@@ -20,6 +20,7 @@
 
 import { orderBy } from "lodash-es"
 import { formatActionPlan } from "../src/action-plan.ts"
+import { PROJECT_GUIDE_ADVICE } from "../src/project-memory.ts"
 import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import {
   preToolUseDeny,
@@ -771,7 +772,7 @@ async function buildBlockMessage(
     ].join(" "),
     formatActionPlan([
       readStep,
-      "Edit any file to signal you acted on the output, or update CLAUDE.md with a DO/DON'T rule.",
+      `Act on the reported findings before retrying. ${PROJECT_GUIDE_ADVICE}`,
       `Then re-run without filters: \`${firstLine.replace(/\s*\|.*$/, "").trim()}\``,
     ]),
     remediationHints.trim(),

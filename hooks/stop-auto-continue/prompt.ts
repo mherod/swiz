@@ -51,7 +51,7 @@ export const PROMPT_REFLECTIONS_RULES =
   skillAdvice(
     "update-memory",
     `If the session produced learnings worth persisting, suggest using the /update-memory skill as the next step and explicitly include "Cause to capture: <specific cause>" naming the exact ignored instruction, blocked workflow gap, or failure mode that should be recorded.`,
-    `If the session produced learnings worth persisting, suggest updating the project's CLAUDE.md or MEMORY.md as the next step and explicitly include "Cause to capture: <specific cause>" naming the exact ignored instruction, blocked workflow gap, or failure mode that should be recorded.`
+    `If the session produced learnings worth persisting, suggest the nearest project guide for durable rules (AGENTS.md before CLAUDE.md at the same scope, linked pairs once) or repository memory for notes. Explicitly include "Cause to capture: <specific cause>" naming the exact ignored instruction, blocked workflow gap, or failure mode that should be recorded.`
   ) +
   `\n\n`
 

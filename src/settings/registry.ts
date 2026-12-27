@@ -313,7 +313,7 @@ export const SETTINGS_REGISTRY: SettingDef[] = [
     docs: {
       description: "Append memory-update guidance to stop hook footers",
       effectExplanation:
-        "When enabled, stop hook block messages include a reminder to update CLAUDE.md/MEMORY.md with session learnings. This triggers the memory enforcement hook more frequently.",
+        "Stop messages can ask /update-memory to record session learnings in the nearest project guide or repository notes. This triggers memory capture checks more frequently.",
       enableDescription: "Include update-memory guidance in stop hook footers",
       disableDescription: "Exclude update-memory guidance from stop hook footers",
     },
@@ -419,7 +419,7 @@ export const SETTINGS_REGISTRY: SettingDef[] = [
     scopes: ["global"],
     default: false,
     docs: {
-      description: "Prompt to update CLAUDE.md/MEMORY.md with session learnings on stop",
+      description: "Prompt to update the nearest project guide or repository notes on stop",
       effectExplanation:
         "When enabled, the stop hook reminds you to capture session lessons in memory files before ending. Ensures important discoveries and decisions are persisted for future sessions.",
       enableDescription: "Prompt to update memory files when session stops",
@@ -642,9 +642,9 @@ export const SETTINGS_REGISTRY: SettingDef[] = [
     scopes: ["global", "project"],
     default: 1400,
     docs: {
-      description: "Maximum line count for CLAUDE.md before triggering a compaction warning",
+      description: "Maximum line count per guide or memory file before a compaction warning",
       effectExplanation:
-        "When CLAUDE.md exceeds this line count, hooks warn you to run /compact-memory. Keeps memory files from growing unbounded and consuming too much context.",
+        "Checks the nearest guide and applicable memory notes. AGENTS.md takes precedence over CLAUDE.md in the same directory. A linked pair counts once.",
       valuePlaceholder: "lines",
     },
   },
@@ -655,9 +655,9 @@ export const SETTINGS_REGISTRY: SettingDef[] = [
     scopes: ["global", "project"],
     default: 5000,
     docs: {
-      description: "Maximum word count for CLAUDE.md before triggering a compaction warning",
+      description: "Maximum word count per guide or memory file before a compaction warning",
       effectExplanation:
-        "When CLAUDE.md exceeds this word count, hooks warn you to run /compact-memory. Works alongside memory-line-threshold — whichever limit is hit first triggers the warning.",
+        "Checks each physical memory file once. Exceeding either the word or line threshold prompts /compact-memory.",
       valuePlaceholder: "words",
     },
   },

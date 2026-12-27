@@ -15,6 +15,7 @@ import { isAbsolute, join, resolve } from "node:path"
 import { detectCurrentAgentFromHookPayload } from "../src/agent-paths.ts"
 import { resolveShellCwd } from "../src/cwd.ts"
 import { getHomeDirWithFallback } from "../src/home.ts"
+import { PROJECT_GUIDE_ADVICE } from "../src/project-memory.ts"
 import {
   preToolUseAllowWithContext,
   preToolUseDeny,
@@ -467,7 +468,7 @@ function blockedShellOutput(
         "",
         `Attempted path: ${blocked.path}.`,
         "",
-        "Use /update-memory to add session learnings to the project CLAUDE.md file instead.",
+        PROJECT_GUIDE_ADVICE,
         "",
         SAFE_READ_ONLY_INSPECTION_HINT,
       ].join("\n")
