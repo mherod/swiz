@@ -21,7 +21,9 @@
 // Dual-mode: exports a SwizHook for inline dispatch and remains executable as a
 // standalone script for backwards compatibility and testing.
 
+import { basename } from "node:path"
 import { GATE_REQUIRED_SKILLS } from "../src/gate-required-skills.ts"
+import { isProjectGuide } from "../src/project-memory.ts"
 import {
   preToolUseAllow,
   preToolUseDeny,
@@ -36,18 +38,18 @@ import {
   resolveSkillRecencyOptions,
   skillExistsForHookPayload,
 } from "../src/skill-utils.ts"
+import { extractFileEditTargetPaths, isFileEditTool } from "../src/tool-matchers.ts"
 import { getSuccessfulToolCalls, toolLoadsSkill } from "../src/transcript-summary.ts"
-import { isFileEditForPath } from "../src/utils/edit-projection.ts"
 import { formatActionPlan } from "../src/utils/inline-hook-helpers.ts"
 import { resolveSessionLines } from "../src/utils/transcript.ts"
 
 const UPDATE_MEMORY_SKILL = GATE_REQUIRED_SKILLS.updateMemory.name
 
-/** Filename suffixes / basenames that are treated as memory files. */
-const MEMORY_FILE_PATTERNS = ["CLAUDE.md", "GEMINI.md", "AGENTS.md", ".cursorrules"] as const
-
 function isMemoryFileEdit(input: Record<string, any>): boolean {
-  return MEMORY_FILE_PATTERNS.some((pattern) => isFileEditForPath(input, pattern))
+  if (!isFileEditTool(input.tool_name ?? "")) return false
+  return extractFileEditTargetPaths(input.tool_input ?? {}).some(
+    (path) => isProjectGuide(path) || ["GEMINI.md", ".cursorrules"].includes(basename(path))
+  )
 }
 
 function buildDenyReason(ref: string, windowText: string, skillPath: string | null): string {

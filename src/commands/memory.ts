@@ -12,6 +12,7 @@ import {
   USE_COMPACT_MEMORY_SKILL,
 } from "../memory-compaction-guidance.ts"
 import { exceedsMemoryThresholds } from "../memory-thresholds.ts"
+import { canonicalizePath, resolveProjectRoot } from "../project-identity.ts"
 import { getProviderAdapter } from "../provider-adapters.ts"
 import {
   DEFAULT_MEMORY_LINE_THRESHOLD,
@@ -281,9 +282,8 @@ async function renderSourceList(
   thresholdSets: ThresholdSets
 ): Promise<Array<SourceCheckResult & { agentName: string }>> {
   const results: Array<SourceCheckResult & { agentName: string }> = []
-  const globalHome = getProviderAdapter(agent)?.getHomeDir() ?? ""
   for (const [si, source] of existing.entries()) {
-    const isGlobal = globalHome.length > 0 && source.path.startsWith(globalHome)
+    const isGlobal = source.label.startsWith("Global")
     const t = isGlobal ? thresholdSets.global : thresholdSets.project
     const result = await printSource(
       source,
@@ -305,11 +305,19 @@ async function renderAgentSources(
   thresholdSets: ThresholdSets
 ): Promise<Array<SourceCheckResult & { agentName: string }>> {
   const exceededFiles: Array<SourceCheckResult & { agentName: string }> = []
+  const seen = new Set<string>()
   let renderedAgentCount = 0
 
   for (const [agentIndex, agent] of targetAgents.entries()) {
     const sources = await getMemorySources(agent, targetDir)
-    const existing = sources.filter((s) => isPresentMemoryFile(s.path))
+    // Several providers can expose the same project rules under different names.
+    const existing = sources.filter(({ path }) => {
+      if (!isPresentMemoryFile(path)) return false
+      const physical = canonicalizePath(path)
+      if (seen.has(physical)) return false
+      seen.add(physical)
+      return true
+    })
     if (existing.length === 0) {
       if (!showingAll) {
         const msg = sources.length === 0 ? "sources defined" : "files found"
@@ -388,7 +396,7 @@ export const memoryCommand: Command = {
 
     printMemoryHeader(targetAgents, targetDir, showingAllAgents)
 
-    const projectSettings = await readProjectSettings(targetDir)
+    const projectSettings = await readProjectSettings(await resolveProjectRoot(targetDir))
     const userSettings = await readSwizSettings({ strict: false })
     const thresholdSets = resolveThresholdSets(projectSettings, userSettings)
 

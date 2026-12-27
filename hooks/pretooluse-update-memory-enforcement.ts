@@ -3,10 +3,8 @@
 // update-memory DO/DON'T rule, block normal work until the transcript shows:
 //   1. The update-memory skill was read
 //   2. A repository memory write was performed
-// Cooldown: if repository memory was modified
-// within COOLDOWN_MS, skip enforcement — the agent is actively maintaining memory.
+// A recent update to the applicable guide or a repository note satisfies the cooldown.
 
-import { stat } from "node:fs/promises"
 import { resolve } from "node:path"
 import { formatActionPlan } from "../src/action-plan.ts"
 import { GATE_REQUIRED_SKILLS } from "../src/gate-required-skills.ts"
@@ -15,7 +13,7 @@ import {
   isProjectMemoryPath,
   PROJECT_MEMORY_GUIDANCE,
   type ProjectMemoryLocation,
-  projectMemorySources,
+  projectMemoryRecentlyUpdated,
   resolveProjectMemory,
 } from "../src/project-memory.ts"
 import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
@@ -46,7 +44,6 @@ const REMINDER_FRAGMENT =
   "record a DO or DON'T rule that proactively builds the required steps into your standard development workflow."
 const SELF_SENTINEL = "MEMORY CAPTURE ENFORCEMENT"
 const UPDATE_MEMORY_SKILL = GATE_REQUIRED_SKILLS.updateMemory.name
-const COOLDOWN_MS = 30 * 60 * 1000 // 30 minutes
 // Matches individual auto-memory entries under ~/.claude/projects/<key>/memory/<slug>.md.
 // These are written by the built-in auto-memory system, not the /update-memory skill,
 // so enforcement must neither block nor treat them as satisfying the enforcement requirement.
@@ -84,27 +81,6 @@ function toolWritesMarkdown(
   }
 
   return editPaths(toolInput).some((path) => isProjectMemoryPath(resolve(cwd, path), location))
-}
-
-/**
- * Returns true if any CLAUDE.md (or project MEMORY.md) file was modified
- * within COOLDOWN_MS. When true, the enforcement gate is skipped — the agent
- * is already actively maintaining memory.
- */
-async function isMemoryRecentlyUpdated(cwd: string): Promise<boolean> {
-  const location = await resolveProjectMemory(cwd)
-  if (!location) return false
-  const candidates = (await projectMemorySources(location)).map((source) => source.path)
-  const now = Date.now()
-  for (const p of candidates) {
-    try {
-      const s = await stat(p)
-      if (now - s.mtimeMs < COOLDOWN_MS) return true
-    } catch {
-      // File doesn't exist, or stat failed — skip
-    }
-  }
-  return false
 }
 
 /**
@@ -157,15 +133,17 @@ function wasCompactedAfterTrigger(lines: string[], triggerIndex: number): boolea
 function buildDenialReason(
   toolName: string,
   missingSkill: boolean,
-  skillPath: string | null
+  skillPath: string | null,
+  rules: string
 ): string {
+  const guidance = `${PROJECT_MEMORY_GUIDANCE} Selected guide: ${rules}.`
   if (missingSkill) {
     return (
       `${SELF_SENTINEL}: ${toolName} is BLOCKED until you finish the required memory follow-through from an earlier hook response.\n\n` +
       formatActionPlan(
         [
           `Read the /${UPDATE_MEMORY_SKILL} skill directly: ${skillPath ?? "open its installed SKILL.md"}. If advisory setup fails, read without executing setup; keep runtime policy and mandatory checks, and report unavailable analysis as unknown.`,
-          PROJECT_MEMORY_GUIDANCE,
+          guidance,
         ],
         { header: "To resolve:" }
       ) +
@@ -175,32 +153,20 @@ function buildDenialReason(
   }
   return (
     `${SELF_SENTINEL}: ${toolName} is BLOCKED until you record the required workflow rule in a markdown file.\n\n` +
-    formatActionPlan([PROJECT_MEMORY_GUIDANCE], { header: "To resolve:" }) +
+    formatActionPlan([guidance], { header: "To resolve:" }) +
     `\nThis gate clears automatically once the transcript shows that markdown write after the original reminder.` +
     `\n\nYou must act on this now. Do not try to stop again without completing the required action.`
   )
 }
 
-async function shouldSkipEnforcement(
-  input: Record<string, unknown>,
-  cwd: string,
-  transcriptPath: string,
-  toolName: string
-): Promise<boolean> {
-  if (!transcriptPath || !toolName) return true
-  if (!(await isGitRepoForHookPayload(input, cwd))) return true
-  const location = await resolveProjectMemory(cwd)
-  return !location || !(await Bun.file(location.rules).exists())
-}
-
 async function shouldSkipAfterTrigger(
   lines: string[],
   triggerIndex: number,
-  cwd: string,
+  location: ProjectMemoryLocation,
   input: ToolHookInput
 ): Promise<boolean> {
   if (wasCompactedAfterTrigger(lines, triggerIndex)) return true
-  if (await isMemoryRecentlyUpdated(cwd)) return true
+  if (await projectMemoryRecentlyUpdated(location)) return true
   return await hasActiveTask(input)
 }
 
@@ -230,13 +196,21 @@ function parseToolHookInput(raw: Record<string, any>): ToolHookInput | null {
   }
 }
 
+interface PendingReminder {
+  lines: string[]
+  lastTriggerIndex: number
+  location: ProjectMemoryLocation
+}
+
 async function getPendingReminderLines(
   input: Record<string, unknown>,
   transcriptPath: string,
   cwd: string,
   toolName: string
-): Promise<{ lines: string[]; lastTriggerIndex: number } | null> {
-  if (await shouldSkipEnforcement(input, cwd, transcriptPath, toolName)) return null
+): Promise<PendingReminder | null> {
+  if (!transcriptPath || !toolName || !(await isGitRepoForHookPayload(input, cwd))) return null
+  const location = await resolveProjectMemory(cwd)
+  if (!location || !(await Bun.file(location.rules).exists())) return null
 
   const lines = (await resolveSessionLines(input, transcriptPath)).filter((line) => line.trim())
   if (lines.length === 0) return null
@@ -244,7 +218,7 @@ async function getPendingReminderLines(
   const lastTriggerIndex = findLastTriggerIndex(lines)
   if (lastTriggerIndex < 0) return null
 
-  return { lines, lastTriggerIndex }
+  return { lines, lastTriggerIndex, location }
 }
 
 function isAutoMemoryEdit(toolName: string, toolInput: unknown): boolean {
@@ -268,15 +242,13 @@ function shouldSkipCurrentTool(toolName: string, toolInput: Record<string, any>)
 
 async function evaluatePendingMemoryReminder(
   input: ToolHookInput,
-  pendingReminder: { lines: string[]; lastTriggerIndex: number },
+  pendingReminder: PendingReminder,
   cwd: string,
   toolName: string,
   toolInput: Record<string, any>
 ): Promise<SwizHookOutput> {
-  const { lines, lastTriggerIndex } = pendingReminder
-  if (await shouldSkipAfterTrigger(lines, lastTriggerIndex, cwd, input)) return {}
-  const location = await resolveProjectMemory(cwd)
-  if (!location) return {}
+  const { lines, lastTriggerIndex, location } = pendingReminder
+  if (await shouldSkipAfterTrigger(lines, lastTriggerIndex, location, input)) return {}
 
   const skillPath = resolveSkillFilePathForHookPayload(UPDATE_MEMORY_SKILL, input, cwd)
   const { recencyOptions } = await resolveSkillRecencyOptions(cwd)
@@ -297,7 +269,9 @@ async function evaluatePendingMemoryReminder(
     })
   )
     return {}
-  return preToolUseDeny(buildDenialReason(toolName, !state.skillReadComplete, skillPath))
+  return preToolUseDeny(
+    buildDenialReason(toolName, !state.skillReadComplete, skillPath, location.rules)
+  )
 }
 
 export async function evaluatePretooluseUpdateMemoryEnforcement(
@@ -314,12 +288,13 @@ export async function evaluatePretooluseUpdateMemoryEnforcement(
   // while this gate is active.
   if (shouldSkipCurrentTool(toolName, toolInput)) return {}
 
-  const pendingReminder = await getPendingReminderLines(
-    input as Record<string, unknown>,
-    transcriptPath,
-    cwd,
-    toolName
-  )
+  let pendingReminder: PendingReminder | null
+  try {
+    pendingReminder = await getPendingReminderLines(input, transcriptPath, cwd, toolName)
+  } catch (error) {
+    // Do not demand a write to an unsafe or unreadable destination.
+    return { systemMessage: `Cannot verify the memory capture target. ${error}` }
+  }
   if (!pendingReminder) return {}
   return await evaluatePendingMemoryReminder(input, pendingReminder, cwd, toolName, toolInput)
 }

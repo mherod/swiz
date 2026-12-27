@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
 
-// PostToolUse hook: Advise compaction when CLAUDE.md or memory files exceed size thresholds.
-// Fires after Edit|Write on files matching CLAUDE.md or .claude/**/memory/**/*.md.
+// PostToolUse hook: Advise compaction of an edited guide or memory note.
 // Non-blocking — injects additionalContext with compaction instructions.
 // Thresholds are configurable via global (~/.swiz/settings.json) and project (.swiz/config.json).
 
+import { basename, dirname, resolve } from "node:path"
 import { formatActionPlan } from "../src/action-plan.ts"
+import { countContentStats } from "../src/file-metrics.ts"
 import {
   COMPACT_MEMORY_SKILL_ID,
   compactionChecklistSteps,
@@ -13,6 +14,8 @@ import {
   USE_COMPACT_MEMORY_SKILL,
 } from "../src/memory-compaction-guidance.ts"
 import { getMemoryThresholdViolations } from "../src/memory-thresholds.ts"
+import { resolveProjectRoot } from "../src/project-identity.ts"
+import { isProjectGuide, physicalMemoryEditPath } from "../src/project-memory.ts"
 import {
   buildContextHookOutput,
   runSwizHookAsMain,
@@ -27,21 +30,16 @@ import {
   readSwizSettings,
 } from "../src/settings.ts"
 import { skillAdvice } from "../src/skill-utils.ts"
-import { isFileEditTool } from "../src/tool-matchers.ts"
+import { extractFileEditTargetPaths, isFileEditTool } from "../src/tool-matchers.ts"
 
-/** Check whether the given path is a CLAUDE.md or a memory .md file. */
+/** Exact guide names also match bare relative paths from Edit and Write. */
 export function isMemoryFile(filePath: string): boolean {
-  if (/\/CLAUDE\.md$/.test(filePath)) return true
-  if (/\/MEMORY\.md$/.test(filePath)) return true
-  // Memory files under .claude/projects/*/memory/*.md or .claude/memory/*.md
-  return /\/\.claude\/.*\/memory\/.*\.md$/.test(filePath)
+  if (isProjectGuide(filePath) || basename(filePath) === "MEMORY.md") return true
+  return /(?:^|\/)(?:\.swiz|\.claude(?:\/.*)?)\/memory\/.+\.md$/.test(filePath)
 }
 
 export function countStats(content: string): { lines: number; words: number } {
-  if (content.length === 0) return { lines: 0, words: 0 }
-  const parts = content.split("\n")
-  const lines = content.endsWith("\n") ? parts.length - 1 : parts.length
-  const words = content.split(/\s+/).filter(Boolean).length
+  const { lines, words } = countContentStats(content)
   return { lines, words }
 }
 
@@ -64,32 +62,20 @@ export async function resolveThresholds(
   }
 }
 
-function resolveMemoryEditTarget(
-  input: ReturnType<typeof toolHookInputSchema.parse>
-): string | null {
-  const tool = input.tool_name ?? ""
-  const filePath = (input.tool_input?.file_path as string) ?? ""
-  if (!isFileEditTool(tool)) return null
-  if (!filePath || !isMemoryFile(filePath)) return null
-  return filePath
-}
-
 function buildViolationContext(filePath: string, violations: string[]): string {
-  const basename = filePath.split("/").pop() ?? filePath
+  const name = basename(filePath)
   const compactAdvice = skillAdvice(
     COMPACT_MEMORY_SKILL_ID,
-    `${USE_COMPACT_MEMORY_SKILL} to reduce ${basename} below thresholds.`,
-    manualCompactionFallback(basename)
+    `${USE_COMPACT_MEMORY_SKILL} to reduce ${name} below thresholds.`,
+    manualCompactionFallback(name)
   )
   const compactionChecklist = formatActionPlan(
-    compactionChecklistSteps(
-      `Re-check size after edits: \`wc -l "${filePath}" && wc -w "${filePath}"\`.`
-    ),
+    compactionChecklistSteps("Re-check the listed file with `wc -lw <file>`."),
     { header: "Compaction checklist:" }
   ).trimEnd()
 
   return [
-    `${basename} exceeds size thresholds after edit: ${violations.join(", ")}.`,
+    `${filePath} exceeds size thresholds after edit: ${violations.join(", ")}.`,
     compactAdvice,
     compactionChecklist,
   ].join("\n\n")
@@ -97,23 +83,37 @@ function buildViolationContext(filePath: string, violations: string[]): string {
 
 export async function evaluatePosttooluseMemorySize(input: unknown): Promise<SwizHookOutput> {
   const hookInput = toolHookInputSchema.parse(input)
-  const filePath = resolveMemoryEditTarget(hookInput)
-  if (!filePath) return {}
-
+  if (!isFileEditTool(hookInput.tool_name ?? "")) return {}
   const cwd = hookInput.cwd ?? process.cwd()
-  const { lineThreshold, wordThreshold } = await resolveThresholds(cwd)
+  const seen = new Set<string>()
+  const messages: string[] = []
+  for (const target of extractFileEditTargetPaths(hookInput.tool_input ?? {})) {
+    const path = resolve(cwd, target)
+    if (!isMemoryFile(path)) continue
+    const message = await checkMemoryEdit(path, cwd, seen)
+    if (message) messages.push(message)
+  }
+  return messages.length ? buildContextHookOutput("PostToolUse", messages.join("\n\n")) : {}
+}
 
-  const file = Bun.file(filePath)
-  if (!(await file.exists())) return {}
-  const { lines, words } = countStats(await file.text())
-
-  const violations = getMemoryThresholdViolations(
-    { lines, words },
-    { lineThreshold, wordThreshold }
-  )
-  if (violations.length === 0) return {}
-
-  return buildContextHookOutput("PostToolUse", buildViolationContext(filePath, violations))
+async function checkMemoryEdit(
+  path: string,
+  cwd: string,
+  seen: Set<string>
+): Promise<string | null> {
+  try {
+    const physical = physicalMemoryEditPath(path)
+    if (seen.has(physical)) return null
+    seen.add(physical)
+    const file = Bun.file(physical)
+    if (!(await file.exists())) return null
+    const root = await resolveProjectRoot(isProjectGuide(path) ? dirname(physical) : cwd)
+    const thresholds = await resolveThresholds(root)
+    const violations = getMemoryThresholdViolations(countStats(await file.text()), thresholds)
+    return violations.length ? buildViolationContext(physical, violations) : null
+  } catch (error) {
+    return `Could not verify memory size at ${path}. ${error}`
+  }
 }
 
 const posttooluseMemorySize: SwizHook<Record<string, any>> = {

@@ -5,7 +5,12 @@ import type { AgentSettingsId } from "./agent-paths.ts"
 import type { AgentDef } from "./agents.ts"
 import { getHomeDir } from "./home.ts"
 import { projectKeyFromCwd } from "./project-key.ts"
-import { projectMemorySources, resolveProjectMemory } from "./project-memory.ts"
+import {
+  canonicalMemoryPath,
+  isProjectGuide,
+  projectMemorySources,
+  resolveProjectMemory,
+} from "./project-memory.ts"
 
 type ProviderAgentId = AgentSettingsId
 export type TranscriptProviderId = ProviderAgentId | "antigravity"
@@ -400,13 +405,18 @@ export function getProviderAdapter(agent: AgentDef | string): ProviderAdapter | 
       const existing = await adapter.getMemorySources(projectDir)
       if (!location) return existing
       const sources = await projectMemorySources(location)
-      const paths = new Set(sources.map((source) => source.path))
-      return [
-        ...sources,
-        ...existing.filter(
-          (source) => !paths.has(source.path) && !source.label.startsWith("Project memory")
-        ),
-      ]
+      // The selected project guide replaces either provider's filename. Keep
+      // provider-specific rules (e.g. GEMINI.md) unless they alias that guide.
+      const paths = new Set(sources.map((source) => canonicalMemoryPath(source.path)))
+      for (const source of existing) {
+        if (source.label.startsWith("Project memory")) continue
+        const physical = canonicalMemoryPath(source.path)
+        if (source.label.startsWith("Project rules") && isProjectGuide(physical)) continue
+        if (paths.has(physical)) continue
+        paths.add(physical)
+        sources.push(source)
+      }
+      return sources
     },
   }
 }

@@ -74,9 +74,9 @@ describe("repository memory migration", () => {
   test("deduplicates repeat runs and overlapping source content", async () => {
     const { repository, plan, directory } = await fixture()
     await outcome(plan)
-    const original = await Bun.file(join(repository, "CLAUDE.md")).text()
+    const original = await Bun.file(join(repository, "AGENTS.md")).text()
     await outcome(plan)
-    expect(await Bun.file(join(repository, "CLAUDE.md")).text()).toBe(original)
+    expect(await Bun.file(join(repository, "AGENTS.md")).text()).toBe(original)
     const source = join(directory, "external", "overlap.md")
     await Bun.write(source, "Other provenance")
     plan.records.push({
@@ -106,7 +106,7 @@ describe("repository memory migration", () => {
     expect(await Bun.file(join(scope, "CLAUDE.md")).text()).toContain(
       "DO: preserve scoped behavior."
     )
-    expect(await Bun.file(join(repository, "CLAUDE.md")).text()).not.toContain(
+    expect(await Bun.file(join(repository, "AGENTS.md")).text()).not.toContain(
       "DO: preserve scoped behavior."
     )
   })
@@ -221,6 +221,17 @@ describe("repository memory migration", () => {
     )
   })
 
+  test("migration preserves a linked guide and writes the lookup only once", async () => {
+    const { plan, repository } = await fixture()
+    const guide = join(repository, "CLAUDE.md")
+    await Bun.write(guide, "# Existing rules\n")
+    await symlink("CLAUDE.md", join(repository, "AGENTS.md"))
+    expect((await outcome(plan)).status).toBe("copied")
+    expect((await outcome(plan, "verify")).status).toBe("copied")
+    expect((await resolveProjectMemory(repository))!.rules).toBe(guide)
+    expect((await Bun.file(guide).text()).split("Project memory:")).toHaveLength(2)
+  })
+
   test("provider readback uses repository memory for every agent", async () => {
     const { plan, repository } = await fixture()
     await outcome(plan)
@@ -229,7 +240,7 @@ describe("repository memory migration", () => {
       const memories = sources.filter((source) => source.label.startsWith("Project memory"))
       expect(memories.length).toBe(2)
       expect(memories.every((source) => source.path.startsWith(repository))).toBe(true)
-      expect(sources[0]!.path).toBe(join(repository, "CLAUDE.md"))
+      expect(sources[0]!.path).toBe(join(repository, "AGENTS.md"))
     }
   })
 

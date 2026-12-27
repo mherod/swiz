@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Stop hook: Block stop if any memory file exceeds the configured size thresholds.
-// Scans CLAUDE.md and MEMORY.md files reachable from the session cwd at stop time.
+// Checks the nearest project guide separately from project and agent memory notes.
 // Uses the same threshold resolution and file matching as posttooluse-memory-size.ts
 // to ensure the two hooks cannot drift independently.
 //
@@ -9,6 +9,7 @@
 //
 // Dual-mode: SwizStopHook for inline dispatch + subprocess via runSwizHookAsMain.
 
+import { existsSync } from "node:fs"
 import { mkdir, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { formatActionPlan } from "../src/action-plan.ts"
@@ -22,7 +23,15 @@ import {
 } from "../src/memory-compaction-guidance.ts"
 import { getMemoryThresholdViolations } from "../src/memory-thresholds.ts"
 import { NODE_MODULES_DIR } from "../src/node-modules-path.ts"
+import { canonicalizePath } from "../src/project-identity.ts"
 import { projectKeyFromCwd } from "../src/project-key.ts"
+import {
+  guideInDirectory,
+  isProjectGuide,
+  type ProjectMemoryLocation,
+  projectMemorySources,
+  resolveProjectMemory,
+} from "../src/project-memory.ts"
 import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import type { SwizHookOutput, SwizStopHook } from "../src/SwizHook.ts"
 import { runSwizHookAsMain } from "../src/SwizHook.ts"
@@ -78,27 +87,19 @@ export async function saveIndex(cwd: string, index: MemoryIndex): Promise<void> 
   }
 }
 
-/**
- * Recursively walk `dir` (up to `maxDepth`) and collect every path for which
- * `isMemoryFile()` returns true.
- */
+/** Preserve the bounded note scan without treating descendant guides as active. */
 async function findMemoryFiles(dir: string, maxDepth = 4): Promise<string[]> {
   const results: string[] = []
   async function walk(current: string, depth: number): Promise<void> {
     if (depth > maxDepth) return
-    let entries: string[]
-    try {
-      entries = await readdir(current)
-    } catch {
-      return
-    }
-    for (const entry of entries) {
-      if (entry === NODE_MODULES_DIR || entry === GIT_DIR_NAME) continue
-      const full = join(current, entry)
-      if (isMemoryFile(full)) {
+    const entries = await readdir(current, { withFileTypes: true }).catch(() => [])
+    if (depth > 0 && entries.some((entry) => entry.name === GIT_DIR_NAME)) return
+    const visible = entries.filter(({ name }) => name !== NODE_MODULES_DIR && !name.startsWith("."))
+    for (const entry of visible) {
+      const full = join(current, entry.name)
+      if (entry.isFile() && isMemoryFile(full) && !isProjectGuide(full)) {
         results.push(full)
-      } else if (!entry.includes(".")) {
-        // Descend into directories (rough heuristic: no dot in name)
+      } else if (entry.isDirectory()) {
         await walk(full, depth + 1)
       }
     }
@@ -133,15 +134,15 @@ async function resolveFileStats(
 
 /**
  * Memory files in the agent home that belong to this session: the global
- * CLAUDE.md, the global memory directory, and this project's auto-memory.
+ * guide, the global memory directory, and this project's auto-memory.
  * Walking all of `~/.claude` reached `projects/<every project>/memory/`, so one
  * oversized index in another repository blocked stop in every session.
  */
 async function homeMemoryFiles(home: string, cwd: string): Promise<string[]> {
   if (!home) return []
   const claudeDir = join(home, ".claude")
-  const globalRules = join(claudeDir, "CLAUDE.md")
-  const files = (await Bun.file(globalRules).exists()) ? [globalRules] : []
+  const globalRules = guideInDirectory(claudeDir)
+  const files = globalRules ? [globalRules] : []
   for (const dir of [
     join(claudeDir, "memory"),
     join(claudeDir, "projects", projectKeyFromCwd(cwd), "memory"),
@@ -151,8 +152,14 @@ async function homeMemoryFiles(home: string, cwd: string): Promise<string[]> {
   return files
 }
 
-async function collectUniqueMemoryFiles(cwd: string, home: string): Promise<string[]> {
-  return [...new Set([...(await findMemoryFiles(cwd)), ...(await homeMemoryFiles(home, cwd))])]
+async function collectUniqueMemoryFiles(
+  cwd: string,
+  home: string,
+  location: ProjectMemoryLocation | null
+): Promise<string[]> {
+  const project = location ? (await projectMemorySources(location)).map((s) => s.path) : []
+  const files = [...project, ...(await findMemoryFiles(cwd)), ...(await homeMemoryFiles(home, cwd))]
+  return [...new Set(files.filter((path) => existsSync(path)).map(canonicalizePath))]
 }
 
 async function scanMemoryFiles(
@@ -174,6 +181,8 @@ async function scanMemoryFiles(
       words: stats.words,
     }
 
+    // The five-minute editing grace period applies only to this guide.
+    if (isProjectGuide(filePath) && Date.now() - stats.mtime < 5 * 60_000) continue
     const fileViolations = getMemoryThresholdViolations(
       { lines: stats.lines, words: stats.words },
       thresholds
@@ -225,20 +234,16 @@ export async function evaluateStopMemorySize(input: StopHookInput): Promise<Swiz
 
   if (!(await isGitRepoForHookPayload(parsed, cwd))) return {}
 
-  const thresholds = await resolveThresholds(cwd)
   const home = getHomeDirWithFallback("")
-  const allFiles = await collectUniqueMemoryFiles(cwd, home)
-
-  const RECENCY_WINDOW_MS = 5 * 60 * 1000
-  for (const f of allFiles) {
-    if (f.endsWith("CLAUDE.md")) {
-      try {
-        const s = await stat(f)
-        if (Date.now() - s.mtimeMs < RECENCY_WINDOW_MS) return {}
-      } catch {}
-    }
+  let location: ProjectMemoryLocation | null
+  let allFiles: string[]
+  try {
+    location = await resolveProjectMemory(cwd)
+    allFiles = await collectUniqueMemoryFiles(cwd, home, location)
+  } catch (error) {
+    return blockStopObj(`Cannot verify memory sizes. ${error}`)
   }
-
+  const thresholds = await resolveThresholds(location?.root ?? cwd)
   const index = await loadIndex(cwd)
   const { updatedIndex, violations } = await scanMemoryFiles(allFiles, index, thresholds)
   // An observer's cache write can itself create an unowned change during Stop.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-// PreToolUse hook: Prevent CLAUDE.md files from exceeding the configured word limit.
+// PreToolUse hook: Prevent repository guides from exceeding the configured word limit.
 // Blocks Edit/Write operations that would push the file over the threshold.
 // Threshold is read from project > global > default (5000) settings, matching
 // posttooluse-memory-size.ts and `swiz memory --strict` pre-commit enforcement.
@@ -8,6 +8,7 @@
 // Dual-mode: exports a SwizHook for inline dispatch and remains
 // executable as a standalone script for backwards compatibility and testing.
 
+import { dirname, resolve } from "node:path"
 import { countMarkdownWords } from "../src/markdown-word-count.ts"
 import {
   COMPACT_MEMORY_SKILL_ID,
@@ -15,6 +16,8 @@ import {
   manualCompactionGuidanceFallback,
   USE_COMPACT_MEMORY_SKILL,
 } from "../src/memory-compaction-guidance.ts"
+import { resolveProjectRoot } from "../src/project-identity.ts"
+import { isProjectGuide, physicalMemoryEditPath } from "../src/project-memory.ts"
 import {
   preToolUseAllow,
   preToolUseDeny,
@@ -22,10 +25,11 @@ import {
   type SwizHook,
 } from "../src/SwizHook.ts"
 import type { FileEditHookInput } from "../src/schemas.ts"
-import { DEFAULT_MEMORY_WORD_THRESHOLD, resolveNumericSetting } from "../src/settings.ts"
 import { skillAdvice } from "../src/skill-utils.ts"
-import { computeProjectedContent, isFileEditForPath } from "../src/utils/edit-projection.ts"
+import { extractFileEditTargetPaths, isFileEditTool } from "../src/tool-matchers.ts"
+import { computeProjectedContent } from "../src/utils/edit-projection.ts"
 import { formatActionPlan } from "../src/utils/inline-hook-helpers.ts"
+import { resolveThresholds } from "./posttooluse-memory-size.ts"
 
 async function buildWordLimitDenyReason(
   filePath: string,
@@ -42,31 +46,30 @@ async function buildWordLimitDenyReason(
     manualCompactionGuidanceFallback()
   )
   const inlineChecklist = formatActionPlan(
-    compactionChecklistSteps(`Re-check size: \`wc -w ${filePath}\``),
+    compactionChecklistSteps("Re-check the listed guide with `wc -w <file>`."),
     { header: "Compaction checklist:" }
   )
   return (
-    `CLAUDE.md word limit exceeded.\n\n` +
+    `${filePath} word limit exceeded.\n\n` +
     `Current: ${currentWordCount} words\n` +
     `After edit: ${projectedWordCount} words\n` +
     `Limit: ${wordThreshold} words\n\n` +
-    `The CLAUDE.md file cannot exceed ${wordThreshold} words. ` +
-    `This limit keeps the memory file focused and performant.\n\n` +
     `${skill}\n\n` +
     `${inlineChecklist}`
   )
 }
 
-async function checkWordLimit(input: FileEditHookInput) {
+async function checkWordLimit(input: FileEditHookInput, target: string) {
   const toolName = input.tool_name ?? ""
-  const filePath = input.tool_input?.file_path ?? ""
   const cwd = input.cwd ?? process.cwd()
-
-  const wordThreshold = await resolveNumericSetting(
-    cwd,
-    "memoryWordThreshold",
-    DEFAULT_MEMORY_WORD_THRESHOLD
-  )
+  const path = resolve(cwd, target)
+  let filePath: string
+  try {
+    filePath = physicalMemoryEditPath(path)
+  } catch (error) {
+    return preToolUseDeny(`Cannot verify the guide before editing. ${error}`)
+  }
+  const { wordThreshold } = await resolveThresholds(await resolveProjectRoot(dirname(filePath)))
   const projectedContent = await computeProjectedContent(
     toolName,
     filePath,
@@ -90,12 +93,14 @@ const pretoolusClaudeMdWordLimit: SwizHook<FileEditHookInput> = {
   matcher: "Edit|Write",
   timeout: 5,
 
-  async run(rawInput) {
-    const input = rawInput as FileEditHookInput
-    if (!isFileEditForPath(input, "CLAUDE.md")) return {}
+  async run(input) {
+    if (!isFileEditTool(input.tool_name ?? "")) return {}
+    // A batch cannot be projected as one file. PostToolUse checks every physical target.
+    const targets = extractFileEditTargetPaths(input.tool_input ?? {})
+    if (targets.length !== 1 || !isProjectGuide(targets[0]!)) return {}
 
     try {
-      return await checkWordLimit(input)
+      return await checkWordLimit(input, targets[0]!)
     } catch {
       return preToolUseAllow("")
     }

@@ -6,6 +6,7 @@ import { isPathWithinRoot } from "./project-identity.ts"
 import {
   assertMemoryPathWithinRoot,
   canonicalMemoryPath,
+  guideInDirectory,
   PROJECT_MEMORY_GUIDANCE,
   type ProjectMemoryLocation,
   resolveProjectMemory,
@@ -120,14 +121,10 @@ function lookupWrites(location: ProjectMemoryLocation): MemoryWrite[] {
       append: true,
     },
     {
-      path: join(location.root, "CLAUDE.md"),
+      // Never write a second lookup through a sibling symlink or create a
+      // separate higher-priority guide that would hide the existing rules.
+      path: guideInDirectory(location.root) ?? join(location.root, "AGENTS.md"),
       content: "Project memory: [.swiz/memory/MEMORY.md](.swiz/memory/MEMORY.md).",
-      append: true,
-    },
-    {
-      path: join(location.root, "AGENTS.md"),
-      content:
-        "Read [CLAUDE.md](CLAUDE.md) and [project memory](.swiz/memory/MEMORY.md) for repository guidance.",
       append: true,
     },
     {
