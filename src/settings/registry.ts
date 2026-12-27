@@ -494,6 +494,20 @@ export const SETTINGS_REGISTRY: SettingDef[] = [
     },
   },
   {
+    key: "autoPull",
+    aliases: ["auto-pull", "autopull", "auto_pull"],
+    kind: "boolean",
+    scopes: ["project"],
+    default: false,
+    docs: {
+      description: "Let the daemon fast-forward a clean branch to its upstream after fetching",
+      effectExplanation:
+        "The daemon fetches every two minutes while a project is active. Enable automatic pulls to fast-forward a clean checkout. Local changes, diverged branches and Git operations in progress prevent updates.",
+      enableDescription: "Allow clean fast-forwards in this project",
+      disableDescription: "Keep background fetches without changing this checkout",
+    },
+  },
+  {
     key: "prAgeGateMinutes",
     aliases: ["pr-age-gate", "pragegate", "pr_age_gate", "pragegateminutes", "pr-age-gate-minutes"],
     kind: "numeric",

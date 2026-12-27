@@ -308,6 +308,8 @@ interface ProjectPolicyInfo {
   trunkMode: boolean
   allowWorktrees: boolean
   allowWorktreesSource: "project" | "default"
+  autoPull: boolean
+  autoPullSource: "project" | "default"
   strictNoDirectMain: boolean
   auditStrictness: string
   auditStrictnessSource: "project" | "user" | "default"
@@ -559,6 +561,12 @@ function printProjectPolicy(projectPolicyInfo: ProjectPolicyInfo, detectedStacks
       scope: `(${projectPolicyInfo.allowWorktreesSource})`,
       description: descFor("allowWorktrees"),
     },
+    {
+      label: "auto-pull:",
+      value: boolToEnabledDisabled(projectPolicyInfo.autoPull),
+      scope: `(${projectPolicyInfo.autoPullSource})`,
+      description: descFor("autoPull"),
+    },
     ...(projectPolicyInfo.trunkMode && projectPolicyInfo.strictNoDirectMain
       ? [
           {
@@ -665,10 +673,15 @@ function resolveDefaultBranch(
 
 function resolveWorktreePolicy(
   project: ProjectSwizSettings | null
-): Pick<ProjectPolicyInfo, "allowWorktrees" | "allowWorktreesSource"> {
+): Pick<
+  ProjectPolicyInfo,
+  "allowWorktrees" | "allowWorktreesSource" | "autoPull" | "autoPullSource"
+> {
   return {
     allowWorktrees: project?.allowWorktrees === true,
     allowWorktreesSource: project?.allowWorktrees === undefined ? "default" : "project",
+    autoPull: project?.autoPull === true,
+    autoPullSource: project?.autoPull === undefined ? "default" : "project",
   }
 }
 

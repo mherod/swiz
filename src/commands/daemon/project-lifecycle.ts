@@ -1,5 +1,5 @@
 import { dirname, join } from "node:path"
-import { stderrLog } from "../../debug.ts"
+import { debugLog, stderrLog } from "../../debug.ts"
 import { canonicalizePath } from "../../project-identity.ts"
 import {
   getProjectSettingsPath,
@@ -8,11 +8,14 @@ import {
 } from "../../settings.ts"
 import { invalidateTurnsCache } from "../../transcript-turns.ts"
 import type { FileWatcherRegistry } from "./cache/worker-file-watcher-registry.ts"
+import { syncProjectGit } from "./git-sync.ts"
 import { providerSessionIndex, sessionDataCache } from "./session-data.ts"
 import type { UpstreamSyncRegistry } from "./upstream-sync.ts"
 import { transcriptWatchPathsForProject } from "./utils.ts"
 
 export const PROJECT_IDLE_EVICTION_MS = 3 * 60 * 1000
+const GIT_SYNC_INTERVAL_MS = 2 * 60 * 1000
+const GIT_SYNC_CONCURRENCY = 4
 /**
  * Upper bound on concurrently registered projects. It must sit above the number
  * of projects that are active at once: registering a project past the limit
@@ -64,6 +67,7 @@ export interface ProjectLifecycleCaches {
 
 export interface ProjectWatcherManager {
   registeredProjects: Set<string>
+  syncGitProjects: () => Promise<void>
   registerProjectWatchers: (cwd: string) => void
   evictProject: (cwd: string) => void
   invalidateProject: (cwd: string) => void
@@ -71,6 +75,7 @@ export interface ProjectWatcherManager {
 }
 
 interface ProjectLifecycleOptions {
+  syncGit?: typeof syncProjectGit
   /** History caches can be replaced without opening workers or reading transcripts in tests. */
   invalidateHistory?: (cwd: string) => void
   transcriptWatchPaths?: typeof transcriptWatchPathsForProject
@@ -93,6 +98,9 @@ class ProjectLifecycle implements ProjectWatcherManager {
   private readonly invalidateHistory: (cwd: string) => void
   private readonly transcriptWatchPaths: typeof transcriptWatchPathsForProject
   private readonly maxWatchedProjects: number
+  private readonly syncGit: typeof syncProjectGit
+  private readonly gitTimer: ReturnType<typeof setInterval>
+  private syncingGit = false
   private closed = false
 
   constructor(
@@ -113,7 +121,45 @@ class ProjectLifecycle implements ProjectWatcherManager {
     this.invalidateHistory = options.invalidateHistory ?? invalidateProjectHistory
     this.transcriptWatchPaths = options.transcriptWatchPaths ?? transcriptWatchPathsForProject
     this.maxWatchedProjects = Math.max(1, options.maxWatchedProjects ?? MAX_WATCHED_PROJECTS)
+    this.syncGit = options.syncGit ?? syncProjectGit
     this.registerGlobalWatchers()
+    this.gitTimer = setInterval(() => void this.syncGitProjects(), GIT_SYNC_INTERVAL_MS)
+    this.gitTimer.unref()
+  }
+
+  /** One bounded sweep. Activity during a fetch never queues a second sweep. */
+  syncGitProjects = async (): Promise<void> => {
+    if (this.closed || this.syncingGit) return
+    this.syncingGit = true
+    try {
+      const projects = [...this.lifetimes].values()
+      const worker = async () => {
+        for (const [cwd, lifetime] of projects) {
+          if (!lifetime.signal.aborted) await this.syncCheckout(cwd, lifetime.signal)
+        }
+      }
+      await Promise.all(Array.from({ length: GIT_SYNC_CONCURRENCY }, worker))
+    } finally {
+      this.syncingGit = false
+    }
+  }
+
+  private async syncCheckout(cwd: string, signal: AbortSignal): Promise<void> {
+    try {
+      const result = await this.syncGit(cwd, signal)
+      if (result === "fast-forwarded") {
+        stderrLog("automatic fast-forward", `[daemon] Fast-forwarded ${cwd} to its upstream`)
+      } else debugLog("[daemon] Git sync", cwd, result)
+    } catch {
+      if (!signal.aborted) debugLog("[daemon] Git sync failed", cwd)
+    } finally {
+      // Linked worktrees may keep refs outside the watched .git path. Even if
+      // integration fails, the fetch may have changed the ahead/behind counts.
+      if (!signal.aborted) {
+        this.caches.gitStateCache.invalidateProject(cwd)
+        deleteProjectSnapshots(this.caches.snapshots, cwd)
+      }
+    }
   }
 
   private registerGlobalWatchers(): void {
@@ -230,6 +276,7 @@ class ProjectLifecycle implements ProjectWatcherManager {
   close = (): void => {
     if (this.closed) return
     this.closed = true
+    clearInterval(this.gitTimer)
     for (const cwd of this.registeredProjects) this.evictProject(cwd)
     this.caches.watchers.close()
     this.caches.upstreamSyncRegistry.close()

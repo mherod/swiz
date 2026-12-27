@@ -167,6 +167,7 @@ function buildBaseSettings(
   return {
     // A value in a global settings file must never opt a project in.
     allowWorktrees: projectSettings?.allowWorktrees === true,
+    autoPull: projectSettings?.autoPull === true,
     critiquesEnabled: settings.critiquesEnabled,
     narratorVoice: settings.narratorVoice,
     narratorSpeed: settings.narratorSpeed,

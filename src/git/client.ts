@@ -53,7 +53,7 @@ const gitRuntimeKeys = new Set([
   "GIT_PROXY_SSL_CAINFO",
 ])
 
-function gitEnv(overrides: Record<string, string | undefined> = {}): Record<string, string> {
+export function gitEnv(overrides: Record<string, string | undefined> = {}): Record<string, string> {
   const merged: Record<string, string | undefined> = { ...process.env, ...overrides }
   const cleaned: Record<string, string> = {}
   for (const [key, value] of Object.entries(merged)) {

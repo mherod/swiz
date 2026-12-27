@@ -530,6 +530,7 @@ With both `allow-worktrees` and trunk mode enabled, the PreToolUse hook and shel
 | `strictNoDirectMain` / `strict-no-direct-main` | `false` | No | global, project | Require feature branches and PRs for the default branch | `true` |
 | `trunkMode` / `trunk-mode` | `false` | No | project | Work directly on the default branch | `true` |
 | `allowWorktrees` / `allow-worktrees` | `false` | No | project | Allow agents to create new Git worktrees in this project | `true` |
+| `autoPull` / `auto-pull` | `false` | No | project | Let the daemon fast-forward a clean branch to its upstream after fetching | `true` |
 | `prAgeGateMinutes` / `pr-age-gate` | `10` | No | global | Minimum PR age before merge | `15` |
 | `pushCooldownMinutes` / `push-cooldown-minutes` | `0` | No | global | Minimum interval between pushes in minutes. Zero uses 60 seconds. | `1` |
 | `taskDurationWarningMinutes` / `task-duration-warning-minutes` | `10` | No | global, project | Warn when an in-progress task runs too long | `20` |
@@ -1075,6 +1076,7 @@ Run the optional background service (default port 7943) that makes hook dispatch
 
 - **Caches dispatch infrastructure** — manifest, project settings, git state, transcript indexes, hook eligibility — so hooks skip cold-start work.
 - **Monitors transcripts** across active sessions and fires `Notification` hooks (e.g. TTS) when new assistant messages appear.
+- **Fetches Git branches** every two minutes for active repositories, including dirty checkouts. It uses the current branch’s remote, falling back to `origin` or the only configured remote. Background fetches leave `FETCH_HEAD` alone.
 - **Tracks GitHub state** via a shared `IssueStore` (`~/.swiz/issues.db`), refreshed on `git push`/`gh` mutations, so PR/issue/CI lookups in hooks hit a warm cache instead of the API.
 - **Watches CI runs** and notifies on completion; serves `/metrics` and a web dashboard for live session and project status.
 
@@ -1086,6 +1088,18 @@ swiz daemon --install                       # install as a macOS LaunchAgent (au
 swiz daemon --uninstall                     # remove the LaunchAgent
 swiz daemon status                          # show metrics and status
 ```
+
+#### Automatic fast-forwards
+
+The daemon only fetches by default. To let it update the current branch, turn on **Auto-pull** under **Git & Push** in the project's settings or run the following commands from the checkout root.
+
+```bash
+swiz settings enable auto-pull --project    # opt in for this checkout
+swiz settings show --project                # check the setting
+swiz settings disable auto-pull --project   # return to fetch only
+```
+
+Only a local, untracked `.swiz/config.json` can opt in. If saving settings adds ignore rules to `.gitignore`, review that change first. The daemon waits for a clean index and working tree, including untracked files. It skips detached HEADs, missing upstreams, diverged branches and Git operations already in progress. After a successful fetch it runs a fast-forward-only merge to the exact upstream commit it just fetched. It never stashes, rebases, creates a merge commit or switches branches.
 
 | Flag | Description |
 |------|-------------|

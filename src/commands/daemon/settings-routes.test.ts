@@ -201,20 +201,26 @@ describe("settings routes", () => {
     expect(projectWrites).toEqual([])
   })
 
-  test.each([
-    true,
-    false,
-  ])("saves worktree creation only at project scope (%p)", async (allowWorktrees) => {
+  test.each(["allowWorktrees", "autoPull"])("saves %s only at project scope", async (key) => {
     const ctx = createContext()
-    const req = post("/settings/project/update", { cwd: "/repo", updates: { allowWorktrees } })
-    expect((await routes.handleSettingsRoutes(req, new URL(req.url), ctx))?.status).toBe(200)
-    expect(projectWrites).toEqual([{ cwd: "/repo", updates: { allowWorktrees } }])
-    const global = post("/settings/global/update", { updates: { allowWorktrees } })
-    expect((await routes.handleSettingsRoutes(global, new URL(global.url), ctx))?.status).toBe(400)
+    for (const enabled of [true, false]) {
+      const updates = { [key]: enabled }
+      const req = post("/settings/project/update", { cwd: "/repo", updates })
+      expect((await routes.handleSettingsRoutes(req, new URL(req.url), ctx))?.status).toBe(200)
+      expect(projectWrites.at(-1)).toEqual({ cwd: "/repo", updates })
+      const global = post("/settings/global/update", { updates })
+      expect((await routes.handleSettingsRoutes(global, new URL(global.url), ctx))?.status).toBe(
+        400
+      )
+    }
     expect(globalWrites).toEqual([])
   })
 
-  test.each(["strictNoDirectMain", "allowWorktrees"])("rejects non-boolean %s", async (key) => {
+  test.each([
+    "strictNoDirectMain",
+    "allowWorktrees",
+    "autoPull",
+  ])("rejects non-boolean %s", async (key) => {
     const ctx = createContext()
     const req = post("/settings/project/update", {
       cwd: "/repo",

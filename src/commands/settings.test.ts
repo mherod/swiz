@@ -1235,6 +1235,7 @@ describe("SETTINGS_REGISTRY", () => {
       "strictNoDirectMain",
       "trunkMode",
       "allowWorktrees",
+      "autoPull",
       "autoTransition",
       "taskAutoTransition",
       "dirtyWorktreeThreshold",
@@ -2022,29 +2023,32 @@ describe("strictNoDirectMain setting", () => {
   })
 })
 
-describe("allow-worktrees setting", () => {
-  test("creation requires an explicit project opt-in, even with a global value", async () => {
+describe("project-only Git settings", () => {
+  test.each([
+    ["allow-worktrees", "allowWorktrees", "worktrees"],
+    ["auto-pull", "autoPull", "autopull"],
+  ])("%s requires an explicit project opt-in, even with a global value", async (alias, key, alternate) => {
     const home = await createTempHome()
     const dir = await createIsolatedGitProject(home)
-    await Bun.write(join(home, ".swiz/settings.json"), JSON.stringify({ allowWorktrees: true }))
+    await Bun.write(join(home, ".swiz/settings.json"), JSON.stringify({ [key]: true }))
     await Bun.write(join(dir, ".swiz/config.json"), JSON.stringify({ trunkMode: true }))
     const project = ["--project", "--dir", dir]
     const show = (...args: string[]) => runSwiz(["settings", "show", ...project, ...args], home)
-    expect((await show()).stdout).toMatch(/allow-worktrees:\s+disabled \(default\)/)
-    expect(JSON.parse((await show("--json")).stdout).allowWorktrees).toBe(false)
+    expect((await show()).stdout).toMatch(new RegExp(`${alias}:\\s+disabled \\(default\\)`))
+    expect(JSON.parse((await show("--json")).stdout)[key]).toBe(false)
     for (const enabled of [true, false]) {
       const verb = enabled ? "enable" : "disable"
-      const result = await runSwiz(["settings", verb, "allow-worktrees", ...project], home)
+      const result = await runSwiz(["settings", verb, alias, ...project], home)
       expect(result.exitCode).toBe(0)
       expect(await readProjectSettings(dir)).toMatchObject({
         trunkMode: true,
-        allowWorktrees: enabled,
+        [key]: enabled,
       })
-      expect(JSON.parse((await show("--json")).stdout).allowWorktrees).toBe(enabled)
-      expect((await show()).stdout).toMatch(/allow-worktrees:\s+\w+ \(project\)/)
+      expect(JSON.parse((await show("--json")).stdout)[key]).toBe(enabled)
+      expect((await show()).stdout).toMatch(new RegExp(`${alias}:\\s+\\w+ \\(project\\)`))
     }
     for (const scope of ["--global", "--session"]) {
-      const result = await runSwiz(["settings", "enable", "worktrees", scope], home)
+      const result = await runSwiz(["settings", "enable", alternate, scope], home)
       expect(result.stderr).toContain(`does not support ${scope} scope`)
     }
   })

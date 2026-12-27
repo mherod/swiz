@@ -96,6 +96,7 @@ interface CachedProjectSettingsResponse {
     strictNoDirectMain?: boolean
     trunkMode?: boolean
     allowWorktrees?: boolean
+    autoPull?: boolean
     gitSandboxEnforcement?: boolean
     trivialMaxFiles?: number
     trivialMaxLines?: number
@@ -122,6 +123,7 @@ interface ProjectSettingsForm {
   strictNoDirectMain: boolean
   trunkMode: boolean
   allowWorktrees: boolean
+  autoPull: boolean
   gitSandboxEnforcement: boolean | "inherit"
   trivialMaxFiles: number
   trivialMaxLines: number
@@ -144,6 +146,7 @@ const DEFAULT_PROJECT_FORM: ProjectSettingsForm = {
   strictNoDirectMain: false,
   trunkMode: false,
   allowWorktrees: false,
+  autoPull: false,
   gitSandboxEnforcement: "inherit",
   trivialMaxFiles: 2,
   trivialMaxLines: 50,
@@ -242,6 +245,7 @@ const PROJECT_FORM_DEFAULTS: ProjectSettingsForm = {
   strictNoDirectMain: false,
   trunkMode: false,
   allowWorktrees: false,
+  autoPull: false,
   gitSandboxEnforcement: "inherit",
   trivialMaxFiles: 2,
   trivialMaxLines: 50,
@@ -269,6 +273,7 @@ function projectSettingsToForm(response: CachedProjectSettingsResponse): Project
       strictNoDirectMain: s.strictNoDirectMain,
       trunkMode: s.trunkMode,
       allowWorktrees: s.allowWorktrees,
+      autoPull: s.autoPull === true,
       gitSandboxEnforcement: s.gitSandboxEnforcement ?? ("inherit" as const),
       trivialMaxFiles: s.trivialMaxFiles,
       trivialMaxLines: s.trivialMaxLines,
@@ -793,20 +798,20 @@ function useGlobalSettingsFetch() {
 function useProjectSettingsFetch(cwd: string | null) {
   const [form, setForm] = useState<ProjectSettingsForm>(DEFAULT_PROJECT_FORM)
   const [baseline, setBaseline] = useState<ProjectSettingsForm>(DEFAULT_PROJECT_FORM)
-  const [loaded, setLoaded] = useState(false)
+  const [loadedCwd, setLoadedCwd] = useState<string | null>(null)
+  const loaded = cwd !== null && loadedCwd === cwd
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
 
   useEffect(() => {
+    setLoadedCwd(null)
     if (!cwd) {
       setForm(DEFAULT_PROJECT_FORM)
       setBaseline(DEFAULT_PROJECT_FORM)
-      setLoaded(false)
       return
     }
     let cancelled = false
     setLoading(true)
-    setLoaded(false)
     setError("")
     void postJson<CachedProjectSettingsResponse>("/settings/project", { cwd })
       .then((result) => {
@@ -814,7 +819,7 @@ function useProjectSettingsFetch(cwd: string | null) {
         const next = projectSettingsToForm(result)
         setForm(next)
         setBaseline(next)
-        setLoaded(true)
+        setLoadedCwd(cwd)
       })
       .catch((err) => {
         if (cancelled) return
@@ -1265,6 +1270,8 @@ function projectSectionVisibility(searchQuery: string) {
     "Strict merge",
     "Trunk mode",
     "Allow new Git worktrees",
+    "Auto-pull",
+    "Automatic fast-forward after fetch",
     "Git sandbox enforcement"
   )
   const showAgent = matchesSettingsSearch(
@@ -1344,6 +1351,14 @@ function ProjectGitSettings({ form, set }: { form: ProjectSettingsForm; set: Pro
           onChange={(v) => set({ allowWorktrees: v })}
           label="Allow new Git worktrees"
           desc="Agents can always list existing worktrees and bring changes back. Trunk mode still requires a verified existing ref for new worktrees."
+        />
+        <CheckboxField
+          id="project-auto-pull"
+          checked={form.autoPull}
+          onChange={(v) => set({ autoPull: v })}
+          label="Auto-pull"
+          desc="The daemon fetches every two minutes while this project is active. Let it fast-forward the current branch to its upstream when the working tree is clean."
+          risk
         />
       </div>
     </section>
@@ -1578,14 +1593,21 @@ function usePerformSave(params: PerformSaveParams): {
     p.setProjectError("")
     setStatus("Saving...")
     try {
-      await saveSettingsToServer({ ...p, setGlobalSaving, setProjectSaving })
+      await saveSettingsToServer({
+        ...p,
+        setGlobalSaving,
+        setProjectSaving,
+        onProjectSaved: (form) => {
+          if (paramsRef.current.cwd === p.cwd) p.onProjectSaved(form)
+        },
+      })
       setStatus("Settings saved successfully")
       setTimeout(() => setStatus(""), 2000)
     } catch (err) {
       setStatus("")
       const msg = err instanceof Error ? err.message : "Failed to save settings"
       if (p.globalDirty) p.setGlobalError(msg)
-      if (p.projectDirty) p.setProjectError(msg)
+      if (p.projectDirty && paramsRef.current.cwd === p.cwd) p.setProjectError(msg)
     } finally {
       savingRef.current = false
       if (retryRef.current) {
@@ -1608,12 +1630,14 @@ function useAutoSave(cwd: string | null, data: ReturnType<typeof useSettingsFetc
     setProjectError,
   } = data
   const { onGlobalSaved, onProjectSaved } = useSaveCallbacks(data)
-  const { globalDirty, projectDirty } = useDirtyState(
+  const { globalDirty, projectDirty: changedProject } = useDirtyState(
     globalForm,
     globalBaseline,
     projectForm,
     projectBaseline
   )
+  // Never apply a pending opt-in to the next project while its settings load.
+  const projectDirty = data.projectLoaded && changedProject
   const { globalSaving, projectSaving, status, performSave } = usePerformSave({
     cwd,
     globalDirty,
@@ -1702,6 +1726,7 @@ function SettingsColumns({
         searchQuery={searchQuery}
       />
       <ProjectSettingsColumn
+        key={cwd}
         cwd={cwd}
         form={data.projectForm}
         setForm={data.setProjectForm}
