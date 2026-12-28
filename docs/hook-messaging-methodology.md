@@ -161,6 +161,12 @@ Every tier 4 message **must** include:
 2. **Action plan** — Concrete numbered steps the agent must take to unblock, using `formatActionPlan()` where possible.
 3. **ACTION REQUIRED footer** — Automatically appended by `preToolUseDeny()` and `blockStop()`. Do not use raw `console.log(JSON.stringify(...))` — always use the output helpers.
 
+### Reporting a wrong denial
+
+Dispatch adds a short note after the footer of each delivered PreToolUse denial from a built-in hook (`appendDenialReportGuidance()` in `src/dispatch/denial-report-guidance.ts`). It tells the agent to report a denial that looks wrong or counterproductive to `mherod/swiz`, names the hook, and warns that the repository is public. The denial still applies in the meantime. Hooks must not add this text themselves.
+
+The note is left off denials downgraded to advice, denials from plugin or project hooks, low battery and low disk space checks made before dispatch, and Stop blocks.
+
 ### PreToolUse denial template
 
 For governance/enforcement hooks that use the `STOP.` prefix:

@@ -155,6 +155,9 @@ for (const entry of ["thin", "full"] as const) {
         if (scenario.deny) {
           expect(response.hookSpecificOutput?.permissionDecision).toBe("deny")
           expect(response.hookSpecificOutput.permissionDecisionReason).toContain("package runners")
+          expect(response.hookSpecificOutput.permissionDecisionReason).toContain(
+            "gh issue create --repo mherod/swiz"
+          )
           expect(response.decision).toBe("block")
           expect(requests).toBe(0)
           expect(stderr).not.toContain("allowing without local re-run")

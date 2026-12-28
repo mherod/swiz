@@ -44,10 +44,19 @@ export async function tryInstallRegistryFastPath(
   )
   if (groups.length === 0) return null
 
-  const [{ parseValidatedAgentDispatchWireJson }, { detectCurrentAgentFromHookPayload }] =
-    await Promise.all([import("./dispatch-zod-surfaces.ts"), import("../agent-paths.ts")])
+  const [
+    { parseValidatedAgentDispatchWireJson },
+    { detectCurrentAgentFromHookPayload },
+    { appendDenialReportGuidance },
+  ] = await Promise.all([
+    import("./dispatch-zod-surfaces.ts"),
+    import("../agent-paths.ts"),
+    import("./denial-report-guidance.ts"),
+  ])
+  const denial = await hook.run(shellHookInputSchema.parse(payload))
+  appendDenialReportGuidance(denial, hook.name)
   return parseValidatedAgentDispatchWireJson(
-    await hook.run(shellHookInputSchema.parse(payload)),
+    denial,
     canonicalEvent,
     hookEventName,
     detectCurrentAgentFromHookPayload(payload)?.id

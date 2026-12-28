@@ -33,6 +33,25 @@ export function buildIssueGuidance(
   return `${prefix}\n  gh issue create --repo ${repoSlug}${hostnameFlag} --title "..." --body "..."`
 }
 
+const SWIZ_REPO = "mherod/swiz"
+
+/**
+ * How to report a denial from one of swiz's own hooks when it looks wrong.
+ *
+ * The repository is public while denials also fire inside private projects, so the text must
+ * keep its privacy warning. It uses `--body-file` because `pretooluse-banned-commands` denies
+ * inline bodies containing backticks, which a report quoting a command will have.
+ */
+export function buildDenialReportGuidance(hookName: string): string {
+  return [
+    "If this denial looks wrong or counterproductive, report it on GitHub. The denial still applies in the meantime.",
+    `Check for an existing report: \`gh issue list --repo ${SWIZ_REPO} --state all --search "${hookName}"\``,
+    `If there is none: \`gh issue create --repo ${SWIZ_REPO} --title "..." --body-file <path>\``,
+    `Name the hook (\`${hookName}\`), the tool call it denied and the evidence that it was wrong. ` +
+      "The repository is public, so leave out secrets, personal data and private project details.",
+  ].join("\n")
+}
+
 // ─── Settings command detection ───────────────────────────────────────────────
 
 export function isSettingDisableCommand(command: string, aliases: string[]): boolean {

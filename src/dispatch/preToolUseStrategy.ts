@@ -2,6 +2,7 @@ import { merge } from "lodash-es"
 import { hookOutputSchema } from "../schemas.ts"
 import { isFileEditTool } from "../tool-matchers.ts"
 import { getHookSpecificOutput, hsoPreToolUseAdvisory } from "../utils/hook-specific-output.ts"
+import { appendDenialReportGuidance } from "./denial-report-guidance.ts"
 import { extractAllowReason, extractContext, type HookExecution, isDeny, log } from "./engine.ts"
 import {
   type HookExecutionStrategy,
@@ -298,6 +299,7 @@ export function collectPreToolResults(
     executions.push(execution)
     if (classification === "deny") {
       merge(finalResponse, resp)
+      appendDenialReportGuidance(finalResponse, execution.file)
       break
     }
     if (classification === "ask" && resp) collectApprovalRequest(resp, acc)
