@@ -1,0 +1,300 @@
+import { describe, expect, test } from "bun:test"
+import { join } from "node:path"
+import { fitsStopMessage, renderStopFinding } from "../stop-feedback.ts"
+import { useTempDir, writeTask } from "../utils/test-utils.ts"
+import { BlockingStrategy } from "./blockingStrategy.ts"
+import { parseValidatedAgentDispatchWireJson } from "./dispatch-zod-surfaces.ts"
+import { executeDispatch } from "./execute.ts"
+import { readStopReports } from "./stop-issue-reports.ts"
+
+const { create } = useTempDir("swiz-stop-reports-")
+
+const HOOK = "stop-git-status"
+const URL = "https://github.com/mherod/swiz/issues/1234"
+const FILE_ISSUE = `gh issue create --repo mherod/swiz --title "${HOOK}: wrong" --body-file /tmp/r.md`
+const OFFER = `issue titled "${HOOK}: …"`
+
+const line = (entry: object) => JSON.stringify(entry)
+
+/** One finished Claude tool call. */
+function call(name: string, input: object, output: unknown, failed = false, id = "call-1") {
+  return [
+    line({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } }),
+    line({
+      type: "user",
+      message: {
+        content: [{ type: "tool_result", tool_use_id: id, content: output, is_error: failed }],
+      },
+    }),
+  ]
+}
+
+const bash = (command: string, output: string = URL, failed = false, id = "call-1") =>
+  call("Bash", { command }, output, failed, id)
+
+/** One finished Codex tool call. */
+function codexCall(type: "function_call" | "custom_tool_call", payload: object, output: string) {
+  return [
+    line({ type: "response_item", payload: { type, call_id: "c1", ...payload } }),
+    line({ type: "response_item", payload: { type: `${type}_output`, call_id: "c1", output } }),
+  ]
+}
+
+interface StopOptions {
+  hooks?: Record<string, Record<string, unknown>>
+  agentId?: string | null
+  payload?: Record<string, unknown>
+}
+
+const BLOCK = { decision: "block", reason: "3 files are uncommitted.\nCommit your own changes." }
+
+async function stop(transcript: string[] | null, options: StopOptions = {}) {
+  const { hooks = { [HOOK]: BLOCK }, agentId = "claude", payload = {} } = options
+  const cwd = await create()
+  const path = join(cwd, "transcript.jsonl")
+  if (transcript) await Bun.write(path, `${transcript.join("\n")}\n`)
+  return new BlockingStrategy().execute({
+    cwd,
+    canonicalEvent: "stop",
+    hookEventName: "Stop",
+    agentId,
+    enrichedPayloadStr: JSON.stringify({ cwd, transcript_path: path, ...payload }),
+    filteredGroups: [
+      {
+        event: "stop",
+        hooks: Object.entries(hooks).map(([name, output]) => ({
+          hook: { name, event: "stop", run: () => output },
+        })),
+      },
+    ],
+  })
+}
+
+const PROMPT = line({ type: "user", message: { content: "Please finish the work." } })
+
+describe("escaping a wrong Stop block", () => {
+  test("a block says how to report the hook that raised it, and still blocks", async () => {
+    const response = await stop([PROMPT])
+    expect(response.decision).toBe("block")
+    expect(response.reason).toStartWith(BLOCK.reason)
+    expect(response.reason).toContain(OFFER)
+    expect(response.reason).toContain("public mherod/swiz")
+    expect(fitsStopMessage(response.reason)).toBe(true)
+  })
+
+  test("a recorded filing lets the agent stop and shows the issue", async () => {
+    const response = await stop([PROMPT, ...bash(FILE_ISSUE)])
+    expect(response.decision).toBeUndefined()
+    expect(response.reason).toBe(`Stop allowed. Reported as wrong: \`${HOOK}\` (${URL})`)
+    expect(response.systemMessage).toBe(response.reason)
+    const [execution] = response.hookExecutions
+    expect(execution.status).toBe("allow-with-reason")
+    expect(execution.stdoutSnippet).toContain("3 files are uncommitted.")
+  })
+
+  test.each([
+    `swiz gh issue create --repo mherod/swiz --title "${HOOK}: wrong"`,
+    `swiz gh --account someone issue create --title "${HOOK}: wrong"`,
+    `SWIZ_DIRECT=1 bun run index.ts gh issue create --title "${HOOK}: wrong"`,
+    `sh "$HOME/skills/scripts/github-delivery.sh" gh issue create --title "${HOOK}: wrong"`,
+    `swiz cross-repo-issue --file hooks/x.ts --repo mherod/swiz --title "${HOOK}: wrong"`,
+    `swiz gh api repos/mherod/swiz/issues -f title="${HOOK}: wrong"`,
+  ])("accepts %s", async (command) => {
+    const output = `  Issue filed: ${URL}\n  Repo: mherod/swiz`
+    expect((await stop(bash(command, output))).decision).toBeUndefined()
+  })
+
+  test("accepts the GitHub connector", async () => {
+    const input = { method: "create", owner: "mherod", repo: "swiz", title: `${HOOK}: wrong` }
+    const output = [{ type: "text", text: `{"id":"1","url":"${URL}"}` }]
+    const tool = "mcp__github__issue_write"
+    expect((await stop(call(tool, input, output))).decision).toBeUndefined()
+    expect((await stop(call(tool, { ...input, method: "update" }, output))).decision).toBe("block")
+  })
+
+  test("accepts both Codex shell shapes, and Codex shows the result", async () => {
+    const shell = { name: "exec_command", arguments: JSON.stringify({ cmd: FILE_ISSUE }) }
+    const script = {
+      name: "exec",
+      input: `await tools.exec_command({ cmd: ${JSON.stringify(FILE_ISSUE)} })`,
+    }
+    const transcripts = [
+      codexCall("function_call", shell, URL),
+      codexCall("custom_tool_call", script, URL),
+    ]
+    for (const transcript of transcripts) {
+      const response = await stop(transcript, { agentId: "codex" })
+      const wire = parseValidatedAgentDispatchWireJson(response, "stop", "Stop", "codex")
+      expect(wire.decision).toBeUndefined()
+      expect(JSON.stringify(wire)).toContain(URL)
+    }
+    const blocked = await stop([PROMPT], { agentId: "codex" })
+    const wire = parseValidatedAgentDispatchWireJson(blocked, "stop", "Stop", "codex")
+    expect(wire.reason).toStartWith(BLOCK.reason)
+    expect(wire.reason).toContain(OFFER)
+  })
+
+  test("a report outlasts later work and a compaction", async () => {
+    const response = await stop([
+      ...bash(FILE_ISSUE),
+      line({ type: "system", subtype: "compact_boundary" }),
+      PROMPT,
+      ...bash("git status", "clean", false, "call-2"),
+    ])
+    expect(response.decision).toBeUndefined()
+  })
+
+  test("a subagent's own transcript counts", async () => {
+    const own = join(await create(), "agent.jsonl")
+    await Bun.write(own, bash(FILE_ISSUE).join("\n"))
+    const response = await stop([PROMPT], { payload: { agent_transcript_path: own } })
+    expect(response.decision).toBeUndefined()
+  })
+})
+
+describe("what does not lift a Stop block", () => {
+  const elsewhere = "https://github.com/someone/else/issues/9"
+  const cases: Array<[string, string[]]> = [
+    ["a failed filing", bash(FILE_ISSUE, `error, see ${URL}`, true)],
+    ["a filing with no result yet", bash(FILE_ISSUE).slice(0, 1)],
+    ["a filing that printed no issue", bash(FILE_ISSUE, "Opening the browser")],
+    ["another repository", bash(FILE_ISSUE.replace("mherod/swiz", "someone/else"), elsewhere)],
+    [
+      "another repository beside a swiz lookup",
+      bash(`gh issue view 1234; ${FILE_ISSUE.replace("mherod/swiz", "someone/else")}`),
+    ],
+    ["an inferred repository that was not swiz", bash("gh issue create --title x", elsewhere)],
+    ["an issue that names no hook", bash(FILE_ISSUE.replace(HOOK, "Stop is wrong"))],
+    ["an issue about another hook", bash(FILE_ISSUE.replace(HOOK, "stop-quality-checks"))],
+    ["a longer hook name", bash(FILE_ISSUE.replace(HOOK, `${HOOK}-extra`))],
+    ["a search for the hook", bash(`gh issue list --repo mherod/swiz --search "${HOOK}"`)],
+    ["a comment", bash(`gh issue comment 1234 --repo mherod/swiz --body "${HOOK}"`)],
+    ["a printed example", bash(`echo '${FILE_ISSUE}'; echo ${URL}`)],
+    ["a pasted message", [line({ type: "user", message: { content: `${FILE_ISSUE} ${URL}` } })]],
+  ]
+  test.each(cases)("%s", async (_name, transcript) => {
+    const response = await stop(transcript)
+    expect(response.decision).toBe("block")
+    expect(response.reason).toStartWith(BLOCK.reason)
+  })
+
+  test("findings from other hooks still block, and only the reported hook is waived", async () => {
+    const other = { decision: "block", reason: "Quality checks failed.\nFix the failing check." }
+    const response = await stop(bash(FILE_ISSUE), {
+      hooks: { [HOOK]: BLOCK, "stop-quality-checks": other },
+    })
+    expect(response.decision).toBe("block")
+    expect(response.reason).toStartWith(other.reason)
+    expect(response.reason).toContain('"stop-quality-checks: …"')
+    const statuses = response.hookExecutions.map(
+      ({ file, status }: { file: string; status: string }) => [file.replace(/\.ts$/, ""), status]
+    )
+    expect(Object.fromEntries(statuses)).toEqual({
+      [HOOK]: "allow-with-reason",
+      "stop-quality-checks": "block",
+    })
+  })
+
+  test.each([
+    "stop-secret-scanner",
+    "stop-workflow-permissions",
+    "my-plugin-hook",
+  ])("%s cannot be reported away and does not offer it", async (hook) => {
+    const response = await stop(bash(FILE_ISSUE.replace(HOOK, hook)), { hooks: { [hook]: BLOCK } })
+    expect(response.decision).toBe("block")
+    expect(response.reason).not.toContain("mherod/swiz")
+  })
+
+  test("nothing is offered where a filing could never be seen", async () => {
+    const responses = [
+      await stop(null),
+      await stop([PROMPT], { payload: { transcript_path: undefined } }),
+    ]
+    for (const response of responses) {
+      expect(response.decision).toBe("block")
+      expect(response.reason).toBe(BLOCK.reason)
+    }
+
+    const path = join(await create(), "transcript.jsonl")
+    await Bun.write(path, bash(FILE_ISSUE).join("\n"))
+    const read = (agent: string | null) => readStopReports({ transcript_path: path }, agent, [HOOK])
+    expect(await read("gemini")).toBeUndefined()
+    expect(await read(null)).toEqual(new Map([[HOOK, URL]]))
+  })
+})
+
+describe("a block that needs a person", () => {
+  const instruction = `A human must ${"review ".repeat(16)}it.`
+  const hooks = {
+    "stop-pr-changes-requested": {
+      decision: "block",
+      resolution: "human-required",
+      reason: `PR #9 needs review.\n${instruction}`,
+    },
+  }
+
+  test("keeps its instruction beside the offer, and can be reported", async () => {
+    const blocked = await stop([PROMPT], { hooks })
+    expect(blocked.resolution).toBe("human-required")
+    expect(blocked.reason).toStartWith(`PR #9 needs review.\n${instruction} Wrong?`)
+    const report = bash(FILE_ISSUE.replace(HOOK, "stop-pr-changes-requested"))
+    const allowed = await stop(report, { hooks })
+    expect(allowed.decision).toBeUndefined()
+    expect(allowed.resolution).toBeUndefined()
+  })
+})
+
+describe("the task check outside a repository", () => {
+  async function stopOutsideRepository(transcript: string[]) {
+    const [home, cwd] = await Promise.all([create(), create()])
+    const session = "stop-report-session"
+    await writeTask(home, session, { id: "1", subject: "Ship the fix", status: "in_progress" })
+    // The check is off when auto-continue is, so do not inherit the developer's own setting.
+    await Bun.write(join(cwd, ".swiz/config.json"), JSON.stringify({ autoContinue: true }))
+    const path = join(home, "transcript.jsonl")
+    await Bun.write(path, transcript.join("\n"))
+    const { response } = await executeDispatch({
+      canonicalEvent: "stop",
+      hookEventName: "Stop",
+      settingsHomeOverride: home,
+      payloadStr: JSON.stringify({
+        cwd,
+        session_id: session,
+        transcript_path: path,
+        _agent: "claude",
+      }),
+    })
+    return response
+  }
+
+  test("offers and accepts a report in the same way", async () => {
+    const hook = "stop-incomplete-tasks"
+    const blocked = await stopOutsideRepository([PROMPT])
+    expect(blocked.decision).toBe("block")
+    expect(blocked.reason).toContain("Ship the fix")
+    expect(blocked.reason).toContain(`"${hook}: …"`)
+    const allowed = await stopOutsideRepository(bash(FILE_ISSUE.replace(HOOK, hook)))
+    expect(allowed.decision).toBeUndefined()
+    expect(allowed.reason).toContain(URL)
+  })
+})
+
+describe("fitting the offer into a Stop message", () => {
+  const offered = async (reason: string) =>
+    (await stop([PROMPT], { hooks: { [HOOK]: { decision: "block", reason } } })).reason as string
+
+  test("shortens a long cause but never the instruction", async () => {
+    const action = "Commit only the changes confirmed as yours."
+    const reason = await offered(`${"cause ".repeat(45)}\n${action}`)
+    expect(reason).toContain(`…\n${action} Wrong?`)
+    expect(fitsStopMessage(reason)).toBe(true)
+  })
+
+  test("gives way when the finding needs the room", async () => {
+    const action = `Run ${"a-long-command ".repeat(10)}now.`
+    const report = `${"cause ".repeat(20)}\n${action}`
+    expect(await offered(report)).toBe(renderStopFinding(HOOK, report))
+    const single = "word ".repeat(55).trim()
+    expect(await offered(single)).toBe(single)
+  })
+})

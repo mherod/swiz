@@ -23,6 +23,7 @@ import { tryReplayPendingMutations } from "../issue-store-replay.ts"
 import { DISPATCH_TIMEOUTS, type HookGroup, hookIdentifier, manifest } from "../manifest.ts"
 import { loadAllPlugins } from "../plugins.ts"
 import { type RepositoryCapability, resolveRepositoryCapability } from "../repository-capability.ts"
+import type { HookOutput } from "../schemas.ts"
 import {
   type EffectiveSwizSettings,
   getEffectiveSwizSettings,
@@ -79,6 +80,7 @@ import { backfillPayloadDefaults } from "./payload-backfill.ts"
 import { normalizeAgentHookPayload } from "./payload-normalize.ts"
 import { sessionUsageKey } from "./session-usage-key.ts"
 import { injectProjectStateProvenance } from "./state-provenance.ts"
+import { offerStopReport, readStopReports, reportedStopMessage } from "./stop-issue-reports.ts"
 import {
   isStopLikeDispatchEvent,
   mergeLifecycleStopAdvisory,
@@ -926,8 +928,16 @@ async function skippedStopTasks(ctx: DispatchContext) {
     taskListToolName: taskToolNameForHookPayload(payload, "TaskList"),
     taskUpdateToolName: taskToolNameForHookPayload(payload, "TaskUpdate"),
   })
-  if (!block) return {}
-  return { ...block, reason: renderStopFinding("stop-incomplete-tasks", block.reason ?? "") }
+  return block ? taskStopResponse(ctx, block) : {}
+}
+
+/** This block does not pass through the Stop strategy, so apply filed reports here as well. */
+async function taskStopResponse(ctx: DispatchContext, block: HookOutput): Promise<HookOutput> {
+  const hook = "stop-incomplete-tasks"
+  const reports = await readStopReports(ctx.payload, ctx.agentId, [hook])
+  if (reports?.size) return { systemMessage: reportedStopMessage(reports) }
+  const reason = renderStopFinding(hook, block.reason ?? "")
+  return { ...block, reason: reports ? offerStopReport(reason, hook) : reason }
 }
 
 async function buildSkipResponse(ctx: DispatchContext): Promise<Record<string, any>> {

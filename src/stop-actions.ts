@@ -212,6 +212,8 @@ export function compareStopActions(a?: StopAction, b?: StopAction): number {
 export function selectStopAction(findings: StopFinding[]): {
   reason: string
   humanRequired: boolean
+  /** The hook that raised the selected finding, without its folder or extension. */
+  hook: string
 } | null {
   const candidates = findings.flatMap((finding) => {
     const hook = finding.file.replace(/^.*[\\/]/, "").replace(/\.ts$/, "")
@@ -220,5 +222,5 @@ export function selectStopAction(findings: StopFinding[]): {
   })
   const selected = candidates.sort(compareCandidates)[0]
   if (!selected) return null
-  return { reason: selected.reason, humanRequired: selected.humanRequired }
+  return { reason: selected.reason, humanRequired: selected.humanRequired, hook: selected.hook }
 }

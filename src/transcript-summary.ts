@@ -348,7 +348,8 @@ function toolBlocksFromEntry(entry: ParsedToolEntry | undefined): ToolBlock[] {
   return Array.isArray(content) ? content : []
 }
 
-function parseAssistantToolBlocks(line: string): ToolBlock[] {
+/** Tool calls made on one transcript line, in the shape Claude or Codex records them. */
+export function parseAssistantToolBlocks(line: string): ToolBlock[] {
   if (!mayContainTranscriptToolCall(line)) return []
   return toolBlocksFromEntry(tryParseJsonLine(line) as ParsedToolEntry | undefined)
 }
@@ -384,6 +385,15 @@ function resultText(value: unknown): string {
 
 function resultOutcomes(entry: ToolResultEntry): Array<[string, boolean, string]> {
   return resultStates(entry).map(([id, success]) => [id, success, outcomeTextById(entry, id)])
+}
+
+/** Text of each successful tool result on one transcript line, with the call it answers. */
+export function successfulToolResults(line: string): Array<{ id: string; text: string }> {
+  const entry = tryParseJsonLine(line) as ToolResultEntry | undefined
+  if (!entry) return []
+  return resultOutcomes(entry)
+    .filter(([, success]) => success)
+    .map(([id, , text]) => ({ id, text }))
 }
 
 function outcomeTextById(entry: ToolResultEntry, id: string): string {

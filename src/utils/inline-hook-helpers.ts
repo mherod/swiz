@@ -33,7 +33,7 @@ export function buildIssueGuidance(
   return `${prefix}\n  gh issue create --repo ${repoSlug}${hostnameFlag} --title "..." --body "..."`
 }
 
-const SWIZ_REPO = "mherod/swiz"
+export const SWIZ_REPO = "mherod/swiz"
 
 /**
  * How to report a denial from one of swiz's own hooks when it looks wrong.

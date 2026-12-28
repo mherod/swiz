@@ -15,7 +15,7 @@ function hookName(hookFile: string): string {
  * belong in the swiz repository. Their inline hooks carry bare names just like swiz's, so only
  * the built-in manifest can tell them apart. Built lazily: hooks and dispatch import each other.
  */
-function isBuiltInHook(name: string): boolean {
+export function isBuiltInHook(name: string): boolean {
   builtInHooks ??= new Set(
     manifest.flatMap((group) => group.hooks.map((hook) => hookName(hookIdentifier(hook))))
   )

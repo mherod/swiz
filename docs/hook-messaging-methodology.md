@@ -165,7 +165,18 @@ Every tier 4 message **must** include:
 
 Dispatch adds a short note after the footer of each delivered PreToolUse denial from a built-in hook (`appendDenialReportGuidance()` in `src/dispatch/denial-report-guidance.ts`). It tells the agent to report a denial that looks wrong or counterproductive to `mherod/swiz`, names the hook, and warns that the repository is public. The denial still applies in the meantime. Hooks must not add this text themselves.
 
-The note is left off denials downgraded to advice, denials from plugin or project hooks, low battery and low disk space checks made before dispatch, and Stop blocks.
+The note is left off denials downgraded to advice, denials from plugin or project hooks, and low battery and low disk space checks made before dispatch. Stop blocks have their own version, below.
+
+### Escaping a wrong Stop block
+
+A Stop block from a built-in hook ends with a short offer: `Wrong? File a public mherod/swiz issue titled "<hook>: …", then stop.` Once the session has filed that issue, the hook no longer blocks it (`src/dispatch/stop-issue-reports.ts`).
+
+- **Evidence:** the transcript must show a successful call that files an issue, names the hook in its title or inline body, and returns a `mherod/swiz` issue link. Failed calls, searches, comments, other repositories and quoted examples do not count.
+- **Commands:** `gh issue create` or `new`, `gh api` (REST or GraphQL), and the same through `swiz gh`, `bun run index.ts gh` or `github-delivery.sh gh`. `swiz cross-repo-issue` and the GitHub connector's issue tool also count. Add new forms to `src/utils/github-issue-filing.ts`.
+- **Scope:** only the named hook, for the rest of the session. Other hooks still block. The waived finding stays in the hook log, and the Stop message links the issue.
+- **Not available for:** `stop-secret-scanner`, `stop-workflow-permissions`, plugin and project hooks, and agents whose transcripts do not record tool results (everything except Claude and Codex). These blocks make no offer.
+
+The offer must fit the two-line, 300-character Stop limit. It shortens a long cause, never the instruction, and is dropped when there is no room. A report still counts when no offer was shown.
 
 ### PreToolUse denial template
 

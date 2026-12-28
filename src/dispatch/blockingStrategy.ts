@@ -11,6 +11,13 @@ import { injectDeadlinePayloadContext } from "./deadline-context.ts"
 import { coerceDispatchAgentEnvelopeInPlace } from "./dispatch-zod-surfaces.ts"
 import { extractContext, type HookExecution, isBlock, log } from "./engine.ts"
 import type { EnrichedDispatchPayload } from "./execute.ts"
+import {
+  offerStopReport,
+  readStopReports,
+  reportedStopMessage,
+  type StopReports,
+  stopHookName,
+} from "./stop-issue-reports.ts"
 import { isStopLikeDispatchEvent, normalizeStopDispatchResponseInPlace } from "./stop-response.ts"
 import {
   type HookExecutionStrategy,
@@ -296,16 +303,23 @@ function processSingleStopResult(
   execution: HookExecution,
   resp: Record<string, any> | null,
   blockReasons: StopFinding[],
-  advisories: StopFinding[]
+  advisories: StopFinding[],
+  reports?: StopReports
 ): void {
   if (execution.status === "skipped" || execution.status === "aborted") return
 
   if (resp && isBlock(resp)) {
+    // Preserve complete diagnostics in the existing hook execution log, not in the prompt.
+    execution.stdoutSnippet = JSON.stringify(resp)
+    const issue = reports?.get(stopHookName(execution.file))
+    if (issue) {
+      log(`   ⚠ block from ${execution.file} waived, reported in ${issue}`)
+      execution.status = "allow-with-reason"
+      return
+    }
     log(`   ✗ BLOCK from ${execution.file}`)
     execution.status = "block"
     blockReasons.push(readStopFinding(execution.file, resp))
-    // Preserve complete diagnostics in the existing hook execution log, not in the prompt.
-    execution.stdoutSnippet = JSON.stringify(resp)
     return
   }
 
@@ -318,12 +332,17 @@ function processSingleStopResult(
   }
 }
 
-function applyAggregatedBlockReasons(finalResponse: HookOutput, blockReasons: StopFinding[]): void {
+function applyAggregatedBlockReasons(
+  finalResponse: HookOutput,
+  blockReasons: StopFinding[],
+  reports?: StopReports
+): void {
   const selected = selectStopAction(blockReasons)
   if (!selected) return
+  const reason = reports ? offerStopReport(selected.reason, selected.hook) : selected.reason
   finalResponse.decision = "block"
-  finalResponse.reason = selected.reason
-  finalResponse.systemMessage = selected.reason
+  finalResponse.reason = reason
+  finalResponse.systemMessage = reason
   if (selected.humanRequired) finalResponse.resolution = "human-required"
   log(`   result: selected next action from ${blockReasons.length} blocking finding(s)`)
 }
@@ -333,24 +352,29 @@ function applyAggregatedBlockReasons(finalResponse: HookOutput, blockReasons: St
  * decision. All findings remain in execution diagnostics; the agent receives
  * one prioritized action and re-evaluates after completing it.
  *
+ * `reports` waives the hooks this session has filed issues against.
+ *
  * Exported for unit tests.
  */
 export function processAggregatedStopResults(
   results: Array<{ execution: HookExecution; parsed: Record<string, any> | null }>,
   executions: HookExecution[],
   finalResponse: HookOutput,
-  _hookEventName: string
+  _hookEventName: string,
+  reports?: StopReports
 ): void {
   const blockReasons: StopFinding[] = []
   const advisories: StopFinding[] = []
 
   for (const { execution, parsed: resp } of results) {
     executions.push(execution)
-    processSingleStopResult(execution, resp, blockReasons, advisories)
+    processSingleStopResult(execution, resp, blockReasons, advisories, reports)
   }
 
   if (blockReasons.length) {
-    applyAggregatedBlockReasons(finalResponse, blockReasons)
+    applyAggregatedBlockReasons(finalResponse, blockReasons, reports)
+  } else if (reports?.size) {
+    finalResponse.systemMessage = reportedStopMessage(reports)
   } else {
     const advisory = selectStopAction(advisories)
     if (advisory) finalResponse.systemMessage = advisory.reason
@@ -457,7 +481,19 @@ export class BlockingStrategy implements HookExecutionStrategy {
         collectionTimeoutMs: isStop ? STOP_COLLECTION_TIMEOUT_MS : undefined,
         processResults: async (results, executions) => {
           if (isStop) {
-            processAggregatedStopResults(results, executions, finalResponse, ctx.hookEventName)
+            const blocking = results.filter(({ parsed }) => parsed && isBlock(parsed))
+            const reports = await readStopReports(
+              JSON.parse(ctx.enrichedPayloadStr),
+              ctx.agentId,
+              blocking.map(({ execution }) => execution.file)
+            )
+            processAggregatedStopResults(
+              results,
+              executions,
+              finalResponse,
+              ctx.hookEventName,
+              reports
+            )
           } else {
             processBlockingResults(
               results,

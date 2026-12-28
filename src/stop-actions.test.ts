@@ -111,7 +111,7 @@ describe("focused stop actions", () => {
         finding(push),
         { file: "approval.ts", reason, actions: [issue], humanRequired: true },
       ])
-    ).toEqual({ reason, humanRequired: true })
+    ).toEqual({ reason, humanRequired: true, hook: "approval" })
   })
 
   test("rejects malformed or partial metadata without suppressing the original finding", () => {

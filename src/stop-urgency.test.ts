@@ -87,6 +87,7 @@ describe("same-category Stop urgency", () => {
       expect(selectStopAction([finding(security), human])).toEqual({
         reason: human.reason,
         humanRequired: true,
+        hook: "check",
       })
     })
   })

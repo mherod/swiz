@@ -286,7 +286,7 @@ export function extractFileReadTargetPaths(toolInput: ToolMatcherValue | object)
 }
 
 /** Shell command text from a shell tool's input: a string, or the script of an argv array. */
-function shellCommandFromInput(toolInput: ToolMatcherValue | object | undefined): string {
+export function shellCommandFromInput(toolInput: ToolMatcherValue | object | undefined): string {
   if (!isRecord(toolInput)) return ""
   const command = toolInput.command ?? toolInput.cmd
   if (typeof command === "string") return command

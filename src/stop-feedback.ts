@@ -54,6 +54,23 @@ export function compactStopMessage(cause: string, instruction = "", fallback = "
   return `${excerpt(summary, STOP_MESSAGE_LIMIT - next.length - 1)}\n${next}`
 }
 
+/** A shortened cause must still say what is wrong. */
+const MIN_CAUSE = 90
+
+/** Add a short note after the instruction. The finding matters more, so the note gives way first. */
+export function withStopNote(message: string, note: string): string {
+  const [cause = "", action] = message.split("\n")
+  // A lone line may be an instruction, which must never be shortened.
+  if (!action) {
+    const text = `${cause} ${note}`
+    return fitsStopMessage(text) ? text : message
+  }
+  const next = `${action} ${note}`
+  const room = STOP_MESSAGE_LIMIT - next.length - 1
+  if (room < Math.min(cause.length, MIN_CAUSE)) return message
+  return `${excerpt(cause, room)}\n${next}`
+}
+
 const STEP = /^(?:[-•]|\d+\.|[a-z]\.)\s+/
 const REMEDY =
   /^(?:run|use|fix|inspect|resolve|review|wait|check|finish|complete|update|remove|retry|ask|confirm|address|do not|never)\b/i
@@ -112,7 +129,9 @@ function reviewMessage({ cause, detail }: FindingLines): string | null {
 }
 
 function humanMessage({ cause, detail, lines }: FindingLines): string {
-  if (lines.length === 1 && fitsStopMessage(cause)) return cause
+  // A message that already fits is final. Dispatch renders it again before delivery.
+  const short = [cause, detail].filter(Boolean).join("\n")
+  if (lines.length <= 2 && fitsStopMessage(short)) return short
   const requirement = lines
     .slice(1)
     .find((line) => /\b(human|approval|reviewer|permission)\b/i.test(line))
