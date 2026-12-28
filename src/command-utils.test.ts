@@ -45,6 +45,30 @@ describe("isSingleFileBunTestArgs", () => {
   test("still counts a genuine single file with a trailing pipe", () => {
     expect(isSingleFileBunTestArgs(" --parallel=2 src/foo.test.ts 2>&1 | tail -20")).toBe(true)
   })
+
+  test.each([
+    " src/dispatch src/foo.test.ts",
+    " src/foo.test.ts src/dispatch",
+    " --parallel=3 src/dispatch src/foo.test.ts",
+    " settings src/foo.test.ts",
+    " --timeout 5000 src/dispatch src/foo.test.ts",
+    " src/{a,b}/foo.test.ts",
+  ])("rejects a file beside other paths or filters: %s (#1060)", (args) => {
+    expect(isSingleFileBunTestArgs(args)).toBe(false)
+  })
+
+  test.each([
+    " src/foo.test.ts --timeout 5000",
+    " --parallel 4 src/foo.test.ts",
+    " --reporter dots src/foo.test.ts",
+    " --preload ./setup.ts src/foo.test.ts",
+    ' -t "some name" src/foo.test.ts',
+    ' -t "a|b" src/foo.test.ts',
+    ' -t "lists [all] items" src/foo.test.ts',
+    " src/foo.test.ts > /tmp/out.log 2> /tmp/err.log",
+  ])("does not count a flag's value or a redirect as a path: %s", (args) => {
+    expect(isSingleFileBunTestArgs(args)).toBe(true)
+  })
 })
 
 describe("findNonCanonicalGitInvocation", () => {

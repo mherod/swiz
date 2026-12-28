@@ -348,7 +348,7 @@ const _REDIRECT_RE = /^(\d*(>>|>&|<&|>\||<>|>|<)|&>>?)(.*)$/
  * Drop shell redirections (`2>&1`, `> out`, `2>/dev/null`, `&> log`) so they never
  * count as command arguments — POSIX removes them before the command runs (#973).
  */
-function _stripRedirections(tokens: string[]): string[] {
+export function stripRedirections(tokens: string[]): string[] {
   const kept: string[] = []
   for (let i = 0; i < tokens.length; i++) {
     const match = _REDIRECT_RE.exec(tokens[i]!)
@@ -359,7 +359,7 @@ function _stripRedirections(tokens: string[]): string[] {
 }
 
 function _parseGitInvocation(segment: string): _ParsedGitInvocation | null {
-  const tokens = _stripRedirections(tokenizeShellSegment(segment))
+  const tokens = stripRedirections(tokenizeShellSegment(segment))
   const wrapped = gitDeliveryCommand(tokens)
   if (wrapped) return { globalArgs: [], subcommand: wrapped.args[0]!, args: wrapped.args.slice(1) }
   const gitIndex = _commandStart(tokens, "git")

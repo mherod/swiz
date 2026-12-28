@@ -122,6 +122,14 @@ describe("pretooluse-bun-test-concurrent", () => {
     expect(result.reason).toContain("bun test src/foo.test.ts --timeout 5000")
   })
 
+  test("treats a folder beside one file as a multi-file run (#1060)", async () => {
+    const allowed = await runHook("bun test --parallel=3 src/dispatch src/foo.test.ts")
+    expect(allowed.decision).toBe("allow")
+    const denied = await runHook("bun test src/dispatch src/foo.test.ts")
+    expect(denied.decision).toBe("deny")
+    expect(denied.reason).toContain("bun test src/dispatch src/foo.test.ts --parallel=4")
+  })
+
   test("blocks multi-file bun test without bounded workers", async () => {
     const result = await runHook("bun test src/foo.test.ts src/bar.test.ts")
     expect(result.decision).toBe("deny")

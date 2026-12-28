@@ -9,6 +9,7 @@ import {
   type ParsedGitInvocationTokens,
   parseGitInvocationTokens,
   splitShellSegments,
+  stripRedirections,
   tokenizeShellSegment,
 } from "./utils/shell-patterns.ts"
 import { substitutionBodies } from "./utils/shell-substitutions.ts"
@@ -47,22 +48,31 @@ export function bunTestArgSegments(command: string): string[] {
     .filter((segment): segment is string => segment !== null)
 }
 
-/** Command substitutions and globs expand to an unknown number of files. */
-const UNKNOWN_FILE_COUNT_RE = /\$\(|`|(?:^|\s)[^\s-][^\s]*[*?[]/
+/** Command substitutions, globs and braces expand to an unknown number of files. */
+const UNKNOWN_FILE_COUNT_RE = /[*?[{`]|\$\(/
 
-/** Returns true when `bun test` args target exactly one test file. */
+/** Flags whose value may be the next argument. Numeric values are recognised without a list. */
+const BUN_TEST_VALUE_FLAG_RE =
+  /^(?:-[tcdr]|--(?:test-name-pattern|reporter|reporter-outfile|coverage-reporter|coverage-dir|path-ignore-patterns|shard|timings|preload|config|cwd|env-file|define|conditions|tsconfig-override))$/
+
+/** The paths and name filters that select which test files `bun test` runs. */
+function bunTestSelectors(segment: string): string[] {
+  const tokens = tokenizeShellSegment(segment)
+  const pipe = tokens.indexOf("|")
+  const args = stripRedirections(pipe < 0 ? tokens : tokens.slice(0, pipe))
+  return args.filter(
+    (arg, i) =>
+      !arg.startsWith("-") && !/^\d+$/.test(arg) && !BUN_TEST_VALUE_FLAG_RE.test(args[i - 1] ?? "")
+  )
+}
+
+/**
+ * Returns true when `bun test` args target exactly one test file. A folder or name filter
+ * beside that file selects more tests, so the file must be the only selector (#1060).
+ */
 export function isSingleFileBunTestArgs(segment: string): boolean {
-  // A substitution such as `$(rg -l x | head)` may contain a pipe; cutting at
-  // it would leave one visible file and misreport a multi-file run (#1000).
-  if (UNKNOWN_FILE_COUNT_RE.test(segment)) return false
-  const stripped = segment
-    .replace(/\s+--\w[\w-]*(?:=\S+)?/g, "") // flags (--flag or --flag=value)
-    .replace(/\s*(?:[12]?>>?|2>&1|>&)\s*\S+/g, "") // redirections
-    .replace(/\s*\|.*$/g, "") // pipes and everything after
-    .trim()
-  const positionals = stripped.split(/\s+/).filter(Boolean)
-  const testFiles = positionals.filter((p) => BUN_TEST_FILE_RE.test(p))
-  return testFiles.length === 1
+  const [file = "", ...others] = bunTestSelectors(segment)
+  return !others.length && BUN_TEST_FILE_RE.test(file) && !UNKNOWN_FILE_COUNT_RE.test(file)
 }
 
 export type NonCanonicalGitInvocationKind =
