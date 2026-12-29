@@ -120,6 +120,7 @@ describe("injected command policy", () => {
     "git status --short",
     "printf ready",
     "rg --files",
+    `S=$(git stash list --format="%gd %cr: %gs" 2>/dev/null) && { if [ -n "$S" ]; then printf '%s\\n' "$S" | head -10; else echo "none"; fi; } || echo "Unknown (not a git repo)"`,
   ])("allows context command %s without tasks or prior skills", async (command) => {
     expect(await commandPolicy.run({ ...input(command), cwd: await temp.create() })).toEqual({})
   })
@@ -129,6 +130,7 @@ describe("injected command policy", () => {
     "git reset --hard",
     "git push --force",
     "git commit --no-verify",
+    'S=$(git stash pop 2>/dev/null) && echo "$S"',
   ])("retains the command ban for %s", async (command) => {
     expectDenied(await commandPolicy.run({ ...input(command), cwd: await temp.create() }))
   })
