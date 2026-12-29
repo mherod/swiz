@@ -71,14 +71,18 @@ describe("runThinDispatch daemon timeout", () => {
       const tempDir = await mkdtemp(join(tmpdir(), "swiz-identity-fallback-"))
       tempDirs.push(tempDir)
       const preload = join(tempDir, "slow-identity.ts")
-      // Exercise the installed CLI's deadline with a reproducibly slow cold start.
-      const startupDelayMs = daemonDelayMs ? 1_500 : 0
+      // Include a cold start in both cases. Measure from CLI launch, like the
+      // production deadline, so module loading cannot add to the simulated delay.
+      const startupDelayMs = 2_000
+      // A decision at 8.2s outlives the ordinary 8s budget but fits the identity
+      // budget of 10s. The delayed daemon pushes it past that deadline.
+      const decisionAtMs = 8_200 + daemonDelayMs
       await Bun.write(
         preload,
         `import { spyOn } from "bun:test"
 import * as execution from ${JSON.stringify(join(import.meta.dir, "../dispatch/execute.ts"))}
 spyOn(execution, "executeDispatch").mockImplementation(async () => {
-  await Bun.sleep(8_200)
+  await Bun.sleep(Math.max(0, ${decisionAtMs} - performance.now()))
   return {
     response: { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "Identity remains unverified." } },
     timing: { route: "preToolUse", stages: {}, hookCount: 1 },
@@ -109,6 +113,7 @@ await Bun.sleep(${startupDelayMs})`
         ])
         const elapsedMs = performance.now() - started
         expect(daemonReceivedAt - started).toBeGreaterThanOrEqual(startupDelayMs)
+        expect(elapsedMs).toBeGreaterThan(8_000)
         expect(stderr).not.toContain("allowing without waiting")
         if (daemonDelayMs) {
           expect(response.hookSpecificOutput.permissionDecision).not.toBe("deny")
