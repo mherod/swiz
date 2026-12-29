@@ -92,9 +92,13 @@ function commitFlags(args: string[]): string[] {
   return flags
 }
 
+function isHelpFlag(arg: string | undefined): boolean {
+  return arg === "--help" || arg === "-h"
+}
+
 function commitInvocation(rest: string[], options: IdentityOptions): GithubInvocation | null {
   const flags = commitFlags(rest)
-  if (flags.some((arg) => ["--dry-run", "--help", "-h"].includes(arg))) return null
+  if (flags.some((arg) => arg === "--dry-run" || isHelpFlag(arg))) return null
   if (flags.includes("--no-gpg-sign"))
     throw new Error("Commit signing cannot be disabled; remove --no-gpg-sign.")
   const signing = flags.find(
@@ -130,7 +134,7 @@ export function gitInvocation(args: string[], options: IdentityOptions): GithubI
       ? { kind: "config", args: [], options: scoped, repositoryOnly: true }
       : null
   if (subcommand === "commit") return commitInvocation(rest, scoped)
-  if (rest.length === 1 && ["-h", "--help"].includes(rest[0]!)) return null
+  if (rest.length === 1 && isHelpFlag(rest[0])) return null
   if (isLocalUrlQuery(subcommand, rest)) return null
   return isGitTransportCommand(subcommand)
     ? {
@@ -195,8 +199,11 @@ function swizInvocation(args: string[], options: IdentityOptions): GithubInvocat
     if (isLocalGhCommand(parsed.args) || local.includes(parsed.args[0] ?? "")) return null
     return { kind: "github", args: parsed.args, options: { ...options, account: parsed.account } }
   }
-  if (args[0] === "push-wait" || args[0] === "push-ci")
+  if (args[0] === "push-wait" || args[0] === "push-ci") {
+    // The CLI handles help only in the first argument position.
+    if (isHelpFlag(args[1])) return null
     return { kind: "github", args: [], options, pushWait: args.slice(1) }
+  }
   if (["issue", "ci-wait", "cross-repo-issue"].includes(args[0] ?? ""))
     return { kind: "github", args: [], options }
   return null

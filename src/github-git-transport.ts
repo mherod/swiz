@@ -1,3 +1,5 @@
+import { stat } from "node:fs/promises"
+import { resolve } from "node:path"
 import { parseRemoteUrl } from "./git/remote-url.ts"
 import {
   githubRemoteHost,
@@ -12,6 +14,7 @@ export interface GitTransport {
   args: string[]
   offline?: boolean
   preflight?: boolean
+  rejectUnknownRemote?: boolean
 }
 
 // Only select SSH for unambiguous single-destination operations. Git can change or
@@ -123,11 +126,21 @@ export async function defaultRemote(
   return remotes && !remotes.includes("\n") ? remotes : "origin"
 }
 
-async function directTransportUrls(remote: string, push: boolean, options: IdentityOptions) {
-  const pushUrl = push && (await explicitPushUrl(remote, options))
+async function directTransportUrls(
+  remote: string,
+  request: GitTransport,
+  options: IdentityOptions
+) {
+  const pushUrl = request.command === "push" && (await explicitPushUrl(remote, options))
   if (pushUrl) return [pushUrl]
   const result = await transportGit(options, ["ls-remote", "--get-url", "--", remote])
-  return [identityCommandOutput(result, "Resolve Git transport")].filter(Boolean)
+  const url = identityCommandOutput(result, "Resolve Git transport")
+  // Git echoes an unconfigured name unchanged. It can still be a local directory.
+  if (request.rejectUnknownRemote && url === remote && !url.includes(":")) {
+    const local = await stat(resolve(options.cwd, url)).catch(() => null)
+    if (!local?.isDirectory()) return []
+  }
+  return url ? [url] : []
 }
 
 async function transportUrls(request: GitTransport, options: IdentityOptions): Promise<string[]> {
@@ -138,7 +151,7 @@ async function transportUrls(request: GitTransport, options: IdentityOptions): P
   const flags = push ? ["--push", "--all"] : []
   const result = await transportGit(options, ["remote", "get-url", ...flags, "--", remote])
   if (result.exitCode !== 0 && !result.aborted && !result.timedOut)
-    return directTransportUrls(remote, push, options)
+    return directTransportUrls(remote, request, options)
   return identityCommandOutput(result, "Resolve Git transport").split("\n").filter(Boolean)
 }
 

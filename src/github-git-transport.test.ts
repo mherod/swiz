@@ -78,6 +78,52 @@ test("follows the effective fetch and push destinations, including the default p
   )
 })
 
+test("push-wait help stays local with and without a pipe", async () => {
+  for (const command of [
+    "swiz push-wait --help",
+    "swiz push-wait -h",
+    "swiz push-wait --help 2>&1 | head -30",
+    "swiz push-wait -h | head",
+    "swiz push-ci --help",
+  ]) {
+    expect(await check(command), command).toEqual({})
+    expect(githubInvocations(command, cwd), command).toEqual([])
+  }
+  expect(lookup).not.toHaveBeenCalled()
+})
+
+test("push-wait distinguishes unconfigured names from local destinations", async () => {
+  for (const name of ["missing", "team/missing"]) {
+    const result = await check(`swiz push-wait ${name} main`)
+    expect(result.hookSpecificOutput?.permissionDecision, name).toBe("deny")
+    expect(result.hookSpecificOutput?.permissionDecisionReason).toContain("configured remote")
+  }
+  await git("init", "--bare", "peer.git")
+  expect(await check("swiz push-wait peer.git main")).toEqual({})
+  expect(lookup).not.toHaveBeenCalled()
+})
+
+test("push-wait checks the real push even alongside a help command", async () => {
+  await git("remote", "set-url", "origin", https)
+  await git("config", `url.${https}.pushInsteadOf`, "shortcut")
+  for (const command of [
+    "swiz push-wait origin main",
+    "swiz push-wait shortcut main",
+    `swiz push-wait ${https} main`,
+    "swiz push-wait --help | head && swiz push-wait origin main",
+  ]) {
+    lookup.mockClear()
+    await check(command)
+    expect(lookup).toHaveBeenCalledTimes(1)
+    expect(lookup).toHaveBeenCalledWith(
+      [],
+      expect.objectContaining({ remote: https, permission: "push" })
+    )
+  }
+  expect(githubInvocations("swiz push-wait origin main --help", cwd)).toHaveLength(1)
+  expect(githubInvocations("swiz push-wait --helpful", cwd)).toHaveLength(1)
+})
+
 test("a signed pull checks the named fetch URL and keeps the signing flag separate", async () => {
   await git("remote", "add", "upstream", https)
   for (const flags of [

@@ -79,7 +79,11 @@ export async function checkTarget(
   if (target.pushWait) {
     const { parsePushWaitArgs } = await import("../src/commands/push-wait.ts")
     const { remote, extraArgs, cwd } = parsePushWaitArgs(target.pushWait)
-    const transport: GitTransport = { command: "push", args: [...extraArgs, remote] }
+    const transport: GitTransport = {
+      command: "push",
+      args: [...extraArgs, remote],
+      rejectUnknownRemote: true,
+    }
     return await checkTransport(transport, deliveryOptions(options, { cwd }), input)
   }
   if (target.transport) return await checkTransport(target.transport, options, input)
