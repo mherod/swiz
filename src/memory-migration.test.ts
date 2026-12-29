@@ -143,18 +143,17 @@ describe("repository memory migration", () => {
     )
   })
 
-  test.each([
-    "host",
-    "ownership",
-    "review",
-  ])("does not write before resolving %s", async (missing) => {
-    const { repository, plan } = await fixture()
-    if (missing === "host") plan.hostPolicyResolved = false
-    if (missing === "ownership") plan.records[0]!.targets = []
-    if (missing === "review") plan.records[0]!.targets[0]!.reviewed = false
-    expect((await outcome(plan)).status).toBe("unresolved")
-    expect(await readdir(repository)).toEqual([".git"])
-  })
+  test.each(["host", "ownership", "review"])(
+    "does not write before resolving %s",
+    async (missing) => {
+      const { repository, plan } = await fixture()
+      if (missing === "host") plan.hostPolicyResolved = false
+      if (missing === "ownership") plan.records[0]!.targets = []
+      if (missing === "review") plan.records[0]!.targets[0]!.reviewed = false
+      expect((await outcome(plan)).status).toBe("unresolved")
+      expect(await readdir(repository)).toEqual([".git"])
+    }
+  )
 
   test("fails changed or missing sources without writing", async () => {
     const { source, plan, repository } = await fixture()

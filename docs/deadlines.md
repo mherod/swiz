@@ -14,7 +14,7 @@ Deadline({
   dueAt: "2026-10-15T15:00:00+01:00",
   timeZone: "Europe/London",
   completionCriteria: "Fresh data, headlines and Lead drilldown live",
-  reserveMinutes: 10
+  reserveMinutes: 10,
 })
 ```
 
@@ -39,7 +39,12 @@ Directory aliases are canonicalised, but distinct worktrees and sessions stay
 separate. An agent shares a deadline by explicitly attaching its ID:
 
 ```js
-Deadline({ action: "attach", sessionId: "<my session>", requestId: "share-1", deadlineId: "<returned ID>" })
+Deadline({
+  action: "attach",
+  sessionId: "<my session>",
+  requestId: "share-1",
+  deadlineId: "<returned ID>",
+})
 Deadline({ action: "list", sessionId: "<my session>" })
 Deadline({ action: "get", sessionId: "<my session>", deadlineId: "<returned ID>" })
 ```
@@ -55,10 +60,13 @@ user's behalf; record an extension only when the user or agreed plan permits it.
 
 ```js
 Deadline({
-  action: "revise", sessionId: "<my session>", requestId: "extension-1",
-  deadlineId: "<returned ID>", expectedRevision: 1,
+  action: "revise",
+  sessionId: "<my session>",
+  requestId: "extension-1",
+  deadlineId: "<returned ID>",
+  expectedRevision: 1,
   dueAt: "2026-10-15T15:05:00+01:00",
-  reason: "User approved five additional minutes"
+  reason: "User approved five additional minutes",
 })
 ```
 
@@ -73,11 +81,12 @@ TaskCreate({
   subject: "Hand off headline changes",
   description: "Provide the complete integration-ready patch.",
   deadline: {
-    sessionId: "<my session>", requestId: "headline-handoff-1",
+    sessionId: "<my session>",
+    requestId: "headline-handoff-1",
     dueAt: "2026-10-15T14:40:00+01:00",
     timeZone: "Europe/London",
-    parentDeadlineId: "<delivery deadline ID>"
-  }
+    parentDeadlineId: "<delivery deadline ID>",
+  },
 })
 ```
 

@@ -59,19 +59,17 @@ async function fixture(content: string, backup = "previous recovery copy") {
 }
 
 describe("project settings write preservation", () => {
-  test.each([
-    '{"pushGate":false,',
-    "null",
-    "[]",
-    '"text"',
-    "42",
-    "true",
-  ])("rejects invalid existing object: %s", async (content) => {
-    const f = await fixture(content)
-    await expect(writeProjectSettings(f.cwd, { collaborationMode: "solo" })).rejects.toThrow(f.path)
-    expect(await Bun.file(f.path).text()).toBe(content)
-    expect(await Bun.file(`${f.path}.bak`).text()).toBe(f.backup)
-  })
+  test.each(['{"pushGate":false,', "null", "[]", '"text"', "42", "true"])(
+    "rejects invalid existing object: %s",
+    async (content) => {
+      const f = await fixture(content)
+      await expect(writeProjectSettings(f.cwd, { collaborationMode: "solo" })).rejects.toThrow(
+        f.path
+      )
+      expect(await Bun.file(f.path).text()).toBe(content)
+      expect(await Bun.file(`${f.path}.bak`).text()).toBe(f.backup)
+    }
+  )
 
   test("does not treat a read failure as a missing file", async () => {
     const f = await fixture('{"pushGate":false}')

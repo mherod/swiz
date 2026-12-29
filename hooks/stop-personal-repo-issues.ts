@@ -20,10 +20,16 @@ import {
 } from "./stop-personal-repo-issues/project-state.ts"
 import type { Issue, StopSection } from "./stop-personal-repo-issues/types.ts"
 
-export { missingRefinementCategories, needsRefinement }
-export type { StopSection, Issue }
-export { sectionOrderForProjectState, planSectionOrderForProjectState, getActionableIssues }
-export { collectPersonalRepoIssuesStopParsed, evaluateStopPersonalRepoIssues }
+export type { Issue, StopSection }
+export {
+  collectPersonalRepoIssuesStopParsed,
+  evaluateStopPersonalRepoIssues,
+  getActionableIssues,
+  missingRefinementCategories,
+  needsRefinement,
+  planSectionOrderForProjectState,
+  sectionOrderForProjectState,
+}
 
 /** Subprocess/E2E entry only — manifest uses `stop-ship-checklist.ts`. */
 const stopPersonalRepoIssuesLegacy: SwizStopHook = {

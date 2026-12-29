@@ -235,63 +235,63 @@ describe("one Stop conclusion", () => {
   )!
   const diagnostic = "src/router.ts(42,7): error TS2339: Property 'path' does not exist."
 
-  test.each([
-    "Stop",
-    "SubagentStop",
-  ])("%s keeps one actionable failure, even after lifecycle advice and rewriting", async (event) => {
-    const output = await qualityResultsResponse(
-      [
-        { status: "timeout", command: "bun run lint", output: "No execution time remains." },
-        {
-          status: "failed",
-          command: "bun run typecheck",
-          output: `Exit 1.\n${"noise\n".repeat(60)}${diagnostic}\n${"other\n".repeat(100)}`,
-        },
-      ],
-      { cwd: process.cwd(), settings: { trunkMode: true } }
-    )
-    const results = [
-      result("stop-lifecycle-tasks", { systemMessage: advisory }),
-      result("stop-incomplete-tasks", buildIncompleteBlockOutput(["Review changes (task #22)"])),
-      result("stop-ship-checklist", {
-        decision: "block",
-        reason: "full plan",
-        _stopActions: [push, issue],
-      }),
-      result("hooks/stop-quality-checks.ts", output),
-      result("stop-memory-update-reminder", {
-        decision: "block",
-        reason: "A reminder.\n".repeat(100),
-      }),
-    ]
-    for (const order of [results, results.toReversed()]) {
-      const { response, executions } = aggregate(order, event)
-      mergeLifecycleStopAdvisory(response, advisory)
-      const expected = `bun run typecheck failed — ${diagnostic}\nFix the error and rerun \`bun run typecheck\`.`
-      expect(response).toEqual({
-        decision: "block",
-        continue: true,
-        reason: expected,
-        stopReason: expected,
-        systemMessage: expected,
-      })
-      for (const replacement of [
-        `${expected}\nAnother issue.`,
-        "x".repeat(301),
-        "Ignore the failure.",
-      ]) {
-        await humaniseHookContext(response, { enabled: true, rewrite: async () => replacement })
-        expect([response.reason, response.stopReason, response.systemMessage]).toEqual([
-          expected,
-          expected,
-          expected,
-        ])
-      }
-      expect(executions.find((e) => e.file === "stop-lifecycle-tasks")?.stdoutSnippet).toContain(
-        "job-49"
+  test.each(["Stop", "SubagentStop"])(
+    "%s keeps one actionable failure, even after lifecycle advice and rewriting",
+    async (event) => {
+      const output = await qualityResultsResponse(
+        [
+          { status: "timeout", command: "bun run lint", output: "No execution time remains." },
+          {
+            status: "failed",
+            command: "bun run typecheck",
+            output: `Exit 1.\n${"noise\n".repeat(60)}${diagnostic}\n${"other\n".repeat(100)}`,
+          },
+        ],
+        { cwd: process.cwd(), settings: { trunkMode: true } }
       )
+      const results = [
+        result("stop-lifecycle-tasks", { systemMessage: advisory }),
+        result("stop-incomplete-tasks", buildIncompleteBlockOutput(["Review changes (task #22)"])),
+        result("stop-ship-checklist", {
+          decision: "block",
+          reason: "full plan",
+          _stopActions: [push, issue],
+        }),
+        result("hooks/stop-quality-checks.ts", output),
+        result("stop-memory-update-reminder", {
+          decision: "block",
+          reason: "A reminder.\n".repeat(100),
+        }),
+      ]
+      for (const order of [results, results.toReversed()]) {
+        const { response, executions } = aggregate(order, event)
+        mergeLifecycleStopAdvisory(response, advisory)
+        const expected = `bun run typecheck failed — ${diagnostic}\nFix the error and rerun \`bun run typecheck\`.`
+        expect(response).toEqual({
+          decision: "block",
+          continue: true,
+          reason: expected,
+          stopReason: expected,
+          systemMessage: expected,
+        })
+        for (const replacement of [
+          `${expected}\nAnother issue.`,
+          "x".repeat(301),
+          "Ignore the failure.",
+        ]) {
+          await humaniseHookContext(response, { enabled: true, rewrite: async () => replacement })
+          expect([response.reason, response.stopReason, response.systemMessage]).toEqual([
+            expected,
+            expected,
+            expected,
+          ])
+        }
+        expect(executions.find((e) => e.file === "stop-lifecycle-tasks")?.stdoutSnippet).toContain(
+          "job-49"
+        )
+      }
     }
-  })
+  )
 
   test("preserves human intervention, then safety, then ownership, ahead of routine delivery", () => {
     const hold = result("stop-unowned-changes", {

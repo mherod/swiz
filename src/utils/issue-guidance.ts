@@ -27,8 +27,7 @@ export interface FollowUpIssueOptions {
 }
 
 export type FileFollowUpIssueResult =
-  | { status: "blocked"; output: HookOutput }
-  | { status: "filed"; issueNum: number | null }
+  { status: "blocked"; output: HookOutput } | { status: "filed"; issueNum: number | null }
 
 /**
  * Try to file a follow-up GitHub issue. Returns a structured result so SwizHook

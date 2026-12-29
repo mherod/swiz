@@ -1,4 +1,5 @@
 ---
+
 name: swiz-install
 description: Install Swiz or set it up in Claude Code or Codex for the first time, including migration from standalone hook and MCP registrations.
 ---

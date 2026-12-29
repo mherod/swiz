@@ -1,11 +1,5 @@
 export type RpcFailureCode =
-  | "TIMEOUT"
-  | "ABORTED"
-  | "CLOSED"
-  | "CAPACITY"
-  | "REMOTE"
-  | "WORKER_EXIT"
-  | "UNAVAILABLE"
+  "TIMEOUT" | "ABORTED" | "CLOSED" | "CAPACITY" | "REMOTE" | "WORKER_EXIT" | "UNAVAILABLE"
 
 export class RpcFailure extends Error {
   constructor(

@@ -1,9 +1,10 @@
 ---
+
 name: enable-auto-continue
 description: "Enable swiz auto-continue globally or for a specific session. Allows the agent to automatically continue working after task completion. Use when starting autonomous workflows, enabling backlog processing, or scoping auto-continue to a specific session."
 category: configuration
 metadata:
-  argument-hint: "[--session [id] --dir <path>]"
+argument-hint: "[--session [id] --dir <path>]"
 ---
 
 Use the current host's available shell tool. Arguments are the options requested by the user; substitute them for `<arguments>` in examples, never pass the placeholder literally. Respect explicit user instructions over this workflow. If `swiz` is missing, explain the Bun and linked CLI prerequisites in the plugin README.

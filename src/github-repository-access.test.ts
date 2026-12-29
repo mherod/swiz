@@ -187,14 +187,13 @@ describe("repository account selection", () => {
     await expect(resolver.resolve([], checkout)).rejects.toThrow(/timed out/)
   })
 
-  test.each([
-    "wrong-id",
-    "denied",
-    "mismatch",
-  ] as const)("rejects %s evidence even with a second eligible credential", async (problem) => {
-    const { resolver } = fixture({ "auk/private": { wren: "push", auk: problem } })
-    await expect(resolver.resolve([], checkout)).rejects.toThrow(/auk\/private/)
-    const selected = await resolver.resolve([], { ...checkout, account: "wren" })
-    expect(selected.login).toBe("wren")
-  })
+  test.each(["wrong-id", "denied", "mismatch"] as const)(
+    "rejects %s evidence even with a second eligible credential",
+    async (problem) => {
+      const { resolver } = fixture({ "auk/private": { wren: "push", auk: problem } })
+      await expect(resolver.resolve([], checkout)).rejects.toThrow(/auk\/private/)
+      const selected = await resolver.resolve([], { ...checkout, account: "wren" })
+      expect(selected.login).toBe("wren")
+    }
+  )
 })

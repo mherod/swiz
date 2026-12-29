@@ -46,11 +46,12 @@ describe("Claude permission suggestions", () => {
     expect(assertNormalizedDispatchPayload("permissionRequest", payload)).toEqual(payload)
   })
 
-  test.each(
-    [undefined, null, []].map((value) => [value])
-  )("tolerates absent suggestions %j", (value) => {
-    expect(permissionRequestHookInputSchema.safeParse(request(value)).success).toBe(true)
-  })
+  test.each([undefined, null, []].map((value) => [value]))(
+    "tolerates absent suggestions %j",
+    (value) => {
+      expect(permissionRequestHookInputSchema.safeParse(request(value)).success).toBe(true)
+    }
+  )
 
   test.each([
     { type: "addDirectories", directories: [42], destination: "session" },

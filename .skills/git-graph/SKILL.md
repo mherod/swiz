@@ -1,8 +1,9 @@
 ---
+
 name: git-graph
 description: Visualize git branch history as an ASCII graph. Shows branch topology, merge points, tags, and recent commit messages. Use when orienting to branch structure, reviewing merge history, or understanding divergence points.
 metadata:
-  argument-hint: "[limit=30] [branch=--all]"
+argument-hint: "[limit=30] [branch=--all]"
 ---
 
 Render the git branch graph for the current repository and explain the topology: active branches, merge points, divergences, and tags.
@@ -30,6 +31,7 @@ Render the git branch graph for the current repository and explain the topology:
 Present the branch graph clearly and annotate key topology features.
 
 **DO:**
+
 - Display the raw graph output from Context verbatim in a code block first
 - Identify the current HEAD position and active branch
 - Call out merge commits and what branches they merged
@@ -40,6 +42,7 @@ Present the branch graph clearly and annotate key topology features.
 - Note if the graph shows clean linear history vs complex merge topology
 
 **DO NOT:**
+
 - Re-run git commands already provided in Context — use the captured output
 - Invent commit details not visible in the graph
 - Skip the raw graph — always show it first so the user can read it directly
@@ -51,24 +54,30 @@ Render the graph from Context in a fenced code block.
 ## Step 2: Annotate Topology
 
 ### Current State
+
 - **HEAD**: [branch name] at [short hash]
 - **Unpushed**: [count] commit(s) or "up to date"
 
 ### Branch Structure
-| Branch | Last commit | Status |
-|--------|-------------|--------|
-| main | [hash] [message] | [ahead/behind/current] |
+
+| Branch | Last commit      | Status                 |
+| ------ | ---------------- | ---------------------- |
+| main   | [hash] [message] | [ahead/behind/current] |
 
 ### Merge History
+
 List merge commits found in the graph range, what they merged, and when.
 
 ### Divergence Points
+
 Identify where branches split from their common ancestor.
 
 ### Tags
+
 List any tags visible in the range with their commit context.
 
 ### Topology Summary
+
 One paragraph: branching style, merge frequency, notable patterns.
 
 ## Failure Handling

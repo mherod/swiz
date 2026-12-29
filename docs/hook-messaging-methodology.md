@@ -21,12 +21,12 @@ Enforcement intensity scales with the agent's deviation from expected behavior. 
 - Never share suppression history when session or project identity is missing. SessionStart (including compaction/resume) and SessionEnd clear the matching history. The daemon keeps a bounded in-memory cache; a restart or eviction can show advice again. Standalone fallback stays verbose rather than risking lost guidance.
 - Push and CI wait commands report operation progress. Shared-checkout advice belongs with confirmed peer edits, rather than every wait invocation.
 
-| Tier | Name | Blocking? | Events | Purpose |
-|------|------|-----------|--------|---------|
-| 1 | Ambient Context | No | SessionStart, UserPromptSubmit, PostToolUse | Neutral guidance without blocking |
-| 2 | Positive Reinforcement | No | PostToolUse | Confirm correct behavior patterns |
-| 3 | Escalating Advisory | No | PostToolUse | Progressive pressure as state degrades |
-| 4 | Hard Block | Yes | PreToolUse, Stop | Binary gate — comply or remain blocked |
+| Tier | Name                   | Blocking? | Events                                      | Purpose                                |
+| ---- | ---------------------- | --------- | ------------------------------------------- | -------------------------------------- |
+| 1    | Ambient Context        | No        | SessionStart, UserPromptSubmit, PostToolUse | Neutral guidance without blocking      |
+| 2    | Positive Reinforcement | No        | PostToolUse                                 | Confirm correct behavior patterns      |
+| 3    | Escalating Advisory    | No        | PostToolUse                                 | Progressive pressure as state degrades |
+| 4    | Hard Block             | Yes       | PreToolUse, Stop                            | Binary gate — comply or remain blocked |
 
 ### Escalation Ladder
 
@@ -55,18 +55,21 @@ Before stop ──────► Chain of stop gates (tier 4)
 **Tone:** Neutral, informational. No urgency markers.
 
 **Template:**
+
 ```
 [factual observation]. [suggested action].
 ```
 
 **Examples:**
-| Hook | Message |
-|------|---------|
-| `userpromptsubmit-task-advisor` | `No pending tasks in this session. Use TaskCreate to create a task for this prompt before starting work.` |
-| `sessionstart-health-snapshot` | `Daemon status: running on port 7943. 3 active sessions.` |
-| `userpromptsubmit-git-context` | `On branch main tracking origin/main. The working tree is clean. 1 commit not yet pushed. We should push these commits.` |
+
+| Hook                            | Message                                                                                                                  |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `userpromptsubmit-task-advisor` | `No pending tasks in this session. Use TaskCreate to create a task for this prompt before starting work.`                |
+| `sessionstart-health-snapshot`  | `Daemon status: running on port 7943. 3 active sessions.`                                                                |
+| `userpromptsubmit-git-context`  | `On branch main tracking origin/main. The working tree is clean. 1 commit not yet pushed. We should push these commits.` |
 
 **Hooks in this tier:**
+
 - `sessionstart-compact-context.ts`
 - `sessionstart-environment-detects.ts`
 - `sessionstart-health-snapshot.ts`
@@ -90,11 +93,13 @@ Before stop ──────► Chain of stop gates (tier 4)
 **Tone:** Affirming. Cites specific evidence.
 
 **Template:**
+
 ```
 [positive observation]: [specific evidence]. [continuation guidance].
 ```
 
 **Example:**
+
 ```
 Good task hygiene: you have a planning buffer (multiple pending tasks) and a
 single clear in_progress focus. That matches workflow expectations — keep updating
@@ -106,6 +111,7 @@ status as you complete work and add pending tasks before the queue runs low.
 **Convention:** For every new enforcement hook (tier 4), consider adding a corresponding tier 2 reinforcement path that fires when the agent is in compliance. The ratio of blocks-to-praise should not be heavily skewed toward punishment.
 
 **Hooks in this tier:**
+
 - `posttooluse-task-count-context.ts` (via `task-count-summary.ts`)
 - `posttooluse-task-list-sync.ts` (via `task-count-summary.ts`)
 
@@ -120,15 +126,18 @@ status as you complete work and add pending tasks before the queue runs low.
 **Tone:** Urgent but not blocking. Uses progressive language prefixes.
 
 **Escalation levels:**
+
 1. `Proactive task planning needed:` — mild advisory
 2. `URGENT:` — strong advisory, next tool call may trigger tier 4 block
 
 **Template:**
+
 ```
 [urgency prefix]: [specific deficit]. [concrete remediation with tool names].
 ```
 
 **Examples:**
+
 ```
 Proactive task planning needed: only 1 pending task remains. Create 1 more
 pending task to maintain the planning buffer.
@@ -142,6 +151,7 @@ times. Use TaskCreate to add two pending tasks now.
 **Source:** `src/tasks/task-count-summary.ts` — `buildCountSummary` emits `URGENT:` when `pending === 0`, `Proactive task planning needed:` when `pending === 1`.
 
 **Hooks in this tier:**
+
 - `posttooluse-task-count-context.ts` (via `task-count-summary.ts`)
 - `posttooluse-task-list-sync.ts` (via `task-count-summary.ts`)
 
@@ -181,6 +191,7 @@ The offer must fit the two-line, 300-character Stop limit. It shortens a long ca
 ### PreToolUse denial template
 
 For governance/enforcement hooks that use the `STOP.` prefix:
+
 ```
 STOP. ${toolName} is BLOCKED because [specific reason].
 
@@ -190,6 +201,7 @@ STOP. ${toolName} is BLOCKED because [specific reason].
 ```
 
 For simpler constraint hooks (file guards, command bans):
+
 ```
 [Descriptive block reason]: [specific details].
 
@@ -213,11 +225,13 @@ For simpler constraint hooks (file guards, command bans):
 The `STOP.` prefix is reserved for **governance enforcement hooks** — hooks that manage task lifecycle, workflow compliance, and agent behavioral constraints. These hooks regulate the agent's meta-behavior (how it plans and tracks work), not just specific tool inputs.
 
 Hooks using `STOP.` prefix:
+
 - `pretooluse-task-governance.ts` — task lifecycle enforcement
 - `pretooluse-git-index-lock.ts` — git state safety
 - `pretooluse-read-grep-stall-guard.ts` — agent behavior pattern detection
 
 Hooks that block without `STOP.` (correct — they enforce specific constraints, not governance):
+
 - `pretooluse-large-files.ts` — file size limits
 - `pretooluse-banned-commands.ts` — dangerous command prevention
 - `pretooluse-push-checks-gate.ts` — pre-push validation
@@ -238,6 +252,7 @@ Use `formatActionPlan()` when the remediation requires multiple ordered steps. F
 **PreToolUse denial hooks (50 files):**
 
 Governance enforcement (use `STOP.` prefix + `formatActionPlan()`):
+
 - `pretooluse-task-governance.ts` — 9 block paths
 - `pretooluse-git-index-lock.ts` — git lock detection
 - `pretooluse-read-grep-stall-guard.ts` — read/search stall detection
@@ -246,6 +261,7 @@ Governance enforcement (use `STOP.` prefix + `formatActionPlan()`):
 - `pretooluse-update-memory-enforcement.ts` — memory update enforcement
 
 Constraint enforcement (descriptive reason, no `STOP.` prefix):
+
 - `pretooluse-large-files.ts` — file size limits
 - `pretooluse-banned-commands.ts` — dangerous command prevention
 - `pretooluse-push-checks-gate.ts` — pre-push checks
@@ -290,6 +306,7 @@ Constraint enforcement (descriptive reason, no `STOP.` prefix):
 - `pretooluse-claude-word-limit.ts` — general word count
 
 **Stop block hooks (25+ files):**
+
 - `stop-git-status.ts` — uncommitted changes
 - `stop-completion-auditor.ts` — task completion enforcement
 - `stop-incomplete-tasks.ts` — incomplete task detection
@@ -320,18 +337,18 @@ Constraint enforcement (descriptive reason, no `STOP.` prefix):
 
 ## Vocabulary Glossary
 
-| Term | Definition | Context |
-|------|-----------|---------|
-| **Governance** | The set of enforcement rules that regulate agent meta-behavior — how it plans, tracks, and completes work. Governance hooks manage the task lifecycle and workflow compliance. | `pretooluse-task-governance.ts`, task count thresholds |
-| **Hygiene** | The health state of the task queue, measured by counts of pending, in-progress, and completed tasks. "Good hygiene" = planning buffer exists. | `task-count-summary.ts`, tier 2 reinforcement |
-| **Compliance** | Meeting specific thresholds or requirements set by enforcement hooks. Binary: compliant or non-compliant. | All tier 4 hooks |
-| **Planning buffer** | The minimum count of pending tasks (≥2) required for healthy task hygiene. Ensures the agent always has planned next steps. | `task-count-summary.ts`, `pretooluse-task-governance.ts` |
-| **Escalation** | The progression from ambient context (tier 1) through advisory (tier 3) to hard block (tier 4) as the agent's state degrades. | The 4-tier model |
-| **Enforcement** | A hook that blocks tool calls or session stops when the agent violates a constraint. All tier 4 hooks are enforcement hooks. | All `pretooluse-*` denial paths, all `stop-*` block paths |
-| **Remediation** | The specific action(s) the agent must take to satisfy an enforcement hook and unblock. Every tier 4 message must include remediation steps. | `formatActionPlan()` steps, inline commands |
-| **Action plan** | A numbered list of remediation steps formatted by `formatActionPlan()`. Supports nested sub-steps and agent-specific tool name translation. | `src/action-plan.ts` |
-| **Escape hatch** | The specific tool call or command that unblocks a tier 4 gate. Every hard block must document its escape hatch. | Tier 4 action plans |
-| **Ratchet** | A quality constraint that can only be tightened, never loosened. Used for lint rules (errors/warnings can increase but not decrease). | `pretooluse-eslint-config-strength.ts` |
+| Term                | Definition                                                                                                                                                                     | Context                                                   |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| **Governance**      | The set of enforcement rules that regulate agent meta-behavior — how it plans, tracks, and completes work. Governance hooks manage the task lifecycle and workflow compliance. | `pretooluse-task-governance.ts`, task count thresholds    |
+| **Hygiene**         | The health state of the task queue, measured by counts of pending, in-progress, and completed tasks. "Good hygiene" = planning buffer exists.                                  | `task-count-summary.ts`, tier 2 reinforcement             |
+| **Compliance**      | Meeting specific thresholds or requirements set by enforcement hooks. Binary: compliant or non-compliant.                                                                      | All tier 4 hooks                                          |
+| **Planning buffer** | The minimum count of pending tasks (≥2) required for healthy task hygiene. Ensures the agent always has planned next steps.                                                    | `task-count-summary.ts`, `pretooluse-task-governance.ts`  |
+| **Escalation**      | The progression from ambient context (tier 1) through advisory (tier 3) to hard block (tier 4) as the agent's state degrades.                                                  | The 4-tier model                                          |
+| **Enforcement**     | A hook that blocks tool calls or session stops when the agent violates a constraint. All tier 4 hooks are enforcement hooks.                                                   | All `pretooluse-*` denial paths, all `stop-*` block paths |
+| **Remediation**     | The specific action(s) the agent must take to satisfy an enforcement hook and unblock. Every tier 4 message must include remediation steps.                                    | `formatActionPlan()` steps, inline commands               |
+| **Action plan**     | A numbered list of remediation steps formatted by `formatActionPlan()`. Supports nested sub-steps and agent-specific tool name translation.                                    | `src/action-plan.ts`                                      |
+| **Escape hatch**    | The specific tool call or command that unblocks a tier 4 gate. Every hard block must document its escape hatch.                                                                | Tier 4 action plans                                       |
+| **Ratchet**         | A quality constraint that can only be tightened, never loosened. Used for lint rules (errors/warnings can increase but not decrease).                                          | `pretooluse-eslint-config-strength.ts`                    |
 
 ---
 
@@ -349,6 +366,7 @@ Constraint enforcement (descriptive reason, no `STOP.` prefix):
 ### For existing hooks
 
 Hooks are being incrementally aligned to this methodology. Priority areas:
+
 - Hooks with ad-hoc string concatenation for multi-step remediations should adopt `formatActionPlan()`.
 - Governance hooks without `STOP.` prefix should evaluate whether they belong in the governance category.
 - Enforcement-only hooks (all tier 4, no tier 2) should evaluate whether a corresponding reinforcement path is appropriate.
@@ -356,6 +374,7 @@ Hooks are being incrementally aligned to this methodology. Priority areas:
 ### Regression testing
 
 Two test suites enforce tier 4 footer conformance:
+
 - `hooks/pretooluse-action-required-footer.test.ts` — verifies `preToolUseDeny()` output includes the ACTION REQUIRED footer for every PreToolUse denial path.
 - `hooks/stop-action-required-footer.test.ts` — verifies `blockStop()` output includes the ACTION REQUIRED footer for every Stop block path.
 
@@ -369,15 +388,15 @@ The `pretooluse-action-required-footer.test.ts` and `stop-action-required-footer
 
 ## Output Helper Reference
 
-| Helper | Event | Blocking? | Footer? | Use case |
-|--------|-------|-----------|---------|----------|
-| `emitContext(event, ctx)` | SessionStart, UserPromptSubmit, PostToolUse | No | No | Tier 1 ambient context |
-| `buildContextHookOutput(event, ctx)` | Same | No | No | Tier 1 (inline SwizHook) |
-| `preToolUseAllow(reason)` | PreToolUse | No | No | Allow with advisory hint |
-| `preToolUseAllowWithContext(reason, ctx)` | PreToolUse | No | No | Allow with additionalContext |
-| `preToolUseDeny(reason)` | PreToolUse | Yes | Yes | Tier 4 PreToolUse block |
-| `blockStop(reason)` | Stop | Yes | Yes | Tier 4 Stop block |
-| `blockStopRaw(reason)` | Stop | Yes | No | Stop block without footer |
-| `blockStopHumanRequired(reason)` | Stop | Yes | Custom | Stop block requiring human intervention |
-| `denyPostToolUse(reason)` | PostToolUse | Yes | No | Feed errors back to agent |
-| `formatActionPlan(steps, opts?)` | Any | N/A | N/A | Format numbered remediation steps |
+| Helper                                    | Event                                       | Blocking? | Footer? | Use case                                |
+| ----------------------------------------- | ------------------------------------------- | --------- | ------- | --------------------------------------- |
+| `emitContext(event, ctx)`                 | SessionStart, UserPromptSubmit, PostToolUse | No        | No      | Tier 1 ambient context                  |
+| `buildContextHookOutput(event, ctx)`      | Same                                        | No        | No      | Tier 1 (inline SwizHook)                |
+| `preToolUseAllow(reason)`                 | PreToolUse                                  | No        | No      | Allow with advisory hint                |
+| `preToolUseAllowWithContext(reason, ctx)` | PreToolUse                                  | No        | No      | Allow with additionalContext            |
+| `preToolUseDeny(reason)`                  | PreToolUse                                  | Yes       | Yes     | Tier 4 PreToolUse block                 |
+| `blockStop(reason)`                       | Stop                                        | Yes       | Yes     | Tier 4 Stop block                       |
+| `blockStopRaw(reason)`                    | Stop                                        | Yes       | No      | Stop block without footer               |
+| `blockStopHumanRequired(reason)`          | Stop                                        | Yes       | Custom  | Stop block requiring human intervention |
+| `denyPostToolUse(reason)`                 | PostToolUse                                 | Yes       | No      | Feed errors back to agent               |
+| `formatActionPlan(steps, opts?)`          | Any                                         | N/A       | N/A     | Format numbered remediation steps       |

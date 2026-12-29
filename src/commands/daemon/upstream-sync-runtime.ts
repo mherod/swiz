@@ -7,8 +7,7 @@ export type UpstreamWorkerRequest =
   | { type: "close" }
 
 export type UpstreamWorkerResponse =
-  | { id: string; ok: true; result: UpstreamSyncResult }
-  | { id: string; ok: false }
+  { id: string; ok: true; result: UpstreamSyncResult } | { id: string; ok: false }
 
 /** GitHub process launches and SQLite refreshes must not block the HTTP event loop. */
 export class UpstreamSyncRuntime {

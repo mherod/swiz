@@ -105,24 +105,24 @@ describe("pretooluse-update-memory-enforcement", () => {
     expect(result.json?.hookSpecificOutput?.permissionDecision).toBe("deny")
   })
 
-  test.each([
-    "CLAUDE.md",
-    ".swiz/memory/lesson.md",
-  ])("credits repository memory: %s", async (path) => {
-    const dir = await createEnforcementProjectDir(createTempDir)
-    const transcript = await createTranscript(dir, [
-      hookFeedback(REMINDER_FRAGMENT),
-      ...toolUse("Read", { file_path: projectSkillPath(dir) }),
-      ...toolUse("Write", { file_path: path, content: "DO: verify before delivery." }),
-    ])
-    const result = await runHook({
-      cwd: dir,
-      transcript_path: transcript,
-      tool_name: "Edit",
-      tool_input: { file_path: "src/app.ts", new_string: "x" },
-    })
-    expect(result.stdout).toBe("")
-  })
+  test.each(["CLAUDE.md", ".swiz/memory/lesson.md"])(
+    "credits repository memory: %s",
+    async (path) => {
+      const dir = await createEnforcementProjectDir(createTempDir)
+      const transcript = await createTranscript(dir, [
+        hookFeedback(REMINDER_FRAGMENT),
+        ...toolUse("Read", { file_path: projectSkillPath(dir) }),
+        ...toolUse("Write", { file_path: path, content: "DO: verify before delivery." }),
+      ])
+      const result = await runHook({
+        cwd: dir,
+        transcript_path: transcript,
+        tool_name: "Edit",
+        tool_input: { file_path: "src/app.ts", new_string: "x" },
+      })
+      expect(result.stdout).toBe("")
+    }
+  )
 
   test("does not use external memory mtime as completion evidence", async () => {
     const dir = await createEnforcementProjectDir(createTempDir)
@@ -196,62 +196,63 @@ describe("pretooluse-update-memory-enforcement", () => {
     expect(result.stdout).toBe("")
   })
 
-  test.each([
-    true,
-    false,
-  ])("a later markdown write requires the recorded skill read: %s", async (hasRead) => {
-    const dir = await createEnforcementProjectDir(createTempDir)
-    const transcript = await createTranscript(dir, [
-      hookFeedback(`Use the /update-memory skill to ${REMINDER_FRAGMENT}`),
-      // A first memory write is allowed before the skill read (same-turn escape).
-      // Once it is recorded, another write must not bypass the missing read.
-      ...toolUse("Write", {
-        file_path: "CLAUDE.md",
-        content: "DO: update memory immediately.\n",
-      }),
-      ...(hasRead ? toolUse("Read", { file_path: projectSkillPath(dir) }) : []),
-    ])
+  test.each([true, false])(
+    "a later markdown write requires the recorded skill read: %s",
+    async (hasRead) => {
+      const dir = await createEnforcementProjectDir(createTempDir)
+      const transcript = await createTranscript(dir, [
+        hookFeedback(`Use the /update-memory skill to ${REMINDER_FRAGMENT}`),
+        // A first memory write is allowed before the skill read (same-turn escape).
+        // Once it is recorded, another write must not bypass the missing read.
+        ...toolUse("Write", {
+          file_path: "CLAUDE.md",
+          content: "DO: update memory immediately.\n",
+        }),
+        ...(hasRead ? toolUse("Read", { file_path: projectSkillPath(dir) }) : []),
+      ])
 
-    const result = await runHook({
-      cwd: dir,
-      tool_name: "Edit",
-      tool_input: { file_path: "CLAUDE.md", new_string: "DO: update memory immediately.\n" },
-      transcript_path: transcript,
-    })
+      const result = await runHook({
+        cwd: dir,
+        tool_name: "Edit",
+        tool_input: { file_path: "CLAUDE.md", new_string: "DO: update memory immediately.\n" },
+        transcript_path: transcript,
+      })
 
-    expect(result.exitCode).toBe(0)
-    if (hasRead) expect(result.stdout).toBe("")
-    else expect(result.json?.hookSpecificOutput?.permissionDecision).toBe("deny")
-  })
+      expect(result.exitCode).toBe(0)
+      if (hasRead) expect(result.stdout).toBe("")
+      else expect(result.json?.hookSpecificOutput?.permissionDecision).toBe("deny")
+    }
+  )
 
-  test.each([
-    "complete",
-    "missing read",
-    "missing write",
-  ])("normal work after reminder: %s", async (evidence) => {
-    const dir = await createEnforcementProjectDir(createTempDir)
-    const transcript = await createTranscript(dir, [
-      hookFeedback(`Use the /update-memory skill to ${REMINDER_FRAGMENT}`),
-      ...(evidence !== "missing read" ? toolUse("Read", { file_path: projectSkillPath(dir) }) : []),
-      ...(evidence !== "missing write"
-        ? toolUse("Write", {
-            file_path: "CLAUDE.md",
-            content: "DO: update memory immediately.\n",
-          })
-        : []),
-    ])
+  test.each(["complete", "missing read", "missing write"])(
+    "normal work after reminder: %s",
+    async (evidence) => {
+      const dir = await createEnforcementProjectDir(createTempDir)
+      const transcript = await createTranscript(dir, [
+        hookFeedback(`Use the /update-memory skill to ${REMINDER_FRAGMENT}`),
+        ...(evidence !== "missing read"
+          ? toolUse("Read", { file_path: projectSkillPath(dir) })
+          : []),
+        ...(evidence !== "missing write"
+          ? toolUse("Write", {
+              file_path: "CLAUDE.md",
+              content: "DO: update memory immediately.\n",
+            })
+          : []),
+      ])
 
-    const result = await runHook({
-      cwd: dir,
-      tool_name: "Edit",
-      tool_input: { file_path: "src/app.ts", new_string: "export const y = 2\n" },
-      transcript_path: transcript,
-    })
+      const result = await runHook({
+        cwd: dir,
+        tool_name: "Edit",
+        tool_input: { file_path: "src/app.ts", new_string: "export const y = 2\n" },
+        transcript_path: transcript,
+      })
 
-    expect(result.exitCode).toBe(0)
-    if (evidence === "complete") expect(result.stdout).toBe("")
-    else expect(result.json?.hookSpecificOutput?.permissionDecision).toBe("deny")
-  })
+      expect(result.exitCode).toBe(0)
+      if (evidence === "complete") expect(result.stdout).toBe("")
+      else expect(result.json?.hookSpecificOutput?.permissionDecision).toBe("deny")
+    }
+  )
 
   test("ignores later plain transcript mentions of the reminder fragment after the hook was satisfied", async () => {
     const dir = await createEnforcementProjectDir(createTempDir)
@@ -303,73 +304,74 @@ describe("pretooluse-update-memory-enforcement", () => {
     expect(result.stdout).toBe("")
   })
 
-  test.each([
-    true,
-    false,
-  ])("allows the first markdown write with skill read recorded: %s", async (hasRead) => {
-    // Reproduces the deadlock: skill Read and Edit happen in the same response turn,
-    // so the transcript hasn't captured the skill Read yet when the Edit hook fires.
-    const dir = await createEnforcementProjectDir(createTempDir)
-    const transcript = await createTranscript(dir, [
-      hookFeedback(`Use the /update-memory skill to ${REMINDER_FRAGMENT}`),
-      // Skill read is absent — simulating the same-turn case where the transcript
-      // hasn't been written yet for the current assistant turn.
-      ...(hasRead ? toolUse("Read", { file_path: projectSkillPath(dir) }) : []),
-    ])
+  test.each([true, false])(
+    "allows the first markdown write with skill read recorded: %s",
+    async (hasRead) => {
+      // Reproduces the deadlock: skill Read and Edit happen in the same response turn,
+      // so the transcript hasn't captured the skill Read yet when the Edit hook fires.
+      const dir = await createEnforcementProjectDir(createTempDir)
+      const transcript = await createTranscript(dir, [
+        hookFeedback(`Use the /update-memory skill to ${REMINDER_FRAGMENT}`),
+        // Skill read is absent — simulating the same-turn case where the transcript
+        // hasn't been written yet for the current assistant turn.
+        ...(hasRead ? toolUse("Read", { file_path: projectSkillPath(dir) }) : []),
+      ])
 
-    const result = await runHook({
-      cwd: dir,
-      tool_name: "Edit",
-      tool_input: { file_path: "CLAUDE.md", new_string: "DO: update memory immediately.\n" },
-      transcript_path: transcript,
-    })
+      const result = await runHook({
+        cwd: dir,
+        tool_name: "Edit",
+        tool_input: { file_path: "CLAUDE.md", new_string: "DO: update memory immediately.\n" },
+        transcript_path: transcript,
+      })
 
-    expect(result.exitCode).toBe(0)
-    expect(result.stdout).toBe("")
+      expect(result.exitCode).toBe(0)
+      expect(result.stdout).toBe("")
 
-    const control = await runHook({
-      cwd: dir,
-      tool_name: "Edit",
-      tool_input: { file_path: "src/app.ts", new_string: "export const x = 1\n" },
-      transcript_path: transcript,
-    })
-    expect(control.json?.hookSpecificOutput?.permissionDecision).toBe("deny")
-  })
+      const control = await runHook({
+        cwd: dir,
+        tool_name: "Edit",
+        tool_input: { file_path: "src/app.ts", new_string: "export const x = 1\n" },
+        transcript_path: transcript,
+      })
+      expect(control.json?.hookSpecificOutput?.permissionDecision).toBe("deny")
+    }
+  )
 
-  test.each([
-    "complete",
-    "missing read",
-    "missing write",
-  ])("ignores its own prior denials with evidence: %s", async (evidence) => {
-    const dir = await createEnforcementProjectDir(createTempDir)
-    const transcript = await createTranscript(dir, [
-      hookFeedback(`Use the /update-memory skill to ${REMINDER_FRAGMENT}`),
-      ...(evidence !== "missing read" ? toolUse("Read", { file_path: projectSkillPath(dir) }) : []),
-      ...(evidence !== "missing write"
-        ? toolUse("Write", {
-            file_path: "CLAUDE.md",
-            content: "DO: record the rule before continuing.\n",
-          })
-        : []),
-      hookFeedback(
-        `${SELF_SENTINEL}: still pending. Use the /update-memory skill to ${REMINDER_FRAGMENT}`
-      ),
-    ])
+  test.each(["complete", "missing read", "missing write"])(
+    "ignores its own prior denials with evidence: %s",
+    async (evidence) => {
+      const dir = await createEnforcementProjectDir(createTempDir)
+      const transcript = await createTranscript(dir, [
+        hookFeedback(`Use the /update-memory skill to ${REMINDER_FRAGMENT}`),
+        ...(evidence !== "missing read"
+          ? toolUse("Read", { file_path: projectSkillPath(dir) })
+          : []),
+        ...(evidence !== "missing write"
+          ? toolUse("Write", {
+              file_path: "CLAUDE.md",
+              content: "DO: record the rule before continuing.\n",
+            })
+          : []),
+        hookFeedback(
+          `${SELF_SENTINEL}: still pending. Use the /update-memory skill to ${REMINDER_FRAGMENT}`
+        ),
+      ])
 
-    const result = await runHook({
-      cwd: dir,
-      tool_name: "Edit",
-      tool_input: {
-        file_path: "src/app.ts",
-        new_string: "export const continued = true\n",
-      },
-      transcript_path: transcript,
-    })
+      const result = await runHook({
+        cwd: dir,
+        tool_name: "Edit",
+        tool_input: {
+          file_path: "src/app.ts",
+          new_string: "export const continued = true\n",
+        },
+        transcript_path: transcript,
+      })
 
-    expect(result.exitCode).toBe(0)
-    if (evidence === "complete") expect(result.stdout).toBe("")
-    else expect(result.json?.hookSpecificOutput?.permissionDecision).toBe("deny")
-  })
+      expect(result.exitCode).toBe(0)
+      if (evidence === "complete") expect(result.stdout).toBe("")
+      else expect(result.json?.hookSpecificOutput?.permissionDecision).toBe("deny")
+    }
+  )
 
   test("skips enforcement when context compaction occurred after the trigger (issue #22)", async () => {
     // Regression test for: memory gate fires in resumed session even though

@@ -106,7 +106,7 @@ export function revisionChanged(
 
 function settledError(results: PromiseSettledResult<unknown>[]): string {
   const failure = results.find((result) => result.status === "rejected")
-  if (!failure || failure.status !== "rejected") return ""
+  if (failure?.status !== "rejected") return ""
   return failure.reason instanceof Error ? failure.reason.message : String(failure.reason)
 }
 

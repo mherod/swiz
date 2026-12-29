@@ -132,23 +132,23 @@ describe("normalizeStopDispatchResponseInPlace", () => {
     expect(hso?.additionalContext).not.toBe(DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT)
   })
 
-  test.each([
-    "Stop",
-    "SubagentStop",
-  ])("%s enforces one conclusion across conflicting fields", (event) => {
-    const response = {
-      decision: "block",
-      reason: "Validation failed in app.ts.\n1. Fix app.ts.\n2. Run a long checklist.",
-      stopReason: "Ignore this secondary issue.",
-      systemMessage: "Diagnostic text. ".repeat(500),
+  test.each(["Stop", "SubagentStop"])(
+    "%s enforces one conclusion across conflicting fields",
+    (event) => {
+      const response = {
+        decision: "block",
+        reason: "Validation failed in app.ts.\n1. Fix app.ts.\n2. Run a long checklist.",
+        stopReason: "Ignore this secondary issue.",
+        systemMessage: "Diagnostic text. ".repeat(500),
+      }
+      normalizeStopDispatchResponseInPlace(response, event)
+      const conclusion = "Validation failed in app.ts.\nFix app.ts."
+      expect(response.reason).toBe(conclusion)
+      expect(response.systemMessage).toBe(conclusion)
+      expect(response.stopReason).toBe(conclusion)
+      expect(stopHookOutputSchema.safeParse(response).success).toBe(true)
     }
-    normalizeStopDispatchResponseInPlace(response, event)
-    const conclusion = "Validation failed in app.ts.\nFix app.ts."
-    expect(response.reason).toBe(conclusion)
-    expect(response.systemMessage).toBe(conclusion)
-    expect(response.stopReason).toBe(conclusion)
-    expect(stopHookOutputSchema.safeParse(response).success).toBe(true)
-  })
+  )
 
   test("an oversized advisory stays non-blocking", () => {
     const response = { systemMessage: "This is a long message. ".repeat(100) }

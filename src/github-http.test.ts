@@ -116,33 +116,34 @@ function interruptedErrorResponse(status: number, headers?: HeadersInit) {
   return new Response(body, { status, headers })
 }
 
-test.each([
-  401, 403, 407, 451,
-])("HTTP %i remains a denial if its error body times out", async (status) => {
-  restoreFetch = installGithubFetchFixture(undefined, undefined, () =>
-    interruptedErrorResponse(status)
-  )
-  const check = () =>
-    createGithubIdentityProbe()(["gh", "api", "--hostname", "github.com", "user"], {
-      cwd: import.meta.dir,
-      env: { GH_TOKEN: credentials.token },
-    })
-  for (let i = 0; i < 2; i++) {
-    if (status === 407) {
-      await expect(check()).rejects.toMatchObject({
-        name: GithubNetworkError.name,
-        kind: "authentication",
+test.each([401, 403, 407, 451])(
+  "HTTP %i remains a denial if its error body times out",
+  async (status) => {
+    restoreFetch = installGithubFetchFixture(undefined, undefined, () =>
+      interruptedErrorResponse(status)
+    )
+    const check = () =>
+      createGithubIdentityProbe()(["gh", "api", "--hostname", "github.com", "user"], {
+        cwd: import.meta.dir,
+        env: { GH_TOKEN: credentials.token },
       })
-      continue
+    for (let i = 0; i < 2; i++) {
+      if (status === 407) {
+        await expect(check()).rejects.toMatchObject({
+          name: GithubNetworkError.name,
+          kind: "authentication",
+        })
+        continue
+      }
+      expect(await check()).toMatchObject({
+        exitCode: 1,
+        timedOut: false,
+        stderr: expect.stringContaining(`HTTP ${status}`),
+      })
     }
-    expect(await check()).toMatchObject({
-      exitCode: 1,
-      timedOut: false,
-      stderr: expect.stringContaining(`HTTP ${status}`),
-    })
+    expect(getGhCallWindowStats().incident).toBeUndefined()
   }
-  expect(getGhCallWindowStats().incident).toBeUndefined()
-})
+)
 
 test("a 403 with Retry-After retains its cooldown when its error body times out", async () => {
   restoreFetch = installGithubFetchFixture(undefined, undefined, () =>

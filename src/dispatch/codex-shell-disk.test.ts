@@ -141,13 +141,17 @@ for (const shell of [Bun.which("bash"), Bun.which("zsh")]) {
     "git push origin main",
     "pnpm run custom",
     "pnpm cache prune && pnpm build",
-  ])(`${shell} blocks the full Codex launch on low disk: %s`, async (command) => {
-    const run = await shellProbe(shell)
-    const result = await run(command)
-    expect(result.exitCode, result.stderr).toBe(1)
-    expect(result.stdout).toBe("")
-    expect(result.stderr).toContain("5 GiB")
-  }, 30000)
+  ])(
+    `${shell} blocks the full Codex launch on low disk: %s`,
+    async (command) => {
+      const run = await shellProbe(shell)
+      const result = await run(command)
+      expect(result.exitCode, result.stderr).toBe(1)
+      expect(result.stdout).toBe("")
+      expect(result.stderr).toContain("5 GiB")
+    },
+    30000
+  )
 
   test(`${shell} rechecks the disk for chained work and nested volumes`, async () => {
     const run = await shellProbe(shell)

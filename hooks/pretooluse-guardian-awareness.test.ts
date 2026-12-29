@@ -103,20 +103,17 @@ describe("pretooluse-guardian-awareness", () => {
 })
 
 describe("git-sandbox-enforcement setting", () => {
-  test.each([
-    "not-attempted",
-    "succeeded",
-    "failed",
-    "unknown",
-    "permission-failed",
-  ] as const)("skips Git retry enforcement when disabled with %s evidence", async (evidence) => {
-    const specific = getHookSpecificOutput(
-      await evaluate(evidence, "git add -- src/app.ts", 0, false)
-    )
-    expect(specific?.permissionDecision).toBe("allow")
-    expect(specific?.permissionDecisionReason).toBe("")
-    expect(specific?.additionalContext).toBeUndefined()
-  })
+  test.each(["not-attempted", "succeeded", "failed", "unknown", "permission-failed"] as const)(
+    "skips Git retry enforcement when disabled with %s evidence",
+    async (evidence) => {
+      const specific = getHookSpecificOutput(
+        await evaluate(evidence, "git add -- src/app.ts", 0, false)
+      )
+      expect(specific?.permissionDecision).toBe("allow")
+      expect(specific?.permissionDecisionReason).toBe("")
+      expect(specific?.additionalContext).toBeUndefined()
+    }
+  )
 
   test.each([
     "git push origin main",

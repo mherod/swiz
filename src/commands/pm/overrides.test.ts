@@ -98,5 +98,6 @@ describe("pnpm override selectors", () => {
   ])("rejects unsupported selector %s", (selector) =>
     expect(() => readOverrides({ [selector]: "1.0.0" })).toThrow(
       "Unsupported pnpm override selector"
-    ))
+    )
+  )
 })

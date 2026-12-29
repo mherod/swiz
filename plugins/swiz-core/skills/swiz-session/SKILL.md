@@ -1,4 +1,5 @@
 ---
+
 name: swiz-session
 description: Run `swiz session` in Claude Code or Codex
 argument-hint: "[arguments]"
@@ -11,6 +12,7 @@ Run the swiz `session` command to discover recently modified session transcripts
 > **Note on Session Identity & FileOwnership**: `swiz session` discovers sessions heuristically by finding the most recently modified transcript file on disk for the project. In multi-agent environments with concurrent sessions, it will return the newest transcript regardless of which agent process invokes it. For coordination tools like `FileOwnership`, do not rely on `swiz session`; pass your runtime's actual `session_id` provided by your agent environment/hooks.
 
 Rules:
+
 - If no arguments were requested, run `swiz session`.
 - If arguments were requested, run `swiz session <arguments>`.
 - Summarize key output and report any errors clearly.

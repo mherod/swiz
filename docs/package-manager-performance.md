@@ -13,17 +13,17 @@ lifecycle scripts. Setup, deletion before clean reinstalls, and subsequent disk
 measurement are excluded. Warm, changed-output, and clean results are medians
 of three paired samples; cold results are one sample per manager.
 
-| Scenario | Swiz | pnpm |
-| --- | ---: | ---: |
-| Empty package caches and no installed tree | 249.993 s | 194.590 s |
-| Unchanged installed tree and warm caches | 23.192 s | 17.180 s |
-| Two local packages' selected outputs changed | 21.488 s | 15.524 s |
-| Deleted installed tree, caches retained | **37.812 s** | **37.677 s** |
+| Scenario                                     |         Swiz |         pnpm |
+| -------------------------------------------- | -----------: | -----------: |
+| Empty package caches and no installed tree   |    249.993 s |    194.590 s |
+| Unchanged installed tree and warm caches     |     23.192 s |     17.180 s |
+| Two local packages' selected outputs changed |     21.488 s |     15.524 s |
+| Deleted installed tree, caches retained      | **37.812 s** | **37.677 s** |
 
-| Scenario | Swiz samples | pnpm samples |
-| --- | --- | --- |
-| Unchanged | 25.806, 23.192, 16.232 s | 18.121, 17.180, 15.937 s |
-| Changed outputs | 21.488, 22.232, 18.676 s | 16.678, 15.524, 14.424 s |
+| Scenario               | Swiz samples             | pnpm samples             |
+| ---------------------- | ------------------------ | ------------------------ |
+| Unchanged              | 25.806, 23.192, 16.232 s | 18.121, 17.180, 15.937 s |
+| Changed outputs        | 21.488, 22.232, 18.676 s | 16.678, 15.524, 14.424 s |
 | Clean cached reinstall | 68.628, 37.812, 32.230 s | 37.677, 40.094, 31.125 s |
 
 The clean cached medians differ by 0.135 seconds. The Swiz range of
@@ -120,14 +120,14 @@ additional output. They include all 48 importer `node_modules` directories and
 dedicated package and auxiliary caches, excluding source, Git metadata, and
 package-manager executables. GiB means 1,048,576 KiB.
 
-| Measurement | Swiz | pnpm |
-| --- | ---: | ---: |
-| Installed tree, allocated blocks (`du -skc`) | 5.142 GiB | 5.147 GiB |
-| Cache, allocated blocks | 5.427 GiB | 8.815 GiB |
-| Installed tree plus cache, allocated blocks | 10.569 GiB | 13.962 GiB |
-| Installed tree, apparent size (`du -A -skc`) | 4.263 GiB | 4.270 GiB |
-| Cache, apparent size | 4.626 GiB | 7.460 GiB |
-| Installed tree plus cache, apparent size | 8.889 GiB | 11.730 GiB |
+| Measurement                                  |       Swiz |       pnpm |
+| -------------------------------------------- | ---------: | ---------: |
+| Installed tree, allocated blocks (`du -skc`) |  5.142 GiB |  5.147 GiB |
+| Cache, allocated blocks                      |  5.427 GiB |  8.815 GiB |
+| Installed tree plus cache, allocated blocks  | 10.569 GiB | 13.962 GiB |
+| Installed tree, apparent size (`du -A -skc`) |  4.263 GiB |  4.270 GiB |
+| Cache, apparent size                         |  4.626 GiB |  7.460 GiB |
+| Installed tree plus cache, apparent size     |  8.889 GiB | 11.730 GiB |
 
 The faster reinstall trades cache space for less repeated decompression and
 file creation: Swiz's earlier compressed-only cache measured 0.980 GiB of

@@ -93,8 +93,8 @@ function collectBlockedIdsFromEntry(line: string, blockedIds: string[]): void {
         message?: { content?: string | unknown[] }
       }
     | undefined
-  if (!entry || entry.type !== "user") return
-  const content = entry?.message?.content
+  if (entry?.type !== "user") return
+  const content = entry.message?.content
   if (!Array.isArray(content)) return
   for (const block of content as ToolResultBlock[]) {
     if (isBlockedToolResult(block)) {

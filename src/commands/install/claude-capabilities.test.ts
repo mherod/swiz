@@ -35,17 +35,16 @@ describe("Claude installation capabilities", () => {
     )
   })
 
-  test.each([
-    { exitCode: 1 },
-    { timedOut: true },
-    { aborted: true },
-  ])("does not trust failed version output %j", async (failure) => {
-    const capabilities = await resolveAgentInstallCapabilities(claude, async () => ({
-      ...result("2.1.332"),
-      ...failure,
-    }))
-    expect(capabilities).toEqual({ preSkillShellCommand: "unknown" })
-  })
+  test.each([{ exitCode: 1 }, { timedOut: true }, { aborted: true }])(
+    "does not trust failed version output %j",
+    async (failure) => {
+      const capabilities = await resolveAgentInstallCapabilities(claude, async () => ({
+        ...result("2.1.332"),
+        ...failure,
+      }))
+      expect(capabilities).toEqual({ preSkillShellCommand: "unknown" })
+    }
+  )
 
   test("missing executable is unknown and explains preservation", async () => {
     const capabilities = await resolveAgentInstallCapabilities(claude, async () => {

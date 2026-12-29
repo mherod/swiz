@@ -1,4 +1,5 @@
 ---
+
 name: swiz-skill
 description: Run `swiz skill` in Claude Code or Codex
 argument-hint: "[arguments]"
@@ -9,6 +10,7 @@ Use the current host's available shell tool. Arguments are the options requested
 Run the swiz `skill` command.
 
 Rules:
+
 - If no arguments were requested, run `swiz skill`.
 - If arguments were requested, run `swiz skill <arguments>`.
 - Summarize key output and report any errors clearly.

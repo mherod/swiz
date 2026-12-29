@@ -413,22 +413,19 @@ describe("pretooluse-low-disk-space", () => {
       })
     })
 
-    test.each([
-      "pnpm dev",
-      "pnpm build",
-      "pnpm typecheck",
-      "pnpm lint",
-      "pnpm link",
-    ])("denies %s when only 2 GiB is available", async (command) => {
-      const result = await evaluateWithDisk(command, LOW_DISK_BYTES)
-      const hso = "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined
-      expect(hso?.permissionDecision).toBe("deny")
-      expect(hso?.permissionDecisionReason).toContain("2048 MiB (2.00 GiB)")
-      expect(hso?.permissionDecisionReason).toContain("5 GiB (5120 MiB) minimum")
-      expect(hso?.permissionDecisionReason).toContain(
-        `Re-run \`${command}\` once at least 5 GiB is free.`
-      )
-    })
+    test.each(["pnpm dev", "pnpm build", "pnpm typecheck", "pnpm lint", "pnpm link"])(
+      "denies %s when only 2 GiB is available",
+      async (command) => {
+        const result = await evaluateWithDisk(command, LOW_DISK_BYTES)
+        const hso = "hookSpecificOutput" in result ? result.hookSpecificOutput : undefined
+        expect(hso?.permissionDecision).toBe("deny")
+        expect(hso?.permissionDecisionReason).toContain("2048 MiB (2.00 GiB)")
+        expect(hso?.permissionDecisionReason).toContain("5 GiB (5120 MiB) minimum")
+        expect(hso?.permissionDecisionReason).toContain(
+          `Re-run \`${command}\` once at least 5 GiB is free.`
+        )
+      }
+    )
 
     test("suggests cleanup candidates for the affected filesystem", async () => {
       const result = await evaluateWithDisk("pnpm build", LOW_DISK_BYTES)
@@ -518,17 +515,17 @@ describe("pretooluse-low-disk-space", () => {
       expect(noRam).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
     })
 
-    test.each([
-      "cd /volume && bun run build",
-      "pnpm --dir=/volume build",
-    ])("checks target volume for %s", async (command) => {
-      const result = await evaluateLowDiskSpace(
-        shellInput(command),
-        (dir) => Promise.resolve(dir === "/volume" ? LOW_DISK_BYTES : REQUIRED_DISK_BYTES),
-        enoughMemory
-      )
-      expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
-    })
+    test.each(["cd /volume && bun run build", "pnpm --dir=/volume build"])(
+      "checks target volume for %s",
+      async (command) => {
+        const result = await evaluateLowDiskSpace(
+          shellInput(command),
+          (dir) => Promise.resolve(dir === "/volume" ? LOW_DISK_BYTES : REQUIRED_DISK_BYTES),
+          enoughMemory
+        )
+        expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
+      }
+    )
 
     test.each([
       emptyTrash,
@@ -562,34 +559,34 @@ describe("pretooluse-low-disk-space", () => {
       expect(called).toBe(false)
     })
 
-    test.each([
-      "exec",
-      "functions.exec",
-    ])("checks each literal %s invocation on its volume", async (tool_name) => {
-      const calls: string[] = []
-      const result = await evaluateLowDiskSpace(
-        {
-          tool_name,
-          cwd: "/workspace",
-          tool_input: {
-            code: [
-              'const example = "pnpm build"',
-              'await tools.exec_command({ cmd: "pnpm lint", workdir: "app" })',
-              'await tools.exec_command({ cmd: "pnpm exec lint-staged", workdir: "/volume/ui" })',
-            ].join("\n"),
+    test.each(["exec", "functions.exec"])(
+      "checks each literal %s invocation on its volume",
+      async (tool_name) => {
+        const calls: string[] = []
+        const result = await evaluateLowDiskSpace(
+          {
+            tool_name,
+            cwd: "/workspace",
+            tool_input: {
+              code: [
+                'const example = "pnpm build"',
+                'await tools.exec_command({ cmd: "pnpm lint", workdir: "app" })',
+                'await tools.exec_command({ cmd: "pnpm exec lint-staged", workdir: "/volume/ui" })',
+              ].join("\n"),
+            },
           },
-        },
-        (dir) => {
-          calls.push(dir)
-          return Promise.resolve(
-            dir === "/volume/ui" ? REQUIRED_DISK_BYTES - 1 : REQUIRED_DISK_BYTES
-          )
-        },
-        enoughMemory
-      )
-      expect(calls).toEqual(["/workspace/app", "/volume/ui"])
-      expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
-    })
+          (dir) => {
+            calls.push(dir)
+            return Promise.resolve(
+              dir === "/volume/ui" ? REQUIRED_DISK_BYTES - 1 : REQUIRED_DISK_BYTES
+            )
+          },
+          enoughMemory
+        )
+        expect(calls).toEqual(["/workspace/app", "/volume/ui"])
+        expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
+      }
+    )
 
     test("enforces across cross-agent shell tool aliases", async () => {
       for (const toolName of [

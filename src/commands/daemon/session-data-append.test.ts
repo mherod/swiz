@@ -165,26 +165,29 @@ for (const format of ["jsonl", "cursor-agent-jsonl", "codex-jsonl"] as const) {
     ["🌍", 1],
     ["🌍", 2],
     ["🌍", 3],
-  ] as const)(`${format} preserves a cold UTF-8 split inside %s at byte %i`, async (character, split) => {
-    const record = toolLine(`${character}.ts`, format === "codex-jsonl")
-    const bytes = new TextEncoder().encode(record)
-    const at = bytes.indexOf(new TextEncoder().encode(character)[0]!) + split
-    const session = { ...(await fixture("")), format }
-    await Bun.write(session.path, bytes.slice(0, at))
-    const { cache, reads } = measuredCache()
-    expect((await cache.get(session))?.toolStats).toEqual([])
-    await appendFile(session.path, bytes.slice(at))
-    reads.length = 0
-    const provisional = await cache.get(session)
-    expect(reads).toEqual([[at, bytes.length]])
-    expect(provisional?.messages[0]?.toolCalls?.[0]?.detail).toContain(`${character}.ts`)
-    expect(provisional?.toolStats).toEqual([{ name: "Read", count: 1 }])
-    await appendFile(session.path, `\n${usage(10)}\n`)
-    const complete = await cache.get(session)
-    expect(publicView(complete)).toEqual(publicView(await new SessionDataCache().get(session)))
-    expect(complete?.toolStats).toEqual([{ name: "Read", count: 1 }])
-    expect(await cache.get(session)).toBe(complete)
-  })
+  ] as const)(
+    `${format} preserves a cold UTF-8 split inside %s at byte %i`,
+    async (character, split) => {
+      const record = toolLine(`${character}.ts`, format === "codex-jsonl")
+      const bytes = new TextEncoder().encode(record)
+      const at = bytes.indexOf(new TextEncoder().encode(character)[0]!) + split
+      const session = { ...(await fixture("")), format }
+      await Bun.write(session.path, bytes.slice(0, at))
+      const { cache, reads } = measuredCache()
+      expect((await cache.get(session))?.toolStats).toEqual([])
+      await appendFile(session.path, bytes.slice(at))
+      reads.length = 0
+      const provisional = await cache.get(session)
+      expect(reads).toEqual([[at, bytes.length]])
+      expect(provisional?.messages[0]?.toolCalls?.[0]?.detail).toContain(`${character}.ts`)
+      expect(provisional?.toolStats).toEqual([{ name: "Read", count: 1 }])
+      await appendFile(session.path, `\n${usage(10)}\n`)
+      const complete = await cache.get(session)
+      expect(publicView(complete)).toEqual(publicView(await new SessionDataCache().get(session)))
+      expect(complete?.toolStats).toEqual([{ name: "Read", count: 1 }])
+      expect(await cache.get(session)).toBe(complete)
+    }
+  )
 }
 
 test("window rollover removes old messages, tool counts and token-rate baseline", async () => {

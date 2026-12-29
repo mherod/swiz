@@ -100,23 +100,23 @@ async function cleanWithTrash(
 }
 
 describe("Codex session cleanup", () => {
-  test.each([
-    { args: [] },
-    { args: ["--older-than=1h"] },
-  ])("removes eligible archived codex chats regardless of age window with %j", async ({ args }) => {
-    const home = await tmp.create()
-    const old = await rollout(home, true, OLD)
-    const young = await rollout(home, true, NOW - 36 * HOUR_MS)
-    const unarchived = await rollout(home, false, NOW - 60 * 24 * HOUR_MS)
-    const task = await oldTask(home, unarchived.id)
+  test.each([{ args: [] }, { args: ["--older-than=1h"] }])(
+    "removes eligible archived codex chats regardless of age window with %j",
+    async ({ args }) => {
+      const home = await tmp.create()
+      const old = await rollout(home, true, OLD)
+      const young = await rollout(home, true, NOW - 36 * HOUR_MS)
+      const unarchived = await rollout(home, false, NOW - 60 * 24 * HOUR_MS)
+      const task = await oldTask(home, unarchived.id)
 
-    const result = await clean(home, [...args, "--skip-trash", "--task-older-than=1h"])
-    expect(result.exitCode).toBe(0)
-    expect(await Bun.file(old.path).exists()).toBe(false)
-    expect(await Bun.file(young.path).exists()).toBe(false)
-    expect(await Bun.file(unarchived.path).text()).toBe(unarchived.original)
-    expect(await Bun.file(task).exists()).toBe(true)
-  })
+      const result = await clean(home, [...args, "--skip-trash", "--task-older-than=1h"])
+      expect(result.exitCode).toBe(0)
+      expect(await Bun.file(old.path).exists()).toBe(false)
+      expect(await Bun.file(young.path).exists()).toBe(false)
+      expect(await Bun.file(unarchived.path).text()).toBe(unarchived.original)
+      expect(await Bun.file(task).exists()).toBe(true)
+    }
+  )
 
   test("removes all archived chats even with longer --older-than without touching unarchived sessions", async () => {
     const home = await tmp.create()

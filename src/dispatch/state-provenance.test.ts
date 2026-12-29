@@ -177,38 +177,38 @@ test("lifecycle transitions persist their originating session", async () => {
   expect((await readStateData(cwd))?.stateHistory.at(-1)).toMatchObject({ sessionId: "session-A" })
 })
 
-test.each([
-  "session-A",
-  undefined,
-])("peer gate attributes persisted transitions (%s)", async (sessionId) => {
-  const cwd = await create()
-  await Bun.write(
-    join(cwd, ".swiz/state.json"),
-    JSON.stringify({
-      state: "planning",
-      stateHistory: [{ from: "developing", to: "planning", timestamp, sessionId }],
+test.each(["session-A", undefined])(
+  "peer gate attributes persisted transitions (%s)",
+  async (sessionId) => {
+    const cwd = await create()
+    await Bun.write(
+      join(cwd, ".swiz/state.json"),
+      JSON.stringify({
+        state: "planning",
+        stateHistory: [{ from: "developing", to: "planning", timestamp, sessionId }],
+      })
+    )
+    const { response } = await executeDispatch({
+      canonicalEvent: "preToolUse",
+      hookEventName: "PreToolUse",
+      daemonContext: true,
+      payloadStr: JSON.stringify({
+        cwd,
+        session_id: "session-B",
+        tool_name: "Edit",
+        tool_input: { file_path: "src/file.ts" },
+      }),
+      settingsHomeOverride: await create(),
+      manifestProvider: async () => [
+        { event: "preToolUse", matcher: "Edit", hooks: [{ hook: tsGate }] },
+      ],
+      repositoryCapabilityProvider: async () => capability(cwd),
+      replayPendingMutations: async () => {},
     })
-  )
-  const { response } = await executeDispatch({
-    canonicalEvent: "preToolUse",
-    hookEventName: "PreToolUse",
-    daemonContext: true,
-    payloadStr: JSON.stringify({
-      cwd,
-      session_id: "session-B",
-      tool_name: "Edit",
-      tool_input: { file_path: "src/file.ts" },
-    }),
-    settingsHomeOverride: await create(),
-    manifestProvider: async () => [
-      { event: "preToolUse", matcher: "Edit", hooks: [{ hook: tsGate }] },
-    ],
-    repositoryCapabilityProvider: async () => capability(cwd),
-    replayPendingMutations: async () => {},
-  })
-  const context = JSON.stringify(response)
-  expect(context).toContain("Current state")
-  expect(context).toContain(sessionId ?? "source unknown")
-  expect(context).toContain("developing → planning")
-  expect(context).toContain(timestamp)
-})
+    const context = JSON.stringify(response)
+    expect(context).toContain("Current state")
+    expect(context).toContain(sessionId ?? "source unknown")
+    expect(context).toContain("developing → planning")
+    expect(context).toContain(timestamp)
+  }
+)

@@ -44,7 +44,7 @@ export class FakeTranscriptWorker extends EventEmitter {
   }
   initialize(): void {
     const init = this.sent.find((msg) => msg.type === "init")
-    if (!init || init.type !== "init") throw new Error("Missing init request")
+    if (init?.type !== "init") throw new Error("Missing init request")
     this.reply({ type: "initialized", id: init.id })
   }
 }

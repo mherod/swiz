@@ -217,30 +217,30 @@ describe("detached HEAD tool context", () => {
     expect(context).not.toMatch(/set an upstream|commit directly|git switch -c|push directly/)
   })
 
-  test.each([
-    "(detached)",
-    "detached@c0ffee0",
-  ])("handles %s without branch directives", (branch) => {
-    const status = {
-      branch,
-      total: 1,
-      modified: 1,
-      added: 0,
-      deleted: 0,
-      untracked: 0,
-      lines: ["work"],
-      ahead: 0,
-      behind: 0,
-      upstream: null,
-      upstreamGone: false,
+  test.each(["(detached)", "detached@c0ffee0"])(
+    "handles %s without branch directives",
+    (branch) => {
+      const status = {
+        branch,
+        total: 1,
+        modified: 1,
+        added: 0,
+        deleted: 0,
+        untracked: 0,
+        lines: ["work"],
+        ahead: 0,
+        behind: 0,
+        upstream: null,
+        upstreamGone: false,
+      }
+      const settings = { collaborationMode: "solo", trunkMode: true, strictNoDirectMain: false }
+      for (const context of [
+        buildGitContextLine(status, settings),
+        buildBranchStateSystemMessage(status, settings),
+      ]) {
+        expect(context).toContain("branch or tag")
+        expect(context).not.toMatch(/set an upstream|commit .*directly|git switch -c|push directly/)
+      }
     }
-    const settings = { collaborationMode: "solo", trunkMode: true, strictNoDirectMain: false }
-    for (const context of [
-      buildGitContextLine(status, settings),
-      buildBranchStateSystemMessage(status, settings),
-    ]) {
-      expect(context).toContain("branch or tag")
-      expect(context).not.toMatch(/set an upstream|commit .*directly|git switch -c|push directly/)
-    }
-  })
+  )
 })

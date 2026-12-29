@@ -195,15 +195,16 @@ describe("what does not lift a Stop block", () => {
     })
   })
 
-  test.each([
-    "stop-secret-scanner",
-    "stop-workflow-permissions",
-    "my-plugin-hook",
-  ])("%s cannot be reported away and does not offer it", async (hook) => {
-    const response = await stop(bash(FILE_ISSUE.replace(HOOK, hook)), { hooks: { [hook]: BLOCK } })
-    expect(response.decision).toBe("block")
-    expect(response.reason).not.toContain("mherod/swiz")
-  })
+  test.each(["stop-secret-scanner", "stop-workflow-permissions", "my-plugin-hook"])(
+    "%s cannot be reported away and does not offer it",
+    async (hook) => {
+      const response = await stop(bash(FILE_ISSUE.replace(HOOK, hook)), {
+        hooks: { [hook]: BLOCK },
+      })
+      expect(response.decision).toBe("block")
+      expect(response.reason).not.toContain("mherod/swiz")
+    }
+  )
 
   test("nothing is offered where a filing could never be seen", async () => {
     const responses = [

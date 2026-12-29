@@ -158,52 +158,53 @@ test("reports an unavailable lsof executable", async () => {
   ).rejects.toThrow("Cannot discover TCP listeners on port 1234: Executable not found: lsof")
 })
 
-test.each(["denied", "timeout"])("CLI fails when listener discovery is %s", async (scenario) => {
-  const cwd = await temporary.create()
-  const lsof = join(cwd, "lsof")
-  await Bun.write(
-    lsof,
-    scenario === "denied"
-      ? '#!/bin/sh\nprintf "permission denied\\n" >&2\nexit 1\n'
-      : "#!/bin/sh\nexec /bin/sleep 10\n"
-  )
-  chmodSync(lsof, 0o755)
-  const proc = Bun.spawn([process.execPath, indexPath, "daemon", "--restart", "--port", "1234"], {
-    cwd,
-    env: {
-      ...process.env,
-      HOME: cwd,
-      PATH: `${cwd}:${process.env.PATH}`,
-      SWIZ_DIRECT: "1",
-      AI_TEST_NO_BACKEND: "1",
-    },
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: 8000,
-  })
-  const [stdout, stderr] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ])
-  expect(await proc.exited).toBe(1)
-  expect(stdout).toBe("")
-  expect(stderr).toContain("Cannot discover TCP listeners on port 1234")
-  expect(stderr).toContain(scenario === "denied" ? "permission denied" : "lsof exited")
-}, 10_000)
-
-test.each([
-  0,
-  -1,
-  65536,
-  1.5,
-  Number.NaN,
-])("rejects invalid port %s before querying", async (port) => {
-  await expect(
-    listDaemonPids(port, async () => {
-      throw new Error("must not query")
+test.each(["denied", "timeout"])(
+  "CLI fails when listener discovery is %s",
+  async (scenario) => {
+    const cwd = await temporary.create()
+    const lsof = join(cwd, "lsof")
+    await Bun.write(
+      lsof,
+      scenario === "denied"
+        ? '#!/bin/sh\nprintf "permission denied\\n" >&2\nexit 1\n'
+        : "#!/bin/sh\nexec /bin/sleep 10\n"
+    )
+    chmodSync(lsof, 0o755)
+    const proc = Bun.spawn([process.execPath, indexPath, "daemon", "--restart", "--port", "1234"], {
+      cwd,
+      env: {
+        ...process.env,
+        HOME: cwd,
+        PATH: `${cwd}:${process.env.PATH}`,
+        SWIZ_DIRECT: "1",
+        AI_TEST_NO_BACKEND: "1",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 8000,
     })
-  ).rejects.toThrow("Invalid TCP listener port")
-})
+    const [stdout, stderr] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ])
+    expect(await proc.exited).toBe(1)
+    expect(stdout).toBe("")
+    expect(stderr).toContain("Cannot discover TCP listeners on port 1234")
+    expect(stderr).toContain(scenario === "denied" ? "permission denied" : "lsof exited")
+  },
+  10_000
+)
+
+test.each([0, -1, 65536, 1.5, Number.NaN])(
+  "rejects invalid port %s before querying",
+  async (port) => {
+    await expect(
+      listDaemonPids(port, async () => {
+        throw new Error("must not query")
+      })
+    ).rejects.toThrow("Invalid TCP listener port")
+  }
+)
 
 test("uses fresh listener identities and excludes self during forced retry", async () => {
   let queries = 0
@@ -352,17 +353,16 @@ test.each(["missing", "stopped"])("starts an installed %s job", async (kind) => 
   )
 })
 
-test.each([
-  "print",
-  "kickstart",
-  "bootstrap",
-])("preserves %s failure diagnostics without falling back", async (action) => {
-  const f = await fixture()
-  f.state.loaded = action !== "bootstrap"
-  f.state.failure = action
-  await expect(restartDaemon(1234, 999, f.options)).rejects.toThrow("Operation not permitted")
-  expect(f.commands.at(-1)?.[1]).toBe(action)
-})
+test.each(["print", "kickstart", "bootstrap"])(
+  "preserves %s failure diagnostics without falling back",
+  async (action) => {
+    const f = await fixture()
+    f.state.loaded = action !== "bootstrap"
+    f.state.failure = action
+    await expect(restartDaemon(1234, 999, f.options)).rejects.toThrow("Operation not permitted")
+    expect(f.commands.at(-1)?.[1]).toBe(action)
+  }
+)
 
 test("does not mistake a missing GUI domain for a missing service", async () => {
   const f = await fixture()
@@ -379,31 +379,30 @@ test("rejects a successful kickstart that leaves the original process running", 
   await expect(restartDaemon(1234, 999, f.options)).rejects.toThrow("did not replace PID 101")
 })
 
-test.each([
-  "wrong PID",
-  "missing PID",
-  "HTTP failure",
-  "connection failure",
-  "timeout",
-])("bounds health verification for %s", async (kind) => {
-  const f = await fixture()
-  f.options.timeoutMs = 30
-  f.options.fetchHealth = async (_url, init) => {
-    if (kind === "connection failure") throw new Error("connection refused")
-    if (kind === "timeout")
-      return new Promise((_resolve, reject) => {
-        init.signal!.addEventListener("abort", () => reject(new Error("probe timed out")), {
-          once: true,
+test.each(["wrong PID", "missing PID", "HTTP failure", "connection failure", "timeout"])(
+  "bounds health verification for %s",
+  async (kind) => {
+    const f = await fixture()
+    f.options.timeoutMs = 30
+    f.options.fetchHealth = async (_url, init) => {
+      if (kind === "connection failure") throw new Error("connection refused")
+      if (kind === "timeout")
+        return new Promise((_resolve, reject) => {
+          init.signal!.addEventListener("abort", () => reject(new Error("probe timed out")), {
+            once: true,
+          })
         })
+      return new Response("ok", {
+        status: kind === "HTTP failure" ? 503 : 200,
+        headers:
+          kind === "missing PID"
+            ? {}
+            : { "x-swiz-daemon-pid": kind === "wrong PID" ? "101" : "202" },
       })
-    return new Response("ok", {
-      status: kind === "HTTP failure" ? 503 : 200,
-      headers:
-        kind === "missing PID" ? {} : { "x-swiz-daemon-pid": kind === "wrong PID" ? "101" : "202" },
-    })
+    }
+    await expect(restartDaemon(1234, 999, f.options)).rejects.toThrow("Timed out waiting")
   }
-  await expect(restartDaemon(1234, 999, f.options)).rejects.toThrow("Timed out waiting")
-})
+)
 
 test("reports a replacement that crashes during startup", async () => {
   const f = await fixture()
@@ -453,20 +452,17 @@ test("preserves port fallback when no LaunchAgent plist is installed", async () 
   )
 })
 
-test.each([
-  "success",
-  "denied",
-  "unchanged",
-  "unhealthy",
-])("CLI verifies a GUI job invisible to legacy list: %s", async (scenario) => {
-  const cwd = await temporary.create()
-  const commandLog = join(cwd, "commands.log")
-  const replacement = join(cwd, "replacement")
-  await Bun.write(join(cwd, "Library/LaunchAgents/com.swiz.daemon.plist"), "fixture")
-  const launchctl = join(cwd, "launchctl")
-  await Bun.write(
-    launchctl,
-    `#!/bin/sh
+test.each(["success", "denied", "unchanged", "unhealthy"])(
+  "CLI verifies a GUI job invisible to legacy list: %s",
+  async (scenario) => {
+    const cwd = await temporary.create()
+    const commandLog = join(cwd, "commands.log")
+    const replacement = join(cwd, "replacement")
+    await Bun.write(join(cwd, "Library/LaunchAgents/com.swiz.daemon.plist"), "fixture")
+    const launchctl = join(cwd, "launchctl")
+    await Bun.write(
+      launchctl,
+      `#!/bin/sh
 printf '%s\\n' "$*" >> "$HOME/commands.log"
 case "$1" in
   list) exit 1 ;;
@@ -483,65 +479,67 @@ case "$1" in
   *) exit 90 ;;
 esac
 `
-  )
-  chmodSync(launchctl, 0o755)
-  let probes = 0
-  const server = Bun.serve({
-    port: 0,
-    async fetch() {
-      probes++
-      const ready = scenario !== "unhealthy" && (await Bun.file(replacement).exists())
-      return new Response("ok", {
-        status: ready ? 200 : 503,
-        headers: { "x-swiz-daemon-pid": "202" },
-      })
-    },
-  })
-  try {
-    const proc = Bun.spawn(
-      [process.execPath, indexPath, "daemon", "--restart", "--port", String(server.port)],
-      {
-        cwd,
-        env: {
-          ...process.env,
-          HOME: cwd,
-          PATH: `${cwd}:${process.env.PATH}`,
-          SWIZ_DIRECT: "1",
-          AI_TEST_NO_BACKEND: "1",
-          RESTART_SCENARIO: scenario,
-          SWIZ_DAEMON_RESTART_TIMEOUT_MS: "1000",
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 15000,
-      }
     )
-    const [stdout, stderr] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ])
-    const exitCode = await proc.exited
-    if (scenario === "success") {
-      expect(exitCode).toBe(0)
-      expect(stderr).toBe("")
-      expect(stdout).toContain("reloaded via launchctl")
-      expect(await Bun.file(commandLog).text()).toContain(
-        `kickstart -k -p gui/${process.getuid?.()}/com.swiz.daemon`
+    chmodSync(launchctl, 0o755)
+    let probes = 0
+    const server = Bun.serve({
+      port: 0,
+      async fetch() {
+        probes++
+        const ready = scenario !== "unhealthy" && (await Bun.file(replacement).exists())
+        return new Response("ok", {
+          status: ready ? 200 : 503,
+          headers: { "x-swiz-daemon-pid": "202" },
+        })
+      },
+    })
+    try {
+      const proc = Bun.spawn(
+        [process.execPath, indexPath, "daemon", "--restart", "--port", String(server.port)],
+        {
+          cwd,
+          env: {
+            ...process.env,
+            HOME: cwd,
+            PATH: `${cwd}:${process.env.PATH}`,
+            SWIZ_DIRECT: "1",
+            AI_TEST_NO_BACKEND: "1",
+            RESTART_SCENARIO: scenario,
+            SWIZ_DAEMON_RESTART_TIMEOUT_MS: "1000",
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 15000,
+        }
       )
-      expect(probes).toBeGreaterThan(0)
-    } else {
-      expect(exitCode).toBe(1)
-      expect(stdout).not.toContain("via launchctl")
-      expect(stderr).toContain(
-        scenario === "denied"
-          ? "Operation not permitted"
-          : scenario === "unchanged"
-            ? "did not replace PID"
-            : "Timed out waiting"
-      )
+      const [stdout, stderr] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ])
+      const exitCode = await proc.exited
+      if (scenario === "success") {
+        expect(exitCode).toBe(0)
+        expect(stderr).toBe("")
+        expect(stdout).toContain("reloaded via launchctl")
+        expect(await Bun.file(commandLog).text()).toContain(
+          `kickstart -k -p gui/${process.getuid?.()}/com.swiz.daemon`
+        )
+        expect(probes).toBeGreaterThan(0)
+      } else {
+        expect(exitCode).toBe(1)
+        expect(stdout).not.toContain("via launchctl")
+        expect(stderr).toContain(
+          scenario === "denied"
+            ? "Operation not permitted"
+            : scenario === "unchanged"
+              ? "did not replace PID"
+              : "Timed out waiting"
+        )
+      }
+      expect(await Bun.file(commandLog).text()).not.toMatch(/^(list|load|unload) /m)
+    } finally {
+      await server.stop(true)
     }
-    expect(await Bun.file(commandLog).text()).not.toMatch(/^(list|load|unload) /m)
-  } finally {
-    await server.stop(true)
-  }
-}, 20_000)
+  },
+  20_000
+)

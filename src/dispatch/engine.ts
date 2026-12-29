@@ -55,14 +55,14 @@ import {
 
 const LOG_PATH = swizDispatchLogPath()
 
-// Re-export for barrel (index.ts) and downstream consumers.
-export { classifyHookOutput, DEFAULT_TIMEOUT }
 export {
   didWriteDispatchResponse,
   markDispatchResponseWritten,
   resetDispatchResponseWriteState,
   writeResponse,
 } from "./cli-output.ts"
+// Re-export for barrel (index.ts) and downstream consumers.
+export { classifyHookOutput, DEFAULT_TIMEOUT }
 
 /** Slow-hook threshold: hooks taking longer than this are flagged in the log.
  *  Configurable via SWIZ_SLOW_HOOK_THRESHOLD_MS env var. Default: 3 seconds. */

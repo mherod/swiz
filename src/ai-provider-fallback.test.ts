@@ -38,26 +38,26 @@ test("does not start providers when already cancelled", async () => {
   expect(calls).toBe(0)
 })
 
-test.each([
-  false,
-  true,
-])("cancellation prevents fallback and late success (throws=%s)", async (throws) => {
-  const controller = new AbortController()
-  const calls: number[] = []
-  await expect(
-    withProviderFallback(
-      [1, 2],
-      async (provider) => {
-        calls.push(provider)
-        controller.abort()
-        if (throws) throw new Error("backend failure")
-        return "late result"
-      },
-      { signal: controller.signal }
-    )
-  ).rejects.toThrow("aborted")
-  expect(calls).toEqual([1])
-})
+test.each([false, true])(
+  "cancellation prevents fallback and late success (throws=%s)",
+  async (throws) => {
+    const controller = new AbortController()
+    const calls: number[] = []
+    await expect(
+      withProviderFallback(
+        [1, 2],
+        async (provider) => {
+          calls.push(provider)
+          controller.abort()
+          if (throws) throw new Error("backend failure")
+          return "late result"
+        },
+        { signal: controller.signal }
+      )
+    ).rejects.toThrow("aborted")
+    expect(calls).toEqual([1])
+  }
+)
 
 test("one timeout cancels the fallback attempt", async () => {
   const calls: number[] = []

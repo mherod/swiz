@@ -90,16 +90,16 @@ describe("scoped native task recovery", () => {
     expect(recovered.stdout).toContain("Native phantom skill task")
   })
 
-  test.each([
-    "--all-sessions",
-    "--recovered",
-  ])("lists recovery with explicit %s scope", async (scope) => {
-    const context = await fixture()
-    const result = await runCommandInProcess(tasksCommand, ["recover", scope], context)
-    expect(result.exitCode).toBe(0)
-    expect(result.stdout).toContain("Native phantom skill task")
-    if (scope === "--recovered") expect(result.stdout).not.toContain("Project MCP queue task")
-  })
+  test.each(["--all-sessions", "--recovered"])(
+    "lists recovery with explicit %s scope",
+    async (scope) => {
+      const context = await fixture()
+      const result = await runCommandInProcess(tasksCommand, ["recover", scope], context)
+      expect(result.exitCode).toBe(0)
+      expect(result.stdout).toContain("Native phantom skill task")
+      if (scope === "--recovered") expect(result.stdout).not.toContain("Project MCP queue task")
+    }
+  )
 
   test("cancels the selected task without changing another session with the same ID", async () => {
     const context = await fixture()
@@ -146,29 +146,28 @@ describe("scoped native task recovery", () => {
     expect((await taskFile(context, otherSession, "99")).status).toBe("pending")
   })
 
-  test.each([
-    "complete",
-    "status",
-    "update",
-  ])("%s rejects an ID found only in another session", async (command) => {
-    const context = await fixture()
-    const change =
-      command === "status"
-        ? ["cancelled"]
-        : command === "update"
-          ? ["--subject", "Recovered task"]
-          : []
-    const result = await runCommandInProcess(
-      tasksCommand,
-      ["recover", command, "99", ...change, "--session", nativeSession],
-      context
-    )
-    expect(result.exitCode).toBe(1)
-    expect(result.stderr).toContain("99")
-    expect(result.stderr).toContain(nativeSession)
-    expect((await taskFile(context, otherSession, "99")).status).toBe("pending")
-    expect(await Bun.file(join(context.tasksDir, nativeSession, "99.json")).exists()).toBe(false)
-  })
+  test.each(["complete", "status", "update"])(
+    "%s rejects an ID found only in another session",
+    async (command) => {
+      const context = await fixture()
+      const change =
+        command === "status"
+          ? ["cancelled"]
+          : command === "update"
+            ? ["--subject", "Recovered task"]
+            : []
+      const result = await runCommandInProcess(
+        tasksCommand,
+        ["recover", command, "99", ...change, "--session", nativeSession],
+        context
+      )
+      expect(result.exitCode).toBe(1)
+      expect(result.stderr).toContain("99")
+      expect(result.stderr).toContain(nativeSession)
+      expect((await taskFile(context, otherSession, "99")).status).toBe("pending")
+      expect(await Bun.file(join(context.tasksDir, nativeSession, "99.json")).exists()).toBe(false)
+    }
+  )
 
   test("rejects a mismatched prefixed ID even when copied into the selected session", async () => {
     const context = await fixture()
@@ -239,24 +238,20 @@ describe("scoped native task recovery", () => {
     expect(result.stderr).toContain("--all-sessions")
   })
 
-  test.each([
-    "create",
-    "adopt",
-    "recover",
-    "TaskCreate",
-    "TaskUpdate",
-    "unknown",
-  ])("rejects recovery command %s", async (command) => {
-    const context = await fixture()
-    const result = await runCommandInProcess(
-      tasksCommand,
-      ["recover", command, "1", "--session", nativeSession],
-      context
-    )
-    expect(result.exitCode).toBe(1)
-    expect(result.stderr).toContain(command)
-    expect((await taskFile(context, nativeSession, "1")).status).toBe("pending")
-  })
+  test.each(["create", "adopt", "recover", "TaskCreate", "TaskUpdate", "unknown"])(
+    "rejects recovery command %s",
+    async (command) => {
+      const context = await fixture()
+      const result = await runCommandInProcess(
+        tasksCommand,
+        ["recover", command, "1", "--session", nativeSession],
+        context
+      )
+      expect(result.exitCode).toBe(1)
+      expect(result.stderr).toContain(command)
+      expect((await taskFile(context, nativeSession, "1")).status).toBe("pending")
+    }
+  )
 
   test("supports complete dry run without changing the task", async () => {
     const context = await fixture()
@@ -344,35 +339,35 @@ describe("scoped native task recovery", () => {
     expect(await Bun.file(join(context.tasksDir, nativeSession, "404.json")).exists()).toBe(false)
   })
 
-  test.each([
-    false,
-    true,
-  ])("requires the exact task file to contain its requested ID: file exists=%s", async (fileExists) => {
-    const context = await fixture()
-    await Bun.write(
-      join(context.tasksDir, nativeSession, "legacy.json"),
-      JSON.stringify(task("7", "Legacy mismatched filename"))
-    )
-    if (fileExists) {
+  test.each([false, true])(
+    "requires the exact task file to contain its requested ID: file exists=%s",
+    async (fileExists) => {
+      const context = await fixture()
       await Bun.write(
-        join(context.tasksDir, nativeSession, "7.json"),
-        JSON.stringify(task("8", "Mismatched embedded ID"))
+        join(context.tasksDir, nativeSession, "legacy.json"),
+        JSON.stringify(task("7", "Legacy mismatched filename"))
       )
+      if (fileExists) {
+        await Bun.write(
+          join(context.tasksDir, nativeSession, "7.json"),
+          JSON.stringify(task("8", "Mismatched embedded ID"))
+        )
+      }
+      const result = await runCommandInProcess(
+        tasksCommand,
+        ["recover", "status", "7", "cancelled", "--session", nativeSession],
+        context
+      )
+      expect(result.exitCode).toBe(1)
+      expect(result.stderr).toContain("matching task file")
+      expect((await taskFile(context, nativeSession, "legacy")).status).toBe("pending")
+      if (fileExists) {
+        expect((await taskFile(context, nativeSession, "7")).id).toBe("8")
+      } else {
+        expect(await Bun.file(join(context.tasksDir, nativeSession, "7.json")).exists()).toBe(false)
+      }
     }
-    const result = await runCommandInProcess(
-      tasksCommand,
-      ["recover", "status", "7", "cancelled", "--session", nativeSession],
-      context
-    )
-    expect(result.exitCode).toBe(1)
-    expect(result.stderr).toContain("matching task file")
-    expect((await taskFile(context, nativeSession, "legacy")).status).toBe("pending")
-    if (fileExists) {
-      expect((await taskFile(context, nativeSession, "7")).id).toBe("8")
-    } else {
-      expect(await Bun.file(join(context.tasksDir, nativeSession, "7.json")).exists()).toBe(false)
-    }
-  })
+  )
 
   test.each([
     { label: "empty ID", id: "" },

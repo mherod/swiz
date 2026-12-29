@@ -93,23 +93,24 @@ function decision(result: unknown) {
 }
 
 describe("task recovery reaches the CLI", () => {
-  test.each([
-    "swiz",
-    "/usr/local/bin/swiz",
-    "bun run index.ts",
-  ])("%s permits recovery while routine task commands remain denied", async (launcher) => {
-    const input = await fixture()
-    const evaluate = (command: string) =>
-      evaluatePretooluseEnforceTaskupdate({ ...input, tool_input: { command } })
+  test.each(["swiz", "/usr/local/bin/swiz", "bun run index.ts"])(
+    "%s permits recovery while routine task commands remain denied",
+    async (launcher) => {
+      const input = await fixture()
+      const evaluate = (command: string) =>
+        evaluatePretooluseEnforceTaskupdate({ ...input, tool_input: { command } })
 
-    expect(decision(await evaluate(`${launcher} tasks list`))).toBe("deny")
-    expect(decision(await evaluate(`${launcher} tasks recover --all-sessions`))).toBe("allow")
-    expect(
-      decision(
-        await evaluate(`${launcher} tasks recover status 1 cancelled --session ${input.session_id}`)
-      )
-    ).toBe("allow")
-  })
+      expect(decision(await evaluate(`${launcher} tasks list`))).toBe("deny")
+      expect(decision(await evaluate(`${launcher} tasks recover --all-sessions`))).toBe("allow")
+      expect(
+        decision(
+          await evaluate(
+            `${launcher} tasks recover status 1 cancelled --session ${input.session_id}`
+          )
+        )
+      ).toBe("allow")
+    }
+  )
 })
 
 describe("task recovery remains reachable below task minimums", () => {

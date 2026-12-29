@@ -147,14 +147,12 @@ describe("iTerm pane id", () => {
     expect(itermPaneId({ ITERM_SESSION_ID: `w0t1p0:${PANE}` })).toBe(PANE)
   })
 
-  test.each([
-    undefined,
-    "",
-    "w0t1p0",
-    `w0t1p0:${PANE}" & (do shell script "id") & "`,
-  ])("rejects %p, because the id goes into a script", (value) => {
-    expect(itermPaneId({ ITERM_SESSION_ID: value })).toBeNull()
-  })
+  test.each([undefined, "", "w0t1p0", `w0t1p0:${PANE}" & (do shell script "id") & "`])(
+    "rejects %p, because the id goes into a script",
+    (value) => {
+      expect(itermPaneId({ ITERM_SESSION_ID: value })).toBeNull()
+    }
+  )
 
   test("travels in the dispatch payload for iTerm2 only", () => {
     const env = { ITERM_SESSION_ID: `w0t1p0:${PANE}` }

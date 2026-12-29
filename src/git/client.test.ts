@@ -185,45 +185,45 @@ printf '%s\\n' "$GIT_SSL_CAINFO" "$GIT_SSL_CAPATH" "$GIT_PROXY_SSL_CAINFO" \\
         expect(result).toEqual(baseline)
       })
 
-      test.each([
-        "inherited",
-        "overrides",
-      ])("isolates the repository and index from %s Git variables", async (source) => {
-        const directory = await temporary.create()
-        const other = await temporary.create()
-        const env = { HOME: directory, XDG_CONFIG_HOME: directory }
-        for (const cwd of [directory, other]) {
-          expect(client.runSync(["init", "--template="], { cwd, env }).exitCode).toBe(0)
-        }
-        await Bun.write(join(directory, "tracked.txt"), "requested repository\n")
-        expect(client.runSync(["add", "tracked.txt"], { cwd: directory, env }).exitCode).toBe(0)
-        const expectedRoot = client.runSync(["rev-parse", "--show-toplevel"], {
-          cwd: directory,
-          env,
-        })
-        const indexPath = join(other, "invalid-index")
-        await Bun.write(indexPath, "not a Git index")
-        const contamination = {
-          GIT_DIR: join(other, ".git"),
-          GIT_WORK_TREE: other,
-          GIT_INDEX_FILE: indexPath,
-        }
-        if (source === "inherited") Object.assign(process.env, contamination)
-        const options = {
-          cwd: directory,
-          env: { ...env, ...(source === "overrides" ? contamination : {}) },
-        }
+      test.each(["inherited", "overrides"])(
+        "isolates the repository and index from %s Git variables",
+        async (source) => {
+          const directory = await temporary.create()
+          const other = await temporary.create()
+          const env = { HOME: directory, XDG_CONFIG_HOME: directory }
+          for (const cwd of [directory, other]) {
+            expect(client.runSync(["init", "--template="], { cwd, env }).exitCode).toBe(0)
+          }
+          await Bun.write(join(directory, "tracked.txt"), "requested repository\n")
+          expect(client.runSync(["add", "tracked.txt"], { cwd: directory, env }).exitCode).toBe(0)
+          const expectedRoot = client.runSync(["rev-parse", "--show-toplevel"], {
+            cwd: directory,
+            env,
+          })
+          const indexPath = join(other, "invalid-index")
+          await Bun.write(indexPath, "not a Git index")
+          const contamination = {
+            GIT_DIR: join(other, ".git"),
+            GIT_WORK_TREE: other,
+            GIT_INDEX_FILE: indexPath,
+          }
+          if (source === "inherited") Object.assign(process.env, contamination)
+          const options = {
+            cwd: directory,
+            env: { ...env, ...(source === "overrides" ? contamination : {}) },
+          }
 
-        expect(await client[method](["rev-parse", "--show-toplevel"], options)).toEqual(
-          expectedRoot
-        )
-        expect(await client[method](["ls-files"], options)).toEqual({
-          stdout: "tracked.txt\n",
-          stderr: "",
-          exitCode: 0,
-        })
-        expect(await Bun.file(indexPath).text()).toBe("not a Git index")
-      })
+          expect(await client[method](["rev-parse", "--show-toplevel"], options)).toEqual(
+            expectedRoot
+          )
+          expect(await client[method](["ls-files"], options)).toEqual({
+            stdout: "tracked.txt\n",
+            stderr: "",
+            exitCode: 0,
+          })
+          expect(await Bun.file(indexPath).text()).toBe("not a Git index")
+        }
+      )
     })
   }
 })

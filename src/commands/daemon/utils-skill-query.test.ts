@@ -51,19 +51,18 @@ describe("SkillQuery daemon usage", () => {
     }
   })
 
-  it.each([
-    {},
-    { query: "commit" },
-    { action: "lookup", name: "commit" },
-  ])("excludes browsing from live and captured usage %j", (input) => {
-    const usage = captureSessionToolUsage(new Map(), "session", TOOL, input, NOW)
-    const captured = new Map<string, CapturedToolCall[]>()
-    captureSessionToolCall(captured, "session", TOOL, input, NOW)
-    expect(usage.skillInvocations).toEqual([])
-    expect(
-      buildSessionToolUsageStateFromCapturedCalls(captured.get("session")!, NOW).skillInvocations
-    ).toEqual([])
-  })
+  it.each([{}, { query: "commit" }, { action: "lookup", name: "commit" }])(
+    "excludes browsing from live and captured usage %j",
+    (input) => {
+      const usage = captureSessionToolUsage(new Map(), "session", TOOL, input, NOW)
+      const captured = new Map<string, CapturedToolCall[]>()
+      captureSessionToolCall(captured, "session", TOOL, input, NOW)
+      expect(usage.skillInvocations).toEqual([])
+      expect(
+        buildSessionToolUsageStateFromCapturedCalls(captured.get("session")!, NOW).skillInvocations
+      ).toEqual([])
+    }
+  )
 
   it("persists read evidence beyond truncated exec display text", async () => {
     const home = join(TMP_ROOT, `swiz-skill-query-${crypto.randomUUID()}`)

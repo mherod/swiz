@@ -42,7 +42,6 @@ All other advisories from the starting audit are removed by the resolved version
 
 The following records describe the earlier graph and remediation state.
 
-
 Swiz runs and installs with Bun. `package.json#packageManager` and `bun.lock`
 define the installed dependency graph. The obsolete root `pnpm-lock.yaml` has
 been removed: it described a different graph, was unused by installation and CI,
@@ -81,11 +80,11 @@ package's release line. Review the floors when upgrading the owning SDK or
 toolchain; remove an override only after the generated lockfile retains a fixed
 version on every dependency path and a fresh audit confirms the result.
 
-| Dependency group | Fixed versions |
-|---|---|
-| HTTP and URI handling | fast-uri 3.1.6; qs 6.16.0; hono 4.12.34; undici 7.29.0; @hono/node-server 1.19.15; body-parser 2.3.0; ip-address 10.3.1; path-to-regexp 8.4.0; ws 8.21.3 |
-| Serialization and command handling | protobufjs 7.6.5; @grpc/grpc-js 1.14.4; shell-quote 1.9.0; simple-git 3.36.0; js-yaml 4.3.1; fast-xml-parser 5.7.0; fast-xml-builder 1.1.7 |
-| Supporting libraries and build tools | @humanfs/node 0.16.8; @tootallnate/once 2.0.1; fflate 0.8.3; flatted 3.4.2; form-data 2.5.6; postcss 8.5.23 |
+| Dependency group                     | Fixed versions                                                                                                                                           |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP and URI handling                | fast-uri 3.1.6; qs 6.16.0; hono 4.12.34; undici 7.29.0; @hono/node-server 1.19.15; body-parser 2.3.0; ip-address 10.3.1; path-to-regexp 8.4.0; ws 8.21.3 |
+| Serialization and command handling   | protobufjs 7.6.5; @grpc/grpc-js 1.14.4; shell-quote 1.9.0; simple-git 3.36.0; js-yaml 4.3.1; fast-xml-parser 5.7.0; fast-xml-builder 1.1.7               |
+| Supporting libraries and build tools | @humanfs/node 0.16.8; @tootallnate/once 2.0.1; fflate 0.8.3; flatted 3.4.2; form-data 2.5.6; postcss 8.5.23                                              |
 
 ## Transitive refresh
 
@@ -100,13 +99,13 @@ Vitest UI and coverage packages match the installed runner at 4.1.8; update thes
 companions together with the runner to retain their exact peer contract.
 
 | 2026-09-06 Bun audit | Original | Security overrides | Transitive refresh |
-|---|---:|---:|---:|
-| Advisory entries | 121 | 22 | 7 |
-| Affected packages | 34 | 10 | 7 |
-| Critical | 2 | 0 | 0 |
-| High | 48 | 13 | 4 |
-| Moderate | 64 | 8 | 2 |
-| Low | 7 | 1 | 1 |
+| -------------------- | -------: | -----------------: | -----------------: |
+| Advisory entries     |      121 |                 22 |                  7 |
+| Affected packages    |       34 |                 10 |                  7 |
+| Critical             |        2 |                  0 |                  0 |
+| High                 |       48 |                 13 |                  4 |
+| Moderate             |       64 |                  8 |                  2 |
+| Low                  |        7 |                  1 |                  1 |
 
 These are Bun audit counts, not GitHub alert counts, and they do not establish
 that every vulnerable path was exploitable. A lower GitHub count after removing
@@ -132,14 +131,14 @@ seven advisories below because the OAuth dependency remains installed.
 
 ## Remaining work
 
-| Package | Audited installed line | Required floor or constraint | Owning dependency path |
-|---|---|---|---|
-| @opentelemetry/core | 2.0.1 | 2.8.0 | Gemini telemetry and Google resource detector |
-| @opentelemetry/propagator-jaeger | 2.0.1 | 2.9.0 | Gemini → sdk-node |
-| @opentelemetry/sdk-node, exporter-prometheus | 0.203.0 | 0.217.0 | Gemini telemetry family |
-| diff | 7.0.0 | 8.0.3 | Gemini core |
-| uuid | 9.0.1 | 11.1.1 | Google auth dependency tree |
-| extract-zip | 2.0.1 | No published fixed version | Gemini → get-ripgrep |
+| Package                                      | Audited installed line | Required floor or constraint | Owning dependency path                        |
+| -------------------------------------------- | ---------------------- | ---------------------------- | --------------------------------------------- |
+| @opentelemetry/core                          | 2.0.1                  | 2.8.0                        | Gemini telemetry and Google resource detector |
+| @opentelemetry/propagator-jaeger             | 2.0.1                  | 2.9.0                        | Gemini → sdk-node                             |
+| @opentelemetry/sdk-node, exporter-prometheus | 0.203.0                | 0.217.0                      | Gemini telemetry family                       |
+| diff                                         | 7.0.0                  | 8.0.3                        | Gemini core                                   |
+| uuid                                         | 9.0.1                  | 11.1.1                       | Google auth dependency tree                   |
+| extract-zip                                  | 2.0.1                  | No published fixed version   | Gemini → get-ripgrep                          |
 
 - OpenTelemetry: migrate the Gemini provider's experimental 0.203.x telemetry
   family coherently; do not force only one experimental package to 0.217.x.

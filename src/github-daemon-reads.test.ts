@@ -152,24 +152,27 @@ test.each([
   [401, "", 200, "", ""],
   [404, "", 200, "", ""],
   [200, "", 200, "", ""],
-] as const)("daemon handles upstream HTTP %i without a CLI replay or a cached failure", async (status, marker, expected, header, kind) => {
-  using cli = spyOn(gitHelpers, "ghJson").mockResolvedValue(null)
-  using resolve = spyOn(githubIdentities, "resolve").mockResolvedValue(account("first"))
-  let calls = 0
-  restoreFetch = installGithubFetchFixture(undefined, undefined, () => {
-    calls++
-    return new Response("invalid JSON", { status, headers: { "x-proxy-error": marker } })
-  })
-  const cache = new GhQueryCache()
-  const response = await query(cache, user)
-  expect(response.status).toBe(expected)
-  if (header) expect(response.headers.get(header)).toBe(kind)
-  if (expected === 200) expect(await response.json()).toEqual({ hit: false, value: null })
-  expect(cache.size).toBe(0)
-  expect(calls).toBe(1)
-  expect(resolve).toHaveBeenCalledTimes(1)
-  expect(cli).not.toHaveBeenCalled()
-})
+] as const)(
+  "daemon handles upstream HTTP %i without a CLI replay or a cached failure",
+  async (status, marker, expected, header, kind) => {
+    using cli = spyOn(gitHelpers, "ghJson").mockResolvedValue(null)
+    using resolve = spyOn(githubIdentities, "resolve").mockResolvedValue(account("first"))
+    let calls = 0
+    restoreFetch = installGithubFetchFixture(undefined, undefined, () => {
+      calls++
+      return new Response("invalid JSON", { status, headers: { "x-proxy-error": marker } })
+    })
+    const cache = new GhQueryCache()
+    const response = await query(cache, user)
+    expect(response.status).toBe(expected)
+    if (header) expect(response.headers.get(header)).toBe(kind)
+    if (expected === 200) expect(await response.json()).toEqual({ hit: false, value: null })
+    expect(cache.size).toBe(0)
+    expect(calls).toBe(1)
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect(cli).not.toHaveBeenCalled()
+  }
+)
 
 test("a denied identity lookup cannot use a previous cache entry", async () => {
   using cli = spyOn(gitHelpers, "ghJson").mockResolvedValue(null)

@@ -1,9 +1,10 @@
 ---
+
 name: swiz-cleanup
 description: "Run swiz doctor clean to remove old session data, archives, and backups. Use when the user requests session cleanup or wants to preview disk cleanup."
 category: maintenance
 metadata:
-  argument-hint: "[arguments]"
+argument-hint: "[arguments]"
 ---
 
 Use the current host's available shell tool. Arguments are the options requested by the user; substitute them for `<arguments>` in examples, never pass the placeholder literally. Respect explicit user instructions over this workflow. If `swiz` is missing, explain the Bun and linked CLI prerequisites in the plugin README.

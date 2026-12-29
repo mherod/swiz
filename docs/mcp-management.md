@@ -17,17 +17,17 @@ swiz manage mcp add example --url https://example.invalid/mcp --codex --project 
 swiz manage mcp remove example --agy --dry-run
 ```
 
-| Agent | Flag | User-level MCP file | Project MCP file |
-| --- | --- | --- | --- |
-| Antigravity CLI | `--agy` | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` |
-| Codex | `--codex` | `~/.codex/config.toml` | `.codex/config.toml` |
-| Claude Code | `--claude` | `~/.claude.json` | `.mcp.json` |
-| Claude Desktop | `--claude-desktop` | `~/Library/Application Support/Claude/claude_desktop_config.json` | User-level only |
-| Cursor | `--cursor` | `~/.cursor/mcp.json` | `.cursor/mcp.json` |
-| Gemini CLI | `--gemini` | `~/.gemini/settings.json` | `.vscode/mcp.json` |
-| Junie | `--junie` | `~/.junie/mcp/mcp.json` | `.junie/mcp/mcp.json` |
-| AI | `--ai` | `~/.ai/mcp/mcp.json` | `.ai/mcp/mcp.json` |
-| Windsurf | `--windsurf` | `~/.codeium/windsurf/mcp_config.json` | `.codeium/windsurf/mcp_config.json` |
+| Agent           | Flag               | User-level MCP file                                               | Project MCP file                    |
+| --------------- | ------------------ | ----------------------------------------------------------------- | ----------------------------------- |
+| Antigravity CLI | `--agy`            | `~/.gemini/config/mcp_config.json`                                | `.agents/mcp_config.json`           |
+| Codex           | `--codex`          | `~/.codex/config.toml`                                            | `.codex/config.toml`                |
+| Claude Code     | `--claude`         | `~/.claude.json`                                                  | `.mcp.json`                         |
+| Claude Desktop  | `--claude-desktop` | `~/Library/Application Support/Claude/claude_desktop_config.json` | User-level only                     |
+| Cursor          | `--cursor`         | `~/.cursor/mcp.json`                                              | `.cursor/mcp.json`                  |
+| Gemini CLI      | `--gemini`         | `~/.gemini/settings.json`                                         | `.vscode/mcp.json`                  |
+| Junie           | `--junie`          | `~/.junie/mcp/mcp.json`                                           | `.junie/mcp/mcp.json`               |
+| AI              | `--ai`             | `~/.ai/mcp/mcp.json`                                              | `.ai/mcp/mcp.json`                  |
+| Windsurf        | `--windsurf`       | `~/.codeium/windsurf/mcp_config.json`                             | `.codeium/windsurf/mcp_config.json` |
 
 Antigravity MCP files are separate from its hooks configuration. JSON targets
 use `mcpServers`. Codex uses TOML `mcp_servers`. Project paths are relative to

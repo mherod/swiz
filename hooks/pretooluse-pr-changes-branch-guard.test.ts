@@ -149,24 +149,24 @@ describe("pretooluse-pr-changes-branch-guard", () => {
     }
   })
 
-  test.each([
-    false,
-    true,
-  ])("allows checkout after approval with prior request %p", async (priorRequest) => {
-    const repo = await createTestRepo("https://github.com/owner/repo.git", {
-      featureBranch: "feat/my-feature",
-    })
-    const fakeBin = await createFakeGhBin({ hasPr: true, reviewState: "APPROVED", priorRequest })
-    try {
-      const result = await runHook(repo, "git checkout main", fakeBin)
-      expect(result.decision).toBe("allow")
-    } finally {
-      await Promise.all([
-        rm(repo, { recursive: true, force: true }),
-        rm(fakeBin, { recursive: true, force: true }),
-      ])
+  test.each([false, true])(
+    "allows checkout after approval with prior request %p",
+    async (priorRequest) => {
+      const repo = await createTestRepo("https://github.com/owner/repo.git", {
+        featureBranch: "feat/my-feature",
+      })
+      const fakeBin = await createFakeGhBin({ hasPr: true, reviewState: "APPROVED", priorRequest })
+      try {
+        const result = await runHook(repo, "git checkout main", fakeBin)
+        expect(result.decision).toBe("allow")
+      } finally {
+        await Promise.all([
+          rm(repo, { recursive: true, force: true }),
+          rm(fakeBin, { recursive: true, force: true }),
+        ])
+      }
     }
-  })
+  )
 
   test("allows non-checkout commands even with CHANGES_REQUESTED", async () => {
     const repo = await createTestRepo("https://github.com/owner/repo.git", {

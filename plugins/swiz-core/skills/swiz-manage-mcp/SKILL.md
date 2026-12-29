@@ -1,4 +1,5 @@
 ---
+
 name: swiz-manage-mcp
 description: Review, add, remove, validate, copy, or sync saved MCP server registrations across agent harnesses with the Swiz CLI.
 ---

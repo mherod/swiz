@@ -166,21 +166,23 @@ describe("Codex Desktop hook details", () => {
     expect(feedbackFits(Array(3).fill("x".repeat(26)).join(" "), 2)).toBe(false)
   })
 
-  test.each([
-    "stop",
-    "subagentStop",
-  ])("%s also counts wraps within a short multi-line reason", (event) => {
-    const reason = ["Failure", ..."x".repeat(17), "界".repeat(65), "Run bun run check."].join("\n")
-    const result = parseValidatedAgentDispatchWireJson(
-      { decision: "block", reason },
-      event,
-      event,
-      "codex"
-    )
-    expect(result.decision).toBe("block")
-    expect(feedbackFits(visible(result))).toBe(true)
-    expect(result.reason).toContain("Run bun run check.")
-  })
+  test.each(["stop", "subagentStop"])(
+    "%s also counts wraps within a short multi-line reason",
+    (event) => {
+      const reason = ["Failure", ..."x".repeat(17), "界".repeat(65), "Run bun run check."].join(
+        "\n"
+      )
+      const result = parseValidatedAgentDispatchWireJson(
+        { decision: "block", reason },
+        event,
+        event,
+        "codex"
+      )
+      expect(result.decision).toBe("block")
+      expect(feedbackFits(visible(result))).toBe(true)
+      expect(result.reason).toContain("Run bun run check.")
+    }
+  )
 
   test.each(["stop", "subagentStop"])("%s rechecks a wide summary after rendering", (event) => {
     const words = `${"界".repeat(12)} `.repeat(70)

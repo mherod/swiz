@@ -1,10 +1,14 @@
 # CLAUDE.md
+
 ---
+
 description: Swiz CLI guidance — architecture, patterns, and conventions.
 globs: "*.ts, *.tsx, *.html, *.css, *.js, *.jsx, package.json"
 alwaysApply: false
 ---
+
 ## Runtime
+
 - Use Bun only. DO NOT use Node.js, npm, pnpm, vite, dotenv, or Node-specific tooling.
 - Use `bun <file>`, `bun test`, `bun install`, `bun run index.ts`, `bun --hot index.ts`, `bun link`.
 - Prefer `swiz <command>`.
@@ -12,16 +16,20 @@ alwaysApply: false
 - Use `Bun.file()` and `Bun.write()` for file I/O. Recreate `Bun.file(path)` after atomic replacement; a reused handle can return `Unexpected EOF`.
 - Use `node:fs/promises` only for directories (`readdir`, `mkdir`, `stat`).
 ## CLI Architecture
+
 - Entry: `index.ts`; register `src/cli.ts` commands through `Command` (`src/types.ts`); keep manual `process.argv` parsing.
 - Use `@anthropic-ai/claude-agent-sdk` `query()` for Claude; don't spawn the `claude` CLI.
 - Extract helpers into canonical modules (`agent-paths.ts`) to limit complexity.
 - Antigravity remote MCP servers use `serverUrl` (and `headers`); other agents (Cursor, Codex, Claude) use `url`. `translateServerForAgent()` in `src/commands/manage.ts` translates keys during merge/sync.
 ## Project Root Resolution
+
 - Resolve project root with `dirname(Bun.main)`.
 - DO NOT use `join(dirname(Bun.main), "..")`; it breaks `bun link` execution.
 ## Hook development
+
 - Read [hooks/CLAUDE.md](hooks/CLAUDE.md) before hook, manifest, dispatch, schema, or related utility work.
 ## Task Data
+
 - Task storage: `createDefaultTaskStore()` in `src/task-roots.ts` via `getTaskRoots()` in `src/provider-adapters.ts`.
 - Cross-session checks: `stop-completion-auditor.ts` scans `~/.claude/tasks/` via `readSessionTasks()`.
 - **Codex task retirement**: native task tools retired (`codex.tasksEnabled = false`); governance hooks stand down for Codex (`detectCurrentAgentFromHookPayload` returns `codex`). Never add `update_plan` to `TASK_TOOLS`, matchers, or dispatch routes.
@@ -51,6 +59,7 @@ alwaysApply: false
 - **DON'T**: Use `$(cat <<'EOF')` in `gh issue create --body` — redirect guard blocks it. Write body to `/tmp/swiz-issue-N.md`, use `--body-file`.
 - Before stop, audit open issue labels; if stop hook lists actionable issues, pick one via `/work-on-issue <number>` (prioritize `ready` over `backlog`).
 ## Standard Work Sequence
+
 - Per work unit:
   1. `TaskCreate`/`TaskUpdate` -> `in_progress`.
   2. Edit/Bash implementation.
@@ -71,6 +80,7 @@ alwaysApply: false
 - **DON'T** close as `duplicate`/`wontfix` without file+line evidence per acceptance criterion.
 - **DO** check issue state before resolving: `gh api repos/:owner/:repo/issues/{number} --jq '.state'`; `Fixes #N` auto-closes on push.
 ## Push and CI
+
 - **DO**: Run `swiz settings show --project` before `/commit`, `/push`, or `/rebase-and-merge-into-main`; it is the branch-policy authority.
 - **DO**: With project `trunk-mode` enabled and `strict-no-direct-main` disabled, stay on default branch and push directly. Contributor/PR activity or unknown collaboration heuristics affect timing but cannot force a feature branch; remote or branch-protection rejection is authoritative.
 - **DO**: With `trunk-mode` disabled, prove solo before committing to the default branch: owner type, 24h contributors, open-PR authors (excluding self and `app/*` bots) via `gh`. Any positive signal or `gh` failure selects a feature branch. Decide before `git commit`, not at push.
@@ -96,8 +106,10 @@ alwaysApply: false
 - DO NOT use destructive git: `revert`, `restore`, `stash`, `reset --hard`, `checkout -- <file>`; use `reflog`. Exception: `stash list`/`stash show` (read-only).
 - **DO**: Invoke each permission-sensitive command literally in its own tool call. Verify the exact sandbox failure before requesting escalation. Helper and batch output cannot establish it. For `.git/index.lock: Operation not permitted`, preserve explicit paths, auth, options, and hooks. Retry only as permitted. Never broaden operations, delete locks, change permissions, or repush landed updates to repair local metadata.
 ## Source components
+
 - Read [src/CLAUDE.md](src/CLAUDE.md) before daemon, settings, or CLI work.
 ## Conventions
+
 - No top-level `await` in `src/` (ESLint `no-restricted-syntax`). Use lazy async init with cache. `hooks/` exempt.
 - No ESC (0x1b) in regex literals (Biome `no-control-regex`). Construct at runtime: `new RegExp(String.fromCharCode(27) + "\\[[0-9;]*[a-zA-Z]", "g")`. Reference: `hooks/posttooluse-task-output.ts`.
 - When parsing bun test output, check `/\bRan \d+ tests? across \d+ files?\./`; if absent, emit "unknown number of". Strip ANSI before matching.

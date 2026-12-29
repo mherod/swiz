@@ -110,20 +110,19 @@ describe("posttooluse-file-truncation-guard", () => {
     expect(hso?.additionalContext).toContain("lost")
   })
 
-  test.each([
-    "filePath",
-    "notebook_path",
-    "notebookPath",
-  ] as const)("%s edit target triggers warning on truncation", async (pathKey) => {
-    const { cwd, filePath } = await createRepoWithFile(lines(200))
-    await Bun.write(filePath, "// truncated through alternate path key\n")
-    const result = await evaluateFileTruncationGuard(
-      makeInput(filePath, cwd, "NotebookEdit", pathKey)
-    )
-    const hso = (result as Record<string, any>).hookSpecificOutput as Record<string, any>
-    expect(hso?.additionalContext).toContain("lost")
-    expect(hso?.additionalContext).toContain("target.ts")
-  })
+  test.each(["filePath", "notebook_path", "notebookPath"] as const)(
+    "%s edit target triggers warning on truncation",
+    async (pathKey) => {
+      const { cwd, filePath } = await createRepoWithFile(lines(200))
+      await Bun.write(filePath, "// truncated through alternate path key\n")
+      const result = await evaluateFileTruncationGuard(
+        makeInput(filePath, cwd, "NotebookEdit", pathKey)
+      )
+      const hso = (result as Record<string, any>).hookSpecificOutput as Record<string, any>
+      expect(hso?.additionalContext).toContain("lost")
+      expect(hso?.additionalContext).toContain("target.ts")
+    }
+  )
 
   test("apply_patch command extracts updated file path and triggers warning", async () => {
     const { cwd, filePath } = await createRepoWithFile(lines(200))

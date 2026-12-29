@@ -48,20 +48,21 @@ it("checks symlink targets without traversing their directory contents", async (
   expect(await state.reusable()).toBeDefined()
 })
 
-it.each([
-  ".cache",
-  ".vite",
-  ".vite-temp",
-  ".vitest-cache",
-  ".pnpm-task-run-state-v1",
-])("ignores importer %s output but checks the same directory inside a package", async (name) => {
-  const packageRoot = join(root, "node_modules/pkg")
-  const packageCache = join(packageRoot, name, "entry")
-  await Bun.write(packageCache, "package data")
-  const state = new InstallState(workspace, { common: "inputs", locals: {} }, { pkg: packageRoot })
-  await state.record()
-  await Bun.write(join(root, "node_modules", name, "tool"), "generated")
-  expect(await state.reusable()).toBeDefined()
-  await Bun.write(packageCache, "changed package data")
-  expect(await state.reusable()).toBeUndefined()
-})
+it.each([".cache", ".vite", ".vite-temp", ".vitest-cache", ".pnpm-task-run-state-v1"])(
+  "ignores importer %s output but checks the same directory inside a package",
+  async (name) => {
+    const packageRoot = join(root, "node_modules/pkg")
+    const packageCache = join(packageRoot, name, "entry")
+    await Bun.write(packageCache, "package data")
+    const state = new InstallState(
+      workspace,
+      { common: "inputs", locals: {} },
+      { pkg: packageRoot }
+    )
+    await state.record()
+    await Bun.write(join(root, "node_modules", name, "tool"), "generated")
+    expect(await state.reusable()).toBeDefined()
+    await Bun.write(packageCache, "changed package data")
+    expect(await state.reusable()).toBeUndefined()
+  }
+)

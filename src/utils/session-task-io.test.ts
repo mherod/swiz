@@ -73,11 +73,10 @@ async function probe(body: string): Promise<string> {
 }
 
 describe("hook task deduplication (#1034)", () => {
-  test.each([
-    false,
-    true,
-  ])("an existing incomplete task records the sentinel quietly (legacy: %s)", async (legacy) => {
-    const stderr = await probe(`
+  test.each([false, true])(
+    "an existing incomplete task records the sentinel quietly (legacy: %s)",
+    async (legacy) => {
+      const stderr = await probe(`
       const subject = "Check protected files"
       const storeKey = projectStoreKey(cwd)
       await createTaskInProcess({ sessionId, storeKey, subject, description: "existing", cwd })
@@ -97,8 +96,9 @@ describe("hook task deduplication (#1034)", () => {
       await createSessionTask(sessionId, "collision", subject, "hook", cwd)
       check((await readTasks(projectKey)).length === 1, "sentinel did not suppress repeated creation")
     `)
-    expect(stderr).not.toContain("falling back to subprocess")
-  })
+      expect(stderr).not.toContain("falling back to subprocess")
+    }
+  )
 
   test("a genuine task-store write failure falls back and stays retryable", async () => {
     const stderr = await probe(`

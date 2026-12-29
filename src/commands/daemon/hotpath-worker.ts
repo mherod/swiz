@@ -7,7 +7,7 @@ import {
 
 self.onmessage = (event: MessageEvent<DispatchPayloadWorkerRequest>) => {
   const req = event.data
-  if (!req || req.kind !== "parse-dispatch-payload") return
+  if (req?.kind !== "parse-dispatch-payload") return
 
   let response: DispatchPayloadWorkerResponse
   try {

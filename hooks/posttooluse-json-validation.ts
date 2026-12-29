@@ -9,9 +9,9 @@ import { buildDenyPostToolUseOutput } from "../src/utils/hook-response.ts"
 
 export async function evaluatePosttooluseJsonValidation(input: unknown): Promise<SwizHookOutput> {
   const hookInput = toolHookInputSchema.parse(input)
-  const filePath = hookInput.tool_input?.file_path as string | undefined
+  const filePath = hookInput.tool_input?.file_path
 
-  if (!filePath || !filePath.endsWith(".json")) return {}
+  if (typeof filePath !== "string" || !filePath.endsWith(".json")) return {}
 
   try {
     const content = await Bun.file(filePath).text()

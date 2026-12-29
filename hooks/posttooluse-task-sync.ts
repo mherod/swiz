@@ -225,9 +225,7 @@ interface ResolvedListSyncInput {
 }
 
 type ListSyncResolution =
-  | ResolvedListSyncInput
-  | Extract<TaskListParseResult, { kind: "unrecognized" }>
-  | { kind: "skip" }
+  ResolvedListSyncInput | Extract<TaskListParseResult, { kind: "unrecognized" }> | { kind: "skip" }
 
 const UNRECOGNIZED_TASKLIST_CONTEXT =
   "TaskList response format was not recognized. Existing task state was kept unchanged. " +

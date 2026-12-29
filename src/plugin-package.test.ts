@@ -102,40 +102,41 @@ describe("dual host plugin package", () => {
     )
   })
 
-  test.each([
-    ...PLUGIN_AGENTS,
-  ])("%s cached hooks preserve stdin, host identity and exit status", async (agent) => {
-    const home = await temp.create()
-    const cached = join(home, "plugin cache with spaces/swiz-core")
-    await copyPackage(cached)
-    const bin = join(home, "bin")
-    await executable(
-      join(bin, "swiz"),
-      '#!/bin/sh\nprintf "%s\\n" "$*" "$SWIZ_PLUGIN" >&2\n/bin/cat\nexit 23\n'
-    )
-    const config = await Bun.file(join(cached, `hooks/${agent}.json`)).json()
-    const command = config.hooks.PreToolUse[0].hooks[0].command
-    const payload = JSON.stringify({
-      session_id: "plugin-fixture",
-      tool_name: "shell_command",
-      cwd: home,
-    })
-    const proc = Bun.spawn(["/bin/sh", "-c", command], {
-      cwd: cached,
-      env: { ...process.env, HOME: home, PATH: bin, AI_TEST_NO_BACKEND: "1" },
-      stdin: new TextEncoder().encode(payload),
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    const [stdout, stderr] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ])
-    await proc.exited
-    expect(stdout).toBe(payload)
-    expect(stderr).toBe(`dispatch --agent ${agent} preToolUse PreToolUse\n1\n`)
-    expect(proc.exitCode).toBe(23)
-  })
+  test.each([...PLUGIN_AGENTS])(
+    "%s cached hooks preserve stdin, host identity and exit status",
+    async (agent) => {
+      const home = await temp.create()
+      const cached = join(home, "plugin cache with spaces/swiz-core")
+      await copyPackage(cached)
+      const bin = join(home, "bin")
+      await executable(
+        join(bin, "swiz"),
+        '#!/bin/sh\nprintf "%s\\n" "$*" "$SWIZ_PLUGIN" >&2\n/bin/cat\nexit 23\n'
+      )
+      const config = await Bun.file(join(cached, `hooks/${agent}.json`)).json()
+      const command = config.hooks.PreToolUse[0].hooks[0].command
+      const payload = JSON.stringify({
+        session_id: "plugin-fixture",
+        tool_name: "shell_command",
+        cwd: home,
+      })
+      const proc = Bun.spawn(["/bin/sh", "-c", command], {
+        cwd: cached,
+        env: { ...process.env, HOME: home, PATH: bin, AI_TEST_NO_BACKEND: "1" },
+        stdin: new TextEncoder().encode(payload),
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const [stdout, stderr] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ])
+      await proc.exited
+      expect(stdout).toBe(payload)
+      expect(stderr).toBe(`dispatch --agent ${agent} preToolUse PreToolUse\n1\n`)
+      expect(proc.exitCode).toBe(23)
+    }
+  )
 
   test("missing CLI reports setup failure without corrupting hook stdout", async () => {
     const home = await temp.create()
@@ -156,42 +157,45 @@ describe("dual host plugin package", () => {
     expect(stderr).toContain("swiz is not on PATH")
   })
 
-  test.each([
-    "payload",
-    "process",
-  ])("plugin startup skips global repair with %s marker", async (source) => {
-    const home = await temp.create()
-    const payload = {
-      session_id: "plugin-self-heal",
-      cwd: home,
-      source: "startup",
-      ...(source === "payload" ? { _env: { SWIZ_PLUGIN: "1" } } : {}),
+  test.each(["payload", "process"])(
+    "plugin startup skips global repair with %s marker",
+    async (source) => {
+      const home = await temp.create()
+      const payload = {
+        session_id: "plugin-self-heal",
+        cwd: home,
+        source: "startup",
+        ...(source === "payload" ? { _env: { SWIZ_PLUGIN: "1" } } : {}),
+      }
+      const proc = Bun.spawn(
+        [process.execPath, join(repoRoot, "hooks/sessionstart-self-heal.ts")],
+        {
+          cwd: home,
+          env: {
+            HOME: home,
+            PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+            AI_TEST_NO_BACKEND: "1",
+            SWIZ_NO_DAEMON: "1",
+            ...(source === "process" ? { SWIZ_PLUGIN: "1" } : {}),
+          },
+          stdin: new TextEncoder().encode(JSON.stringify(payload)),
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      )
+      const [stdout, stderr] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ])
+      await proc.exited
+      expect(proc.exitCode).toBe(0)
+      expect(stdout).toBe("")
+      expect(stderr).not.toContain("error:")
+      expect(await Bun.file(join(home, ".claude/settings.json")).exists()).toBe(false)
+      expect(await Bun.file(join(home, ".codex/hooks.json")).exists()).toBe(false)
+      expect(await Bun.file(join(home, ".local/share/swiz/manifest-hash")).exists()).toBe(false)
     }
-    const proc = Bun.spawn([process.execPath, join(repoRoot, "hooks/sessionstart-self-heal.ts")], {
-      cwd: home,
-      env: {
-        HOME: home,
-        PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
-        AI_TEST_NO_BACKEND: "1",
-        SWIZ_NO_DAEMON: "1",
-        ...(source === "process" ? { SWIZ_PLUGIN: "1" } : {}),
-      },
-      stdin: new TextEncoder().encode(JSON.stringify(payload)),
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    const [stdout, stderr] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ])
-    await proc.exited
-    expect(proc.exitCode).toBe(0)
-    expect(stdout).toBe("")
-    expect(stderr).not.toContain("error:")
-    expect(await Bun.file(join(home, ".claude/settings.json")).exists()).toBe(false)
-    expect(await Bun.file(join(home, ".codex/hooks.json")).exists()).toBe(false)
-    expect(await Bun.file(join(home, ".local/share/swiz/manifest-hash")).exists()).toBe(false)
-  })
+  )
 
   test("portable and compatibility MCP configs launch real task tools from a cached package", async () => {
     const compatibility = await json(".mcp.json")

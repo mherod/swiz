@@ -242,17 +242,17 @@ describe("swiz skill --sync-project", () => {
     expect(existsSync(join(project, ".codex/skills/start-dev-server"))).toBe(false)
   })
 
-  test.each([
-    "missing",
-    "cyclic",
-  ])("rejects %s replacement dependencies before writes", async (mode) => {
-    const { home, project, run } = await fixture()
-    await skill(home, "codex", "dev", alias("serve"))
-    if (mode === "cyclic") await skill(home, "codex", "serve", alias("dev"))
-    const result = await run(["--sync-project", "--from", "codex", "dev"])
-    expect(result.exitCode).toBe(1)
-    expect(existsSync(join(project, ".codex"))).toBe(false)
-  })
+  test.each(["missing", "cyclic"])(
+    "rejects %s replacement dependencies before writes",
+    async (mode) => {
+      const { home, project, run } = await fixture()
+      await skill(home, "codex", "dev", alias("serve"))
+      if (mode === "cyclic") await skill(home, "codex", "serve", alias("dev"))
+      const result = await run(["--sync-project", "--from", "codex", "dev"])
+      expect(result.exitCode).toBe(1)
+      expect(existsSync(join(project, ".codex"))).toBe(false)
+    }
+  )
 
   test("refreshes the Plugg-style selected subset and preserves project-only skills", async () => {
     const { home, project, run } = await fixture()

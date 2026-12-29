@@ -248,28 +248,28 @@ describe("guardian review transcript detection", () => {
     expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("succeeded")
   })
 
-  test.each([
-    "gui/501",
-    'gui/"$UID"',
-  ])("lets approval review decide a failed user LaunchAgent bootstrap: %s", async (domain) => {
-    const command = `launchctl bootstrap ${domain} /Users/example/Library/LaunchAgents/com.swiz.daemon.plist`
-    const payload = { tool_name: "Bash", tool_input: { command } }
-    const context = enrichPayloadWithGuardianReview(payload, {
-      sessionLines: [
-        wrapperCall("prior", command, false),
-        wrapperResult("prior", {
-          exit_code: 5,
-          output:
-            "Bootstrap failed: 5: Input/output error\nTry re-running the command as root for richer errors.\n",
-        }),
-        wrapperCall("current", command, true),
-      ],
-    })
-    expect(context?.priorSandboxAttempt).toBe("service-manager-failed")
-    const specific = getHookSpecificOutput(await evaluateGuardianAwareness(payload))
-    expect(specific?.permissionDecision).toBe("allow")
-    expect(specific?.additionalContext).toContain("grants no privilege")
-  })
+  test.each(["gui/501", 'gui/"$UID"'])(
+    "lets approval review decide a failed user LaunchAgent bootstrap: %s",
+    async (domain) => {
+      const command = `launchctl bootstrap ${domain} /Users/example/Library/LaunchAgents/com.swiz.daemon.plist`
+      const payload = { tool_name: "Bash", tool_input: { command } }
+      const context = enrichPayloadWithGuardianReview(payload, {
+        sessionLines: [
+          wrapperCall("prior", command, false),
+          wrapperResult("prior", {
+            exit_code: 5,
+            output:
+              "Bootstrap failed: 5: Input/output error\nTry re-running the command as root for richer errors.\n",
+          }),
+          wrapperCall("current", command, true),
+        ],
+      })
+      expect(context?.priorSandboxAttempt).toBe("service-manager-failed")
+      const specific = getHookSpecificOutput(await evaluateGuardianAwareness(payload))
+      expect(specific?.permissionDecision).toBe("allow")
+      expect(specific?.additionalContext).toContain("grants no privilege")
+    }
+  )
 
   test("lets approval review decide the exact failed CLI-wrapped GUI bootstrap", async () => {
     const payload = { tool_name: "Bash", tool_input: { command: WRAPPED_BOOTSTRAP_COMMAND } }
@@ -304,19 +304,19 @@ describe("guardian review transcript detection", () => {
       expected: "failed",
     },
     { exit_code: 5, output: `Documentation: ${WRAPPED_BOOTSTRAP_OUTPUT}`, expected: "failed" },
-  ])("keeps unsupported wrapped bootstrap evidence classified as $expected", ({
-    expected,
-    ...output
-  }) => {
-    const lines = [
-      wrapperCall("prior", WRAPPED_BOOTSTRAP_COMMAND, false),
-      wrapperResult("prior", output),
-      wrapperCall("current", WRAPPED_BOOTSTRAP_COMMAND, true),
-    ]
-    expect(detectGuardianReviewRequest(lines, WRAPPED_BOOTSTRAP_COMMAND)?.priorSandboxAttempt).toBe(
-      expected
-    )
-  })
+  ])(
+    "keeps unsupported wrapped bootstrap evidence classified as $expected",
+    ({ expected, ...output }) => {
+      const lines = [
+        wrapperCall("prior", WRAPPED_BOOTSTRAP_COMMAND, false),
+        wrapperResult("prior", output),
+        wrapperCall("current", WRAPPED_BOOTSTRAP_COMMAND, true),
+      ]
+      expect(
+        detectGuardianReviewRequest(lines, WRAPPED_BOOTSTRAP_COMMAND)?.priorSandboxAttempt
+      ).toBe(expected)
+    }
+  )
 
   test("does not transfer separate diagnostic permission evidence to a failed wrapper", () => {
     const lines = [
@@ -393,42 +393,41 @@ describe("guardian review transcript detection", () => {
     expect(detectGuardianReviewRequest([line], COMMAND)?.requested).toBe(true)
   })
 
-  test.each([
-    "corepack pnpm@12.10.1 exec husky",
-    "pnpm run prepare",
-    "pnpm install --offline",
-  ])("recognizes failed Git-hook preparation despite exit zero: %s", async (command) => {
-    const payload = { tool_name: "Bash", tool_input: { command } }
-    enrichPayloadWithGuardianReview(payload, {
-      sessionLines: [
+  test.each(["corepack pnpm@12.10.1 exec husky", "pnpm run prepare", "pnpm install --offline"])(
+    "recognizes failed Git-hook preparation despite exit zero: %s",
+    async (command) => {
+      const payload = { tool_name: "Bash", tool_input: { command } }
+      enrichPayloadWithGuardianReview(payload, {
+        sessionLines: [
+          wrapperCall("prior", command, false),
+          wrapperResult("prior", {
+            exit_code: 0,
+            output:
+              "error: could not lock config file /repo/.git/config: Operation not permitted\n",
+          }),
+          wrapperCall("current", command, true),
+        ],
+      })
+      const specific = getHookSpecificOutput(await evaluateGuardianAwareness(payload))
+      expect(specific?.permissionDecision).toBe("allow")
+      expect(specific?.additionalContext).toContain("narrowly scoped")
+    }
+  )
+
+  test.each(["cat prepare.log", "pnpm run test", "echo 'husky'"])(
+    "does not reinterpret successful diagnostic output as failed preparation: %s",
+    (command) => {
+      const lines = [
         wrapperCall("prior", command, false),
         wrapperResult("prior", {
           exit_code: 0,
           output: "error: could not lock config file /repo/.git/config: Operation not permitted\n",
         }),
         wrapperCall("current", command, true),
-      ],
-    })
-    const specific = getHookSpecificOutput(await evaluateGuardianAwareness(payload))
-    expect(specific?.permissionDecision).toBe("allow")
-    expect(specific?.additionalContext).toContain("narrowly scoped")
-  })
-
-  test.each([
-    "cat prepare.log",
-    "pnpm run test",
-    "echo 'husky'",
-  ])("does not reinterpret successful diagnostic output as failed preparation: %s", (command) => {
-    const lines = [
-      wrapperCall("prior", command, false),
-      wrapperResult("prior", {
-        exit_code: 0,
-        output: "error: could not lock config file /repo/.git/config: Operation not permitted\n",
-      }),
-      wrapperCall("current", command, true),
-    ]
-    expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("succeeded")
-  })
+      ]
+      expect(detectGuardianReviewRequest(lines, command)?.priorSandboxAttempt).toBe("succeeded")
+    }
+  )
 
   test("detects a proactive Codex escalation before a sandboxed attempt", () => {
     expect(detectGuardianReviewRequest([wrapperCall("current", COMMAND, true)], COMMAND)).toEqual({

@@ -106,35 +106,34 @@ if (args[0] === "run" && conclusion === "denied-" + args[1]) {
 }
 
 describe("ci-wait CLI verification contract", () => {
-  it.each([
-    "list",
-    "watch",
-    "view",
-  ] as const)("stops at a refused %s request without a CI verdict", async (step) => {
-    const result = await runCiWaitFixture(`denied-${step}`, false)
-    expect(result.exitCode).toBe(2)
-    expect(result.stderr).toContain("HTTP 407")
-    expect(result.stdout).not.toContain("ci_green:")
-    const commands = ["list", "watch", "view"]
-    expect(result.calls.filter(([cmd]) => cmd === "run").map((args) => args[1])).toEqual(
-      commands.slice(0, commands.indexOf(step) + 1)
-    )
-  })
+  it.each(["list", "watch", "view"] as const)(
+    "stops at a refused %s request without a CI verdict",
+    async (step) => {
+      const result = await runCiWaitFixture(`denied-${step}`, false)
+      expect(result.exitCode).toBe(2)
+      expect(result.stderr).toContain("HTTP 407")
+      expect(result.stdout).not.toContain("ci_green:")
+      const commands = ["list", "watch", "view"]
+      expect(result.calls.filter(([cmd]) => cmd === "run").map((args) => args[1])).toEqual(
+        commands.slice(0, commands.indexOf(step) + 1)
+      )
+    }
+  )
 
-  it.each([
-    "global",
-    "project",
-  ] as const)("reports a %s skip without claiming a failing run passed", async (scope) => {
-    const result = await runCiWaitFixture(
-      "failure",
-      scope === "global",
-      scope === "project" ? true : undefined
-    )
-    expect(result.exitCode).toBe(3)
-    expect(result.stderr).toContain("CI was not checked")
-    expect(result.stdout).not.toContain("ci_green:")
-    expect(result.calls.filter((args) => args[0] === "run")).toEqual([])
-  })
+  it.each(["global", "project"] as const)(
+    "reports a %s skip without claiming a failing run passed",
+    async (scope) => {
+      const result = await runCiWaitFixture(
+        "failure",
+        scope === "global",
+        scope === "project" ? true : undefined
+      )
+      expect(result.exitCode).toBe(3)
+      expect(result.stderr).toContain("CI was not checked")
+      expect(result.stdout).not.toContain("ci_green:")
+      expect(result.calls.filter((args) => args[0] === "run")).toEqual([])
+    }
+  )
 
   it("verifies green CI when project settings override a global skip", async () => {
     const result = await runCiWaitFixture("success", true, false)

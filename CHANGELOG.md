@@ -147,11 +147,11 @@
 - **`pretooluse-pr-changes-skill-gate` removed** — Committing and pushing to a
   branch whose open PR has `CHANGES_REQUESTED` reviews is now allowed. The gate
   previously blocked `git commit` and `git push` until `/pr-comments-address`
-  was invoked, but that created a catch-22: the commits that *address* the
+  was invoked, but that created a catch-22: the commits that _address_ the
   requested changes could not be pushed without first dismissing the review,
   the wrong kind of race condition. Reviewer feedback is still surfaced by the
   Stop-time PR-feedback hooks and `pretooluse-pr-changes-branch-guard` (which
-  only blocks switching *away* from such a branch). Hook total: 151 → 150.
+  only blocks switching _away_ from such a branch). Hook total: 151 → 150.
 
 ## 2026-06-24
 
@@ -1513,6 +1513,7 @@ inefficiencies. Filed 7 issues:
   updated in sync. (#137 test fixtures fixed in e4057fc.)
 
   Example: inject context on subagent start via `.swiz/config.json`:
+
   ```json
   {
     "hooks": [
@@ -1527,6 +1528,7 @@ inefficiencies. Filed 7 issues:
     ]
   }
   ```
+
   Invoke manually: `swiz dispatch subagentStart < payload.json`
 - Added slow-hook performance logging to `swiz dispatch`: when a hook
   takes longer than a configurable threshold, a warning is emitted with

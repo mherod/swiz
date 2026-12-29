@@ -5,14 +5,14 @@ can reserve exact files before editing, renew its reservation, inspect other
 lanes, and release files for handoff. Start a fresh `swiz mcp` connection after
 upgrading so the client discovers the new tool.
 
-| Action | Meaning | Required arguments |
-| --- | --- | --- |
-| `list` (default) | Show active reservations and recent recorded edits | None |
-| `claim` | Acquire free files or renew your existing reservations | `sessionId`, `paths` |
-| `hold` | Renew only reservations you currently own | `sessionId`, `paths` |
-| `release` | Release only your reservations | `sessionId`, `paths` |
-| `disown` | Mark existing changes as outside this session's work | `sessionId`, `paths` |
-| `release-branch` | Hand off your automatic branch lease in this checkout | `sessionId` |
+| Action           | Meaning                                                | Required arguments   |
+| ---------------- | ------------------------------------------------------ | -------------------- |
+| `list` (default) | Show active reservations and recent recorded edits     | None                 |
+| `claim`          | Acquire free files or renew your existing reservations | `sessionId`, `paths` |
+| `hold`           | Renew only reservations you currently own              | `sessionId`, `paths` |
+| `release`        | Release only your reservations                         | `sessionId`, `paths` |
+| `disown`         | Mark existing changes as outside this session's work   | `sessionId`, `paths` |
+| `release-branch` | Hand off your automatic branch lease in this checkout  | `sessionId`          |
 
 Pass the actual agent session ID used by editing hooks (`session_id`). Do not
 use `swiz session` (which heuristically returns the latest mtime transcript across

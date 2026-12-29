@@ -78,21 +78,21 @@ describe("PreSkill dispatch boundaries", () => {
     expect(daemonDispatchPolicy(canonical).timeoutFallback).toBe("block")
   })
 
-  test.each([
-    {},
-    { systemMessage: "unknown event" },
-  ])("rejects an unchecked old-daemon answer %j", async (response) => {
-    let requests = 0
-    const result = await tryDaemonDispatch(canonical, native, "{}", {
-      circuitPath: null,
-      fetch: async () => {
-        requests++
-        return Response.json(response)
-      },
-    })
-    expect(requests).toBe(1)
-    expect(result.kind).toBe("unavailable")
-  })
+  test.each([{}, { systemMessage: "unknown event" }])(
+    "rejects an unchecked old-daemon answer %j",
+    async (response) => {
+      let requests = 0
+      const result = await tryDaemonDispatch(canonical, native, "{}", {
+        circuitPath: null,
+        fetch: async () => {
+          requests++
+          return Response.json(response)
+        },
+      })
+      expect(requests).toBe(1)
+      expect(result.kind).toBe("unavailable")
+    }
+  )
 
   test.each([
     { hookSpecificOutput: { hookEventName: native } },

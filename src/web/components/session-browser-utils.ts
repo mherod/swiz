@@ -369,7 +369,7 @@ export function isSkillToolOnlyAssistant(message: SessionMessage): boolean {
   if (message.role !== "assistant") return false
   if ((message.text ?? "").trim().length > 0) return false
   const tc = message.toolCalls
-  if (!tc || tc.length !== 1) return false
+  if (tc?.length !== 1) return false
   const call = tc[0]!
   if (typeof call.name !== "string" || call.name.toLowerCase() !== "skill") return false
   if (typeof call.detail !== "string") return false

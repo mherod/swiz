@@ -26,7 +26,7 @@ How a hook event travels from an agent (Claude Code, Cursor, Gemini, Codex, Anti
 Three entry points converge on one shared execution core, `executeDispatch()` in `src/dispatch/execute.ts`:
 
 1. **Agent hooks** — `swiz install` writes `swiz dispatch --agent <id> <canonicalEvent> <agentEventName>` into each agent's settings file. The agent pipes its hook payload to that command's stdin.
-2. **Scheduled (git) hooks** — `lefthook.yml` pipes a synthetic payload into `SWIZ_DIRECT=1 swiz dispatch preCommit|commitMsg|prePush`. These events are marked `scheduled: true` in the manifest and are *excluded* from agent settings, so they never double-fire.
+2. **Scheduled (git) hooks** — `lefthook.yml` pipes a synthetic payload into `SWIZ_DIRECT=1 swiz dispatch preCommit|commitMsg|prePush`. These events are marked `scheduled: true` in the manifest and are _excluded_ from agent settings, so they never double-fire.
 3. **Daemon-internal** — the daemon's transcript/session monitor can emit pseudo-hook dispatches (`postToolUse`, `notification`) for agents without native hook support (gated by the `swizNotifyHooks` setting).
 
 `SWIZ_DIRECT=1` does **not** change dispatch behaviour — it only bypasses the interactive global-link guard in `index.ts` so a checkout copy can be invoked directly.
@@ -81,11 +81,11 @@ Sequence:
 
 `DISPATCH_ROUTES` (`src/dispatch/index.ts`) maps each canonical event to one of three strategies; `validateDispatchRoutes()` enforces that manifest events, routes, and agent `eventMap`s stay in sync (run from both `swiz dispatch` and `swiz install`).
 
-| Strategy | Events | Semantics |
-|----------|--------|-----------|
-| `preToolUse` | `preToolUse` | Concurrent fan-out; first deny short-circuits; allow-hints merged and deduplicated |
-| `blocking` | `stop`, `postToolUse`, `subagentStop`, `sessionEnd`, `preCommit`, `commitMsg`, `prePush` | Stop runs *all* hooks within a 10s collection window and aggregates every block into one checklist; other events short-circuit on first block |
-| `context` | `sessionStart`, `userPromptSubmit`, `preCompact`, `postCompact`, `permissionRequest`, `postToolUseFailure`, `notification`, `subagentStart`, `taskCreated`, `taskCompleted` | Runs all hooks, merges `additionalContext` |
+| Strategy     | Events                                                                                                                                                                      | Semantics                                                                                                                                     |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `preToolUse` | `preToolUse`                                                                                                                                                                | Concurrent fan-out; first deny short-circuits; allow-hints merged and deduplicated                                                            |
+| `blocking`   | `stop`, `postToolUse`, `subagentStop`, `sessionEnd`, `preCommit`, `commitMsg`, `prePush`                                                                                    | Stop runs _all_ hooks within a 10s collection window and aggregates every block into one checklist; other events short-circuit on first block |
+| `context`    | `sessionStart`, `userPromptSubmit`, `preCompact`, `postCompact`, `permissionRequest`, `postToolUseFailure`, `notification`, `subagentStart`, `taskCreated`, `taskCompleted` | Runs all hooks, merges `additionalContext`                                                                                                    |
 
 All strategies share `runStrategyPipeline()` (`src/dispatch/strategy-base.ts`): async (`fire-and-forget`) hooks launch unawaited, sync hooks fan out concurrently, abort signals propagate, and a per-strategy `processResults()` merges output. Stop and context output may be humanised via LLM, skipped within `USER_MESSAGE_GRACE_MS` of the last user message. On session stop, queued auto-steer messages are delivered instead of normal hook output.
 
@@ -116,18 +116,18 @@ A long-lived `Bun.serve` process on port 7943. Its job is to make dispatch fast:
 
 ### Endpoint surface
 
-| Area | Endpoints |
-|------|-----------|
-| Dispatch | `POST /dispatch`, `GET /dispatch/active` |
-| Health/metrics | `GET /health`, `GET /metrics`, `GET /cache/status`, `GET /api/hook-logs`, `GET /api/gh-rate-limit` |
+| Area             | Endpoints                                                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dispatch         | `POST /dispatch`, `GET /dispatch/active`                                                                                                                                |
+| Health/metrics   | `GET /health`, `GET /metrics`, `GET /cache/status`, `GET /api/hook-logs`, `GET /api/gh-rate-limit`                                                                      |
 | Caches for hooks | `POST /gh-query`, `/hooks/eligible`, `/hooks/cooldown`, `/hooks/cooldown/mark`, `/transcript/index`, `/git/state`, `/sessions/last-user-message`, `/session-edits/list` |
-| CI watching | `POST /ci-watch`, `POST /ci-watch/webhook` (HMAC-verified), `GET /ci-watches` |
-| Issues/PRs | `POST /projects/issues`, `/projects/prs`, `/projects/sync-now` |
-| Sessions/tasks | `POST /sessions/projects`, `/sessions/messages`, `/sessions/tasks`, `/projects/tasks`, `/tasks/create`, `/sessions/delete` |
-| Settings | `GET /settings/global`, `POST /settings/global/update`, `/settings/project`, `/settings/project/update` |
-| Status line | `POST /status-line/snapshot`, `POST /compliance/record`, `GET /compliance/current` |
-| Processes | `GET /process/agents`, `POST /process/agents/kill` |
-| Web UI | `GET /`, `/web/*` (transpiled on demand from `src/web/**` — browser-resolvable imports only), `/public/*` |
+| CI watching      | `POST /ci-watch`, `POST /ci-watch/webhook` (HMAC-verified), `GET /ci-watches`                                                                                           |
+| Issues/PRs       | `POST /projects/issues`, `/projects/prs`, `/projects/sync-now`                                                                                                          |
+| Sessions/tasks   | `POST /sessions/projects`, `/sessions/messages`, `/sessions/tasks`, `/projects/tasks`, `/tasks/create`, `/sessions/delete`                                              |
+| Settings         | `GET /settings/global`, `POST /settings/global/update`, `/settings/project`, `/settings/project/update`                                                                 |
+| Status line      | `POST /status-line/snapshot`, `POST /compliance/record`, `GET /compliance/current`                                                                                      |
+| Processes        | `GET /process/agents`, `POST /process/agents/kill`                                                                                                                      |
+| Web UI           | `GET /`, `/web/*` (transpiled on demand from `src/web/**` — browser-resolvable imports only), `/public/*`                                                               |
 
 Hooks should consume these via the helpers in `src/utils/daemon-git-state.ts` (`fetchGitStatusFromDaemon`, `fetchLastUserMessageFromDaemon`, `fetchSessionTasksFromDaemon`) rather than raw fetches; all return `null` quickly when the daemon is down so callers fall back to direct computation.
 
@@ -159,12 +159,12 @@ When a command works in a shell but its identity check fails in a hook, check wh
 
 Git starts the credential helper and the signature verifier separately. For these and other native GitHub requests on macOS, Swiz includes system roots alongside Bun's defaults when the process has no explicit CA selection. A supplied certificate bundle, CA directory or trust-store flag takes precedence. Swiz chooses the trust settings before the first request and leaves Git's configured helpers and the system keychain unchanged.
 
-| Evidence | Swiz behaviour |
-|---|---|
+| Evidence                                                                                 | Swiz behaviour                                                                                                                                                                                       |
+| ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A proxy reports a policy block, requests authentication (407), or TLS verification fails | Required identity verification stops. Optional lookups can defer. The query cache reports the category without forwarding the response body, repeating the request directly or returning stale data. |
-| A proxy connection drops | The request fails. A scheduled CI watch can poll again. |
-| GitHub returns a permission error or a rate limit | GitHub's permission and quota handling still applies. A plain 403 alone does not identify a proxy refusal. |
-| A managed network error interrupts issue sync or queued writes | The previous snapshot keeps its sync time. Replay stops for this batch and preserves pending work. |
+| A proxy connection drops                                                                 | The request fails. A scheduled CI watch can poll again.                                                                                                                                              |
+| GitHub returns a permission error or a rate limit                                        | GitHub's permission and quota handling still applies. A plain 403 alone does not identify a proxy refusal.                                                                                           |
+| A managed network error interrupts issue sync or queued writes                           | The previous snapshot keeps its sync time. Replay stops for this batch and preserves pending work.                                                                                                   |
 
 Network policy failures do not enable offline signing or start a shared GitHub outage cooldown. An independent permitted request can proceed immediately, subject to the usual call budget.
 
@@ -187,13 +187,13 @@ Network policy failures do not enable offline signing or start a shared GitHub o
 
 `AGENTS` declares per-agent metadata: settings path, config style, tool/event aliases, env-var fingerprints, and capability flags.
 
-| Agent | Settings | Config style | Tasks | Event names (sample) |
-|-------|----------|--------------|-------|----------------------|
-| claude | `~/.claude/settings.json` | nested matcher groups | ✓ | `Stop`, `PreToolUse` |
-| cursor | `~/.cursor/hooks.json` | flat list, wrapped `{version: 1, hooks}` | ✗ | `stop`, `preToolUse` |
-| gemini | `~/.gemini/settings.json` | nested; timeouts in **ms** (×1000) | ✗ | `AfterAgent`, `BeforeTool` |
-| codex | `~/.codex/hooks.json` | nested; public lifecycle and tool events | ✗ | `Stop`, `PreToolUse` |
-| antigravity | `~/.gemini/config/hooks.json` | named group; nested tools, flat lifecycle | ✗ | `Stop`, `PreInvocation` |
+| Agent       | Settings                      | Config style                              | Tasks | Event names (sample)       |
+| ----------- | ----------------------------- | ----------------------------------------- | ----- | -------------------------- |
+| claude      | `~/.claude/settings.json`     | nested matcher groups                     | ✓     | `Stop`, `PreToolUse`       |
+| cursor      | `~/.cursor/hooks.json`        | flat list, wrapped `{version: 1, hooks}`  | ✗     | `stop`, `preToolUse`       |
+| gemini      | `~/.gemini/settings.json`     | nested; timeouts in **ms** (×1000)        | ✗     | `AfterAgent`, `BeforeTool` |
+| codex       | `~/.codex/hooks.json`         | nested; public lifecycle and tool events  | ✗     | `Stop`, `PreToolUse`       |
+| antigravity | `~/.gemini/config/hooks.json` | named group; nested tools, flat lifecycle | ✗     | `Stop`, `PreInvocation`    |
 
 Tool and event translation is metadata-driven (`translateEvent`, `translateMatcher`, `toolNameForCurrentAgent`). Explicit response adapters implement each agent's native wire fields. Runtime agent detection (`src/agent-paths.ts`, re-exported by `src/detect.ts`) resolves in precedence order: explicit `--agent`/`_agent` field → env vars (`detectCurrentAgentFromEnv`) → parent `processPattern` → Codex payload fingerprinting. Daemon dispatch preserves the caller's agent identity rather than selecting its response format from the daemon's environment.
 
@@ -202,9 +202,11 @@ Tool and event translation is metadata-driven (`translateEvent`, `translateMatch
 `swiz install` reads each agent's settings file, preserves user-defined entries, replaces swiz-managed entries, and writes one dispatch entry per supported, populated, non-scheduled manifest event:
 
 ```json
-{ "type": "command",
+{
+  "type": "command",
   "command": "command -v swiz >/dev/null 2>&1 || exit 0; swiz dispatch --agent claude stop Stop",
-  "timeout": 11 }
+  "timeout": 11
+}
 ```
 
 The `command -v` guard makes hooks no-ops if swiz is uninstalled. Writes are verified after a 1.5s delay to detect agents reverting the file. `sessionstart-self-heal` re-installs missing entries; `swiz doctor` verifies sync, callability, and permissions. `installProjectHooks` keeps `.swiz/config.json` carrying the scheduled (`preCommit`/`commitMsg`/`prePush`) groups wired through `lefthook.yml`.

@@ -26,13 +26,13 @@ per pressure episode, rather than repeatedly flushing caches on every poll.
 
 Set these environment variables before starting or restarting the daemon:
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| SWIZ_DAEMON_MEMORY_LIMIT_MB | 4096 | High threshold in MiB |
-| SWIZ_DAEMON_MEMORY_RESUME_MB | 3072 | Low threshold in MiB; must be below the high threshold |
-| SWIZ_DAEMON_MEMORY_CONFIRMATIONS | 3 | Consecutive samples to enter or leave pressure |
-| SWIZ_DAEMON_MEMORY_COOLDOWN_MS | 300000 | Minimum degraded duration |
-| SWIZ_DAEMON_MEMORY_INTERVAL_MS | 30000 | Sampling interval, at least 1000 ms |
+| Variable                         | Default | Meaning                                                |
+| -------------------------------- | ------- | ------------------------------------------------------ |
+| SWIZ_DAEMON_MEMORY_LIMIT_MB      | 4096    | High threshold in MiB                                  |
+| SWIZ_DAEMON_MEMORY_RESUME_MB     | 3072    | Low threshold in MiB; must be below the high threshold |
+| SWIZ_DAEMON_MEMORY_CONFIRMATIONS | 3       | Consecutive samples to enter or leave pressure         |
+| SWIZ_DAEMON_MEMORY_COOLDOWN_MS   | 300000  | Minimum degraded duration                              |
+| SWIZ_DAEMON_MEMORY_INTERVAL_MS   | 30000   | Sampling interval, at least 1000 ms                    |
 
 All values must be positive integers. Invalid configuration fails startup.
 

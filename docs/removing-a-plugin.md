@@ -31,6 +31,7 @@ swiz plugins info <name>
 If you can't run swiz, the same three filesystem locations have to change by hand. All paths are anchored at `$HOME`.
 
 1. **Disable in user settings** — open `~/.claude/settings.json` and delete the plugin's key from the `enabledPlugins` map:
+
    ```json
    "enabledPlugins": {
      "<name>@<marketplace>": true

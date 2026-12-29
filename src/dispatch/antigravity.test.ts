@@ -50,33 +50,34 @@ function payloadFor(name: string, args: Record<string, unknown>): Record<string,
 }
 
 describe("Antigravity file hooks", () => {
-  test.each(
-    modernEdits
-  )("normalizes current %s arguments for content guards", async (name, args) => {
-    const payload = payloadFor(name, { Path: "/workspace/file.ts", ...args })
-    const original = structuredClone(payload.toolCall)
-    normalizeAgentHookPayload(payload)
-    expect(payload.toolCall).toEqual(original)
-    expect(payload.tool_use_id).toBe("native-tool-call")
-    const normalized = structuredClone(payload)
-    normalizeAgentHookPayload(payload)
-    expect(payload).toEqual(normalized)
-    expect(payload.tool_input).toMatchObject({
-      file_path: "/workspace/file.ts",
-      new_string: replacement.ReplacementContent,
-    })
-    expect(isFileEditTool(name)).toBe(true)
-    expect(
-      groupMatches({ event: "preToolUse", matcher: "Edit|Write", hooks: [] }, name, undefined)
-    ).toBe(true)
-    expect(extractFileEditTargetPaths({ Path: "/workspace/file.ts" })).toEqual([
-      "/workspace/file.ts",
-    ])
-    const response = await tsQuality.run(fileEditHookInputSchema.parse(payload))
-    expect(
-      parseValidatedAgentDispatchWireJson(response, "preToolUse", "PreToolUse", "antigravity")
-    ).toMatchObject({ decision: "deny" })
-  })
+  test.each(modernEdits)(
+    "normalizes current %s arguments for content guards",
+    async (name, args) => {
+      const payload = payloadFor(name, { Path: "/workspace/file.ts", ...args })
+      const original = structuredClone(payload.toolCall)
+      normalizeAgentHookPayload(payload)
+      expect(payload.toolCall).toEqual(original)
+      expect(payload.tool_use_id).toBe("native-tool-call")
+      const normalized = structuredClone(payload)
+      normalizeAgentHookPayload(payload)
+      expect(payload).toEqual(normalized)
+      expect(payload.tool_input).toMatchObject({
+        file_path: "/workspace/file.ts",
+        new_string: replacement.ReplacementContent,
+      })
+      expect(isFileEditTool(name)).toBe(true)
+      expect(
+        groupMatches({ event: "preToolUse", matcher: "Edit|Write", hooks: [] }, name, undefined)
+      ).toBe(true)
+      expect(extractFileEditTargetPaths({ Path: "/workspace/file.ts" })).toEqual([
+        "/workspace/file.ts",
+      ])
+      const response = await tsQuality.run(fileEditHookInputSchema.parse(payload))
+      expect(
+        parseValidatedAgentDispatchWireJson(response, "preToolUse", "PreToolUse", "antigravity")
+      ).toMatchObject({ decision: "deny" })
+    }
+  )
 
   test("normalizes current read paths and lifecycle metadata without overwriting false", () => {
     const payload = {
@@ -157,58 +158,58 @@ describe("Antigravity file hooks", () => {
     expect(result).toHaveProperty("hookSpecificOutput.permissionDecision", "deny")
   })
 
-  test.each([
-    false,
-    true,
-  ])("preserves file-edit advice and skill denials (skill gate: %s)", async (skillGate) => {
-    const cwd = await create()
-    const payload = payloadFor("write_to_file", { CodeContent: replacement.ReplacementContent })
-    payload.workspacePaths = [cwd]
-    payload._agent = "antigravity"
-    const { response } = await executeDispatch({
-      canonicalEvent: "preToolUse",
-      hookEventName: "PreToolUse",
-      daemonContext: true,
-      payloadStr: JSON.stringify(payload),
-      settingsHomeOverride: await create(),
-      manifestProvider: async () => [
-        {
-          event: "preToolUse",
-          matcher: "Edit|Write",
-          hooks: [
-            {
-              hook: skillGate
-                ? {
-                    name: "pretooluse-synthetic-skill-gate",
-                    event: "preToolUse",
-                    run: () => preToolUseDeny("Use the required skill before adding ts-nocheck"),
-                  }
-                : tsQuality,
-            },
-          ],
-        },
-      ],
-      repositoryCapabilityProvider: async () => ({
-        canonicalRoot: cwd,
-        repoKey: cwd,
-        isRepo: true,
-        repoSlug: null,
-        hasGhCli: false,
-        resolvedAt: Date.now(),
-      }),
-      replayPendingMutations: async () => {},
-    })
-    expect(response.hookExecutions).toHaveLength(1)
-    const wire = parseValidatedAgentDispatchWireJson(
-      response,
-      "preToolUse",
-      "PreToolUse",
-      "antigravity"
-    )
-    expect(wire.decision).toBe(skillGate ? "deny" : "allow")
-    expect(wire.reason).toContain("ts-nocheck")
-    expect(wire).not.toHaveProperty("hookSpecificOutput")
-  })
+  test.each([false, true])(
+    "preserves file-edit advice and skill denials (skill gate: %s)",
+    async (skillGate) => {
+      const cwd = await create()
+      const payload = payloadFor("write_to_file", { CodeContent: replacement.ReplacementContent })
+      payload.workspacePaths = [cwd]
+      payload._agent = "antigravity"
+      const { response } = await executeDispatch({
+        canonicalEvent: "preToolUse",
+        hookEventName: "PreToolUse",
+        daemonContext: true,
+        payloadStr: JSON.stringify(payload),
+        settingsHomeOverride: await create(),
+        manifestProvider: async () => [
+          {
+            event: "preToolUse",
+            matcher: "Edit|Write",
+            hooks: [
+              {
+                hook: skillGate
+                  ? {
+                      name: "pretooluse-synthetic-skill-gate",
+                      event: "preToolUse",
+                      run: () => preToolUseDeny("Use the required skill before adding ts-nocheck"),
+                    }
+                  : tsQuality,
+              },
+            ],
+          },
+        ],
+        repositoryCapabilityProvider: async () => ({
+          canonicalRoot: cwd,
+          repoKey: cwd,
+          isRepo: true,
+          repoSlug: null,
+          hasGhCli: false,
+          resolvedAt: Date.now(),
+        }),
+        replayPendingMutations: async () => {},
+      })
+      expect(response.hookExecutions).toHaveLength(1)
+      const wire = parseValidatedAgentDispatchWireJson(
+        response,
+        "preToolUse",
+        "PreToolUse",
+        "antigravity"
+      )
+      expect(wire.decision).toBe(skillGate ? "deny" : "allow")
+      expect(wire.reason).toContain("ts-nocheck")
+      expect(wire).not.toHaveProperty("hookSpecificOutput")
+    }
+  )
 })
 
 describe("Antigravity edit projection", () => {

@@ -90,20 +90,16 @@ describe("Git pre-commit", () => {
     ])
   })
 
-  test.each([
-    "tsx",
-    "js",
-    "jsx",
-    "cjs",
-    "mjs",
-    "json",
-  ])("lints .%s without typecheck", async (ext) => {
-    const result = await (await fixture([`sample.${ext}`])).hook("pre-commit")
-    expect(result.exitCode, result.stderr).toBe(0)
-    expect(result.calls).toContain(fix)
-    expect(result.calls).toContain(lint)
-    expect(result.calls).not.toContain(check)
-  })
+  test.each(["tsx", "js", "jsx", "cjs", "mjs", "json"])(
+    "lints .%s without typecheck",
+    async (ext) => {
+      const result = await (await fixture([`sample.${ext}`])).hook("pre-commit")
+      expect(result.exitCode, result.stderr).toBe(0)
+      expect(result.calls).toContain(fix)
+      expect(result.calls).toContain(lint)
+      expect(result.calls).not.toContain(check)
+    }
+  )
 
   test("an unstaged source file cannot trigger staged fixes", async () => {
     const repo = await fixture(["docs.md"])

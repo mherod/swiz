@@ -359,32 +359,28 @@ describe("daemon background Git sync", () => {
     expect(await ref()).toBe(base)
   })
 
-  test.each([
-    "untracked",
-    "staged",
-    "modified",
-    "hidden",
-    "sequencer",
-    "index.lock",
-  ])("refreshes tracking refs while preserving a checkout with %s work", async (state) => {
-    const { cwd, base, tip, sync, ref } = await checkout()
-    if (state === "hidden") await git(cwd, "update-index", "--assume-unchanged", ".gitignore")
-    if (state === "untracked") await git(cwd, "config", "status.showUntrackedFiles", "no")
-    const path =
-      state === "untracked"
-        ? "new"
-        : ["sequencer", "index.lock"].includes(state)
-          ? `.git/${state}`
-          : ".gitignore"
-    const file = join(cwd, path)
-    await Bun.write(file, ".swiz/\nignored\nlocal\n")
-    if (state === "staged") await git(cwd, "add", path)
-    expect(await sync()).toBe("busy")
-    expect(await ref("mirror/trunk")).toBe(tip)
-    expect(await ref()).toBe(base)
-    expect(await Bun.file(file).text()).toBe(".swiz/\nignored\nlocal\n")
-    expect(await git(cwd, "stash", "list")).toBe("")
-  })
+  test.each(["untracked", "staged", "modified", "hidden", "sequencer", "index.lock"])(
+    "refreshes tracking refs while preserving a checkout with %s work",
+    async (state) => {
+      const { cwd, base, tip, sync, ref } = await checkout()
+      if (state === "hidden") await git(cwd, "update-index", "--assume-unchanged", ".gitignore")
+      if (state === "untracked") await git(cwd, "config", "status.showUntrackedFiles", "no")
+      const path =
+        state === "untracked"
+          ? "new"
+          : ["sequencer", "index.lock"].includes(state)
+            ? `.git/${state}`
+            : ".gitignore"
+      const file = join(cwd, path)
+      await Bun.write(file, ".swiz/\nignored\nlocal\n")
+      if (state === "staged") await git(cwd, "add", path)
+      expect(await sync()).toBe("busy")
+      expect(await ref("mirror/trunk")).toBe(tip)
+      expect(await ref()).toBe(base)
+      expect(await Bun.file(file).text()).toBe(".swiz/\nignored\nlocal\n")
+      expect(await git(cwd, "stash", "list")).toBe("")
+    }
+  )
 
   test("leaves diverged history untouched", async () => {
     const { cwd, sync, ref, tip } = await checkout()
@@ -431,35 +427,33 @@ describe("daemon background Git sync", () => {
     expect(await git(cwd, "status", "--porcelain")).toBe("")
   })
 
-  test.each([
-    "switch",
-    "edit",
-    "disable",
-    "evict",
-  ])("rechecks after a mid-fetch %s", async (event) => {
-    const { cwd, base, config, controller, sync, ref } = await checkout()
-    const calls: string[][] = []
-    const result = sync(async (args, options) => {
-      calls.push(args)
-      const output = await spawnWithTimeout(args, options)
-      if (args.includes("fetch")) {
-        expect(options?.env?.GIT_TERMINAL_PROMPT).toBe("0")
-        expect(options?.killProcessGroup).toBe(true)
-        if (event === "switch") {
-          await git(cwd, "switch", "-c", "other")
-          await git(cwd, "branch", "--set-upstream-to", "mirror/trunk")
+  test.each(["switch", "edit", "disable", "evict"])(
+    "rechecks after a mid-fetch %s",
+    async (event) => {
+      const { cwd, base, config, controller, sync, ref } = await checkout()
+      const calls: string[][] = []
+      const result = sync(async (args, options) => {
+        calls.push(args)
+        const output = await spawnWithTimeout(args, options)
+        if (args.includes("fetch")) {
+          expect(options?.env?.GIT_TERMINAL_PROMPT).toBe("0")
+          expect(options?.killProcessGroup).toBe(true)
+          if (event === "switch") {
+            await git(cwd, "switch", "-c", "other")
+            await git(cwd, "branch", "--set-upstream-to", "mirror/trunk")
+          }
+          if (event === "edit") await Bun.write(join(cwd, "local"), "work")
+          if (event === "disable") await Bun.write(config, '{"autoPull":false}')
+          if (event === "evict") controller.abort()
         }
-        if (event === "edit") await Bun.write(join(cwd, "local"), "work")
-        if (event === "disable") await Bun.write(config, '{"autoPull":false}')
-        if (event === "evict") controller.abort()
-      }
-      return output
-    })
-    if (event === "evict") await expect(result).rejects.toThrow()
-    else expect(await result).not.toBe("fast-forwarded")
-    expect(calls.some((args) => args.includes("merge"))).toBe(false)
-    expect(await ref()).toBe(base)
-  })
+        return output
+      })
+      if (event === "evict") await expect(result).rejects.toThrow()
+      else expect(await result).not.toBe("fast-forwarded")
+      expect(calls.some((args) => args.includes("merge"))).toBe(false)
+      expect(await ref()).toBe(base)
+    }
+  )
 
   test("fetches only into tracking refs even with extra refspecs", async () => {
     const { cwd, base, tip, sync, ref } = await checkout(false)

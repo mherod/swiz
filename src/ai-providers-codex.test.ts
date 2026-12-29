@@ -214,23 +214,27 @@ test("automatic selection prefers Codex even when OpenRouter is configured", asy
   ).toEqual({ provider: "codex", text: "compatible", requests: 0 })
 })
 
-test.each([
-  "failed",
-  "missing",
-])("automatic selection falls back to OpenRouter when Codex is %s", async (mode) => {
-  const f = await fixture()
-  expect(
-    await run(
-      f,
-      `let requests = 0; globalThis.fetch = async () => { requests++; return Response.json({id: "fallback", model: "openrouter/auto", created: 0, choices: [{index: 0, finish_reason: "stop", message: {role: "assistant", content: "fallback"}}], usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}}); }; const provider = activeProvider(); const text = await promptText("hello"); console.log(JSON.stringify({provider, text, requests}));`,
-      {
-        OPENROUTER_API_KEY: "test-key",
-        ...(mode === "failed" ? { CODEX_STUB_MODE: "fail" } : { PATH: f.cwd }),
-      }
-    )
-  ).toEqual({ provider: mode === "failed" ? "codex" : "openrouter", text: "fallback", requests: 1 })
-  expect(await Bun.file(f.capture).exists()).toBe(mode === "failed")
-})
+test.each(["failed", "missing"])(
+  "automatic selection falls back to OpenRouter when Codex is %s",
+  async (mode) => {
+    const f = await fixture()
+    expect(
+      await run(
+        f,
+        `let requests = 0; globalThis.fetch = async () => { requests++; return Response.json({id: "fallback", model: "openrouter/auto", created: 0, choices: [{index: 0, finish_reason: "stop", message: {role: "assistant", content: "fallback"}}], usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}}); }; const provider = activeProvider(); const text = await promptText("hello"); console.log(JSON.stringify({provider, text, requests}));`,
+        {
+          OPENROUTER_API_KEY: "test-key",
+          ...(mode === "failed" ? { CODEX_STUB_MODE: "fail" } : { PATH: f.cwd }),
+        }
+      )
+    ).toEqual({
+      provider: mode === "failed" ? "codex" : "openrouter",
+      text: "fallback",
+      requests: 1,
+    })
+    expect(await Bun.file(f.capture).exists()).toBe(mode === "failed")
+  }
+)
 
 test.each(["text", "object"])("Codex %s generation stops fallbacks on timeout", async (kind) => {
   const f = await fixture()
@@ -284,22 +288,22 @@ test("missing Codex fails clearly without package-manager fallback", async () =>
   expect(await Bun.file(f.capture).exists()).toBe(false)
 })
 
-test.each([
-  "fail",
-  "stream-error",
-])("Codex streaming surfaces %s instead of empty success", async (mode) => {
-  const f = await fixture()
-  const result = await run(
-    f,
-    `try { await promptStreamText("hello", {provider: "codex"}); console.log(JSON.stringify({rejected:false})); } catch (error) { console.log(JSON.stringify({rejected:true, error:String(error), stderr:error.data?.stderr})); }`,
-    { CODEX_STUB_MODE: mode }
-  )
-  expect(result.rejected).toBe(true)
-  expect(result.error).toContain("exited with code 1")
-  expect(result.stderr).toContain(
-    mode === "fail" ? "fixture authentication failed" : "fixture stream failed"
-  )
-})
+test.each(["fail", "stream-error"])(
+  "Codex streaming surfaces %s instead of empty success",
+  async (mode) => {
+    const f = await fixture()
+    const result = await run(
+      f,
+      `try { await promptStreamText("hello", {provider: "codex"}); console.log(JSON.stringify({rejected:false})); } catch (error) { console.log(JSON.stringify({rejected:true, error:String(error), stderr:error.data?.stderr})); }`,
+      { CODEX_STUB_MODE: mode }
+    )
+    expect(result.rejected).toBe(true)
+    expect(result.error).toContain("exited with code 1")
+    expect(result.stderr).toContain(
+      mode === "fail" ? "fixture authentication failed" : "fixture stream failed"
+    )
+  }
+)
 
 test("Codex streaming rejects empty replies", async () => {
   const f = await fixture()

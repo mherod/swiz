@@ -253,27 +253,26 @@ describe("mounted dashboard polling", () => {
     }
   })
 
-  it.each([
-    "settings",
-    "issues",
-    "logs",
-  ] as const)("does not request session data on the %s panel, including manual selection", async (view) => {
-    await act(async () => {
-      latest.setActiveView(view)
-      await settle()
-    })
-    requests.length = 0
-    await act(async () => {
-      latest.handleSelectSession("/project", "second")
-      await settle()
-    })
-    await tick()
-    expect(
-      requests.filter(({ url }) =>
-        ["/sessions/messages", "/sessions/tasks", "/projects/tasks"].includes(url)
-      )
-    ).toEqual([])
-  })
+  it.each(["settings", "issues", "logs"] as const)(
+    "does not request session data on the %s panel, including manual selection",
+    async (view) => {
+      await act(async () => {
+        latest.setActiveView(view)
+        await settle()
+      })
+      requests.length = 0
+      await act(async () => {
+        latest.handleSelectSession("/project", "second")
+        await settle()
+      })
+      await tick()
+      expect(
+        requests.filter(({ url }) =>
+          ["/sessions/messages", "/sessions/tasks", "/projects/tasks"].includes(url)
+        )
+      ).toEqual([])
+    }
+  )
 
   it.each([
     ["transcript", ["/sessions/messages"]],

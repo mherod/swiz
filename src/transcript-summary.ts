@@ -102,11 +102,7 @@ export interface CurrentSessionUsageRecencyOptions {
 }
 
 export type CurrentSessionUsageEventKind =
-  | "tool"
-  | "skill"
-  | "bash-command"
-  | "read-file"
-  | "written-file"
+  "tool" | "skill" | "bash-command" | "read-file" | "written-file"
 
 export interface CurrentSessionUsageEvent {
   kind: CurrentSessionUsageEventKind

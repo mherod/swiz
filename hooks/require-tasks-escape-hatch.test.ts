@@ -23,12 +23,13 @@ describe("isQueueRecoveryTool", () => {
     expect(isQueueRecoveryTool(tool)).toBe(true)
   })
 
-  test.each(
-    GATED_TOOLS
-  )("control: %s is not a recovery tool, so the gate still applies", (tool) => {
-    // Without this the assertions above would pass even if the predicate returned true for all.
-    expect(isQueueRecoveryTool(tool)).toBe(false)
-  })
+  test.each(GATED_TOOLS)(
+    "control: %s is not a recovery tool, so the gate still applies",
+    (tool) => {
+      // Without this the assertions above would pass even if the predicate returned true for all.
+      expect(isQueueRecoveryTool(tool)).toBe(false)
+    }
+  )
 })
 
 describe("evaluatePretooluseRequireTasks", () => {

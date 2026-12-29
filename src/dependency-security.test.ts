@@ -44,14 +44,14 @@ test("patched extractor preserves regular files and executable modes", async () 
   expect((await stat(join(dir, "bin/rg"))).mode & 0o777).toBe(0o755)
 })
 
-test.each([
-  "../outside",
-  "/tmp/swiz-archive-outside",
-])("rejects archive symlinks targeting %s", async (target) => {
-  const { dir, archive } = await fixture()
-  await Bun.write(archive, archiveBytes([{ name: "link", text: target, mode: 0o120777 }]))
-  await expect(extract(archive, { dir })).rejects.toThrow("Symlink entry is not allowed")
-})
+test.each(["../outside", "/tmp/swiz-archive-outside"])(
+  "rejects archive symlinks targeting %s",
+  async (target) => {
+    const { dir, archive } = await fixture()
+    await Bun.write(archive, archiveBytes([{ name: "link", text: target, mode: 0o120777 }]))
+    await expect(extract(archive, { dir })).rejects.toThrow("Symlink entry is not allowed")
+  }
+)
 
 test("rejects a symlink followed by a regular file with the same name", async () => {
   const { root, dir, archive } = await fixture()
@@ -68,16 +68,16 @@ test("rejects a symlink followed by a regular file with the same name", async ()
   expect(await Bun.file(outside).text()).toBe("unchanged")
 })
 
-test.each([
-  false,
-  true,
-])("rejects an existing destination symlink (dangling=%s)", async (dangling) => {
-  const { root, dir, archive } = await fixture()
-  const outside = join(root, "outside")
-  if (!dangling) await Bun.write(outside, "unchanged")
-  await symlink(outside, join(dir, "target"))
-  await Bun.write(archive, archiveBytes([{ name: "target", text: "overwrite" }]))
-  await expect(extract(archive, { dir })).rejects.toThrow()
-  if (dangling) expect(await Bun.file(outside).exists()).toBe(false)
-  else expect(await Bun.file(outside).text()).toBe("unchanged")
-})
+test.each([false, true])(
+  "rejects an existing destination symlink (dangling=%s)",
+  async (dangling) => {
+    const { root, dir, archive } = await fixture()
+    const outside = join(root, "outside")
+    if (!dangling) await Bun.write(outside, "unchanged")
+    await symlink(outside, join(dir, "target"))
+    await Bun.write(archive, archiveBytes([{ name: "target", text: "overwrite" }]))
+    await expect(extract(archive, { dir })).rejects.toThrow()
+    if (dangling) expect(await Bun.file(outside).exists()).toBe(false)
+    else expect(await Bun.file(outside).text()).toBe("unchanged")
+  }
+)

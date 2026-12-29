@@ -18,31 +18,31 @@ const browserTools = [
 ]
 
 describe("browser MCP tool ban", () => {
-  test.each([
-    false,
-    true,
-  ])("dispatch denies browser tools with default MCP skipping (subagent=%s)", async (subagent) => {
-    const groups = bundledHookManifest.filter((group) =>
-      group.hooks.some((hook) => hookIdentifier(hook) === "pretooluse-banned-commands.ts")
-    )
-    for (const tool_name of browserTools) {
-      const result = await executeDispatch({
-        canonicalEvent: "preToolUse",
-        hookEventName: "PreToolUse",
-        settingsHomeOverride: join(tmpdir(), `swiz-browser-settings-${crypto.randomUUID()}`),
-        payloadStr: JSON.stringify({
-          cwd: process.cwd(),
-          session_id: `browser-ban-${crypto.randomUUID()}`,
-          ...(subagent ? { agent_type: "explorer", agent_id: "browser-test" } : {}),
-          tool_name,
-          tool_input: {},
-        }),
-        manifestProvider: () => Promise.resolve(groups),
-      })
-      expect(isDeny(result.response)).toBe(true)
-      expect(JSON.stringify(result.response)).toContain("cua_repl")
+  test.each([false, true])(
+    "dispatch denies browser tools with default MCP skipping (subagent=%s)",
+    async (subagent) => {
+      const groups = bundledHookManifest.filter((group) =>
+        group.hooks.some((hook) => hookIdentifier(hook) === "pretooluse-banned-commands.ts")
+      )
+      for (const tool_name of browserTools) {
+        const result = await executeDispatch({
+          canonicalEvent: "preToolUse",
+          hookEventName: "PreToolUse",
+          settingsHomeOverride: join(tmpdir(), `swiz-browser-settings-${crypto.randomUUID()}`),
+          payloadStr: JSON.stringify({
+            cwd: process.cwd(),
+            session_id: `browser-ban-${crypto.randomUUID()}`,
+            ...(subagent ? { agent_type: "explorer", agent_id: "browser-test" } : {}),
+            tool_name,
+            tool_input: {},
+          }),
+          manifestProvider: () => Promise.resolve(groups),
+        })
+        expect(isDeny(result.response)).toBe(true)
+        expect(JSON.stringify(result.response)).toContain("cua_repl")
+      }
     }
-  })
+  )
   test("keeps MCP family matching scoped to the requested server", () => {
     expect(toolMatchesToken("mcp__chrome_devtools__list_pages", "mcp__chrome_devtools__.*")).toBe(
       true

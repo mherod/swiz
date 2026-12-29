@@ -366,94 +366,102 @@ describe("mergeDuplicateTasksAcrossStores", () => {
     ["9", false],
     ["10", false],
     ["9", true],
-  ] as const)("preserves blockers when writing %s fails (after persistence: %s)", async (id, afterWrite) => {
-    const tasks = [
-      stub("1", { status: "in_progress", blocks: ["unrelated"], blockedBy: ["a"] }),
-      stub("2", { blocks: ["9", "10"], blockedBy: ["b"] }),
-      stub("9", { subject: "Deploy service", blockedBy: ["2"], blocks: ["untouched"] }),
-      stub("10", { subject: "Check browser output", blockedBy: ["2"] }),
-      stub("done", { status: "completed" }),
-      stub("cancelled", { status: "cancelled" }),
-    ]
-    const stores = await makeTaskStores(tasks)
-    const records = await readRecords(stores)
-    const written: Array<[string, string]> = []
-    const access = accessFor(stores, written)
-    const failed = await mergeDuplicateTasksAcrossStores(records, {
-      ...access,
-      write: async (address, task) => {
-        if (task.id === id && !afterWrite) throw new Error("disk full")
-        await access.write(address, task)
-        if (task.id === id) throw new Error("metadata write failed")
-      },
-    })
+  ] as const)(
+    "preserves blockers when writing %s fails (after persistence: %s)",
+    async (id, afterWrite) => {
+      const tasks = [
+        stub("1", { status: "in_progress", blocks: ["unrelated"], blockedBy: ["a"] }),
+        stub("2", { blocks: ["9", "10"], blockedBy: ["b"] }),
+        stub("9", { subject: "Deploy service", blockedBy: ["2"], blocks: ["untouched"] }),
+        stub("10", { subject: "Check browser output", blockedBy: ["2"] }),
+        stub("done", { status: "completed" }),
+        stub("cancelled", { status: "cancelled" }),
+      ]
+      const stores = await makeTaskStores(tasks)
+      const records = await readRecords(stores)
+      const written: Array<[string, string]> = []
+      const access = accessFor(stores, written)
+      const failed = await mergeDuplicateTasksAcrossStores(records, {
+        ...access,
+        write: async (address, task) => {
+          if (task.id === id && !afterWrite) throw new Error("disk full")
+          await access.write(address, task)
+          if (task.id === id) throw new Error("metadata write failed")
+        },
+      })
 
-    expect(failed.map((record) => record.task.id)).toEqual(tasks.map((task) => task.id))
-    expect(await fileExists(stores.get("2")!, "2")).toBe(true)
-    expectBlocked(failed, ["9", "10"])
-    const reloaded = await readRecords(stores)
-    expectBlocked(reloaded, ["9", "10"])
-    // A callback may throw after saving its file; either durable reference is safe.
-    if (!afterWrite) expect(failed).toEqual(reloaded)
+      expect(failed.map((record) => record.task.id)).toEqual(tasks.map((task) => task.id))
+      expect(await fileExists(stores.get("2")!, "2")).toBe(true)
+      expectBlocked(failed, ["9", "10"])
+      const reloaded = await readRecords(stores)
+      expectBlocked(reloaded, ["9", "10"])
+      // A callback may throw after saving its file; either durable reference is safe.
+      if (!afterWrite) expect(failed).toEqual(reloaded)
 
-    const recovered = await mergeDuplicateTasksAcrossStores(reloaded, access)
-    expect(recovered.map((record) => record.task.id)).toEqual(["1", "9", "10", "done", "cancelled"])
-    expect(await fileExists(stores.get("2")!, "2")).toBe(false)
-    expectBlocked(recovered, ["9", "10"])
-    expect(await readRecords(stores)).toEqual(recovered)
-    for (const dependent of recovered.filter((record) => ["9", "10"].includes(record.task.id))) {
-      expect(dependent.task.blockedBy).toEqual(["1"])
+      const recovered = await mergeDuplicateTasksAcrossStores(reloaded, access)
+      expect(recovered.map((record) => record.task.id)).toEqual([
+        "1",
+        "9",
+        "10",
+        "done",
+        "cancelled",
+      ])
+      expect(await fileExists(stores.get("2")!, "2")).toBe(false)
+      expectBlocked(recovered, ["9", "10"])
+      expect(await readRecords(stores)).toEqual(recovered)
+      for (const dependent of recovered.filter((record) => ["9", "10"].includes(record.task.id))) {
+        expect(dependent.task.blockedBy).toEqual(["1"])
+      }
+      expect(recovered[0]?.task.blocks).toEqual(["unrelated", "9", "10"])
+      expect(recovered[0]?.task.blockedBy).toEqual(["a", "b"])
+      expect(recovered.find((record) => record.task.id === "9")?.task.blocks).toEqual(["untouched"])
+      for (const [address, taskId] of written) expect(address).toBe(taskId)
+      for (const terminal of tasks.slice(-2)) {
+        expect(recovered.find((record) => record.task.id === terminal.id)?.task).toEqual(terminal)
+      }
     }
-    expect(recovered[0]?.task.blocks).toEqual(["unrelated", "9", "10"])
-    expect(recovered[0]?.task.blockedBy).toEqual(["a", "b"])
-    expect(recovered.find((record) => record.task.id === "9")?.task.blocks).toEqual(["untouched"])
-    for (const [address, taskId] of written) expect(address).toBe(taskId)
-    for (const terminal of tasks.slice(-2)) {
-      expect(recovered.find((record) => record.task.id === terminal.id)?.task).toEqual(terminal)
-    }
-  })
+  )
 
-  it.each([
-    "3",
-    "9",
-    null,
-  ])("keeps linked groups recoverable when writer %s fails", async (failedId) => {
-    const stores = await makeTaskStores([
-      stub("1", { status: "in_progress", blockedBy: ["4", "unrelated"] }),
-      stub("2"),
-      stub("3", { subject: "Commit changes", status: "in_progress" }),
-      stub("4", { subject: "Commit changes", blocks: ["2"] }),
-      stub("9", { subject: "Deploy release", blockedBy: ["2", "4"], blocks: ["untouched"] }),
-    ])
-    const records = await readRecords(stores)
-    const access = accessFor(stores, [])
-    const result = await mergeDuplicateTasksAcrossStores(records, {
-      ...access,
-      write: async (address, task) => {
-        // Every required write precedes every deletion, including another group's.
+  it.each(["3", "9", null])(
+    "keeps linked groups recoverable when writer %s fails",
+    async (failedId) => {
+      const stores = await makeTaskStores([
+        stub("1", { status: "in_progress", blockedBy: ["4", "unrelated"] }),
+        stub("2"),
+        stub("3", { subject: "Commit changes", status: "in_progress" }),
+        stub("4", { subject: "Commit changes", blocks: ["2"] }),
+        stub("9", { subject: "Deploy release", blockedBy: ["2", "4"], blocks: ["untouched"] }),
+      ])
+      const records = await readRecords(stores)
+      const access = accessFor(stores, [])
+      const result = await mergeDuplicateTasksAcrossStores(records, {
+        ...access,
+        write: async (address, task) => {
+          // Every required write precedes every deletion, including another group's.
+          expect(await fileExists(stores.get("2")!, "2")).toBe(true)
+          expect(await fileExists(stores.get("4")!, "4")).toBe(true)
+          if (task.id === failedId) throw new Error("store unavailable")
+          await access.write(address, task)
+        },
+      })
+      expectBlocked(result, ["1", "9"])
+      expectBlocked(await readRecords(stores), ["1", "9"])
+      if (failedId !== null) {
+        expect(result.map((record) => record.task.id)).toEqual(["1", "2", "3", "4", "9"])
         expect(await fileExists(stores.get("2")!, "2")).toBe(true)
         expect(await fileExists(stores.get("4")!, "4")).toBe(true)
-        if (task.id === failedId) throw new Error("store unavailable")
-        await access.write(address, task)
-      },
-    })
-    expectBlocked(result, ["1", "9"])
-    expectBlocked(await readRecords(stores), ["1", "9"])
-    if (failedId !== null) {
-      expect(result.map((record) => record.task.id)).toEqual(["1", "2", "3", "4", "9"])
-      expect(await fileExists(stores.get("2")!, "2")).toBe(true)
-      expect(await fileExists(stores.get("4")!, "4")).toBe(true)
+      }
+      const recovered = await mergeDuplicateTasksAcrossStores(await readRecords(stores), access)
+      expect(recovered.map((record) => record.task.id)).toEqual(["1", "3", "9"])
+      expect(recovered[0]?.task.blockedBy).toEqual(["3", "unrelated"])
+      expect(recovered[1]?.task.blocks).toEqual(["1"])
+      expect(recovered[2]?.task.blockedBy).toEqual(["1", "3"])
+      expect(recovered[2]?.task.blocks).toEqual(["untouched"])
+      expect(await readRecords(stores)).toEqual(recovered)
+      expect(await fileExists(stores.get("2")!, "2")).toBe(false)
+      expect(await fileExists(stores.get("4")!, "4")).toBe(false)
     }
-    const recovered = await mergeDuplicateTasksAcrossStores(await readRecords(stores), access)
-    expect(recovered.map((record) => record.task.id)).toEqual(["1", "3", "9"])
-    expect(recovered[0]?.task.blockedBy).toEqual(["3", "unrelated"])
-    expect(recovered[1]?.task.blocks).toEqual(["1"])
-    expect(recovered[2]?.task.blockedBy).toEqual(["1", "3"])
-    expect(recovered[2]?.task.blocks).toEqual(["untouched"])
-    expect(await readRecords(stores)).toEqual(recovered)
-    expect(await fileExists(stores.get("2")!, "2")).toBe(false)
-    expect(await fileExists(stores.get("4")!, "4")).toBe(false)
-  })
+  )
 
   it("leaves a corrupt cross-store group intact without touching an outside file", async () => {
     const parent = await makeStoreDir()

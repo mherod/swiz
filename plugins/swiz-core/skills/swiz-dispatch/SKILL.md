@@ -1,4 +1,5 @@
 ---
+
 name: swiz-dispatch
 description: Run `swiz dispatch` in Claude Code or Codex
 argument-hint: "[arguments]"
@@ -9,6 +10,7 @@ Use the current host's available shell tool. Arguments are the options requested
 Run the swiz `dispatch` command.
 
 Rules:
+
 - If no arguments were requested, run `swiz dispatch`.
 - If arguments were requested, run `swiz dispatch <arguments>`.
 - Summarize key output and report any errors clearly.

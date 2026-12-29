@@ -103,11 +103,10 @@ describe("disk recovery at low space", () => {
     expect(isDiskRecoveryCommand(command)).toBe(false)
   })
 
-  test.each([
-    "make -C/small all",
-    'sh -lc "cd /small && ./task"',
-    "pnpm --dir /small run verify",
-  ])("includes nested volume in %s", (command) => {
-    expect([...commandDirectories(command, "/ok")]).toContain("/small")
-  })
+  test.each(["make -C/small all", 'sh -lc "cd /small && ./task"', "pnpm --dir /small run verify"])(
+    "includes nested volume in %s",
+    (command) => {
+      expect([...commandDirectories(command, "/ok")]).toContain("/small")
+    }
+  )
 })

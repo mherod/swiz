@@ -80,94 +80,100 @@ async function fixture(scenario: Scenario) {
 
 for (const entry of ["thin", "full"] as const) {
   describe(`${entry} registry preflight`, () => {
-    test.each(scenarios)("$name", async (scenario) => {
-      const cwd = await fixture(scenario)
-      let requests = 0
-      const server = Bun.serve({
-        port: 0,
-        fetch: () => {
-          requests++
-          return scenario.deny
-            ? new Promise<Response>(() => {})
-            : Response.json({ systemMessage: "daemon reached" })
-        },
-      })
-      try {
-        if (scenario.circuitOpen) {
-          await Bun.write(
-            join(cwd, basename(swizDaemonCircuitPath(server.port!))),
-            String(Date.now())
-          )
-        }
-        const fullEntry = join(cwd, "dispatch-entry.ts")
-        if (entry === "full") {
-          const modulePath = JSON.stringify(join(import.meta.dir, "../commands/dispatch.ts"))
-          await Bun.write(
-            fullEntry,
-            [
-              `import { dispatchCommand } from ${modulePath}`,
-              "await dispatchCommand.run(process.argv.slice(2))",
-            ].join("\n")
-          )
-        }
-        const event = scenario.event ?? "preToolUse"
-        const proc = Bun.spawn(
-          [
-            "bun",
-            ...(entry === "thin" ? [indexPath, "dispatch"] : [fullEntry]),
-            "--agent",
-            "codex",
-            event,
-            event === "preToolUse" ? "PreToolUse" : "PostToolUse",
-          ],
-          {
-            cwd,
-            env: neutralAgentEnv({
-              HOME: cwd,
-              TMPDIR: cwd,
-              SWIZ_DIRECT: "1",
-              SWIZ_NO_DAEMON: "",
-              SWIZ_DAEMON_PORT: String(server.port),
-              SWIZ_DAEMON_CIRCUIT: "1",
-              SWIZ_CAPTURE_INCOMING: "0",
-              AI_TEST_NO_BACKEND: "1",
-            }),
-            stdin: new Blob([
-              JSON.stringify({
-                cwd,
-                session_id: crypto.randomUUID(),
-                tool_name: "Bash",
-                ...(scenario.subagent ? { agent_id: "test-subagent" } : {}),
-                tool_input: { command: scenario.command },
-              }),
-            ]),
-            stdout: "pipe",
-            stderr: "pipe",
-            timeout: 15_000,
+    test.each(scenarios)(
+      "$name",
+      async (scenario) => {
+        const cwd = await fixture(scenario)
+        let requests = 0
+        const server = Bun.serve({
+          port: 0,
+          fetch: () => {
+            requests++
+            return scenario.deny
+              ? new Promise<Response>(() => {})
+              : Response.json({ systemMessage: "daemon reached" })
+          },
+        })
+        try {
+          if (scenario.circuitOpen) {
+            await Bun.write(
+              join(cwd, basename(swizDaemonCircuitPath(server.port!))),
+              String(Date.now())
+            )
           }
-        )
-        const [stdout, stderr] = await Promise.all([
-          new Response(proc.stdout).text(),
-          new Response(proc.stderr).text(),
-        ])
-        expect(await proc.exited).toBe(0)
-        const response = JSON.parse(stdout.trim())
-        if (scenario.deny) {
-          expect(response.hookSpecificOutput?.permissionDecision).toBe("deny")
-          expect(response.hookSpecificOutput.permissionDecisionReason).toContain("package runners")
-          expect(response.hookSpecificOutput.permissionDecisionReason).toContain(
-            "gh issue create --repo mherod/swiz"
+          const fullEntry = join(cwd, "dispatch-entry.ts")
+          if (entry === "full") {
+            const modulePath = JSON.stringify(join(import.meta.dir, "../commands/dispatch.ts"))
+            await Bun.write(
+              fullEntry,
+              [
+                `import { dispatchCommand } from ${modulePath}`,
+                "await dispatchCommand.run(process.argv.slice(2))",
+              ].join("\n")
+            )
+          }
+          const event = scenario.event ?? "preToolUse"
+          const proc = Bun.spawn(
+            [
+              "bun",
+              ...(entry === "thin" ? [indexPath, "dispatch"] : [fullEntry]),
+              "--agent",
+              "codex",
+              event,
+              event === "preToolUse" ? "PreToolUse" : "PostToolUse",
+            ],
+            {
+              cwd,
+              env: neutralAgentEnv({
+                HOME: cwd,
+                TMPDIR: cwd,
+                SWIZ_DIRECT: "1",
+                SWIZ_NO_DAEMON: "",
+                SWIZ_DAEMON_PORT: String(server.port),
+                SWIZ_DAEMON_CIRCUIT: "1",
+                SWIZ_CAPTURE_INCOMING: "0",
+                AI_TEST_NO_BACKEND: "1",
+              }),
+              stdin: new Blob([
+                JSON.stringify({
+                  cwd,
+                  session_id: crypto.randomUUID(),
+                  tool_name: "Bash",
+                  ...(scenario.subagent ? { agent_id: "test-subagent" } : {}),
+                  tool_input: { command: scenario.command },
+                }),
+              ]),
+              stdout: "pipe",
+              stderr: "pipe",
+              timeout: 15_000,
+            }
           )
-          expect(response.decision).toBe("block")
-          expect(requests).toBe(0)
-          expect(stderr).not.toContain("allowing without local re-run")
-        } else {
-          expect(response.systemMessage).toBe("daemon reached")
-          expect(requests).toBe(1)
+          const [stdout, stderr] = await Promise.all([
+            new Response(proc.stdout).text(),
+            new Response(proc.stderr).text(),
+          ])
+          expect(await proc.exited).toBe(0)
+          const response = JSON.parse(stdout.trim())
+          if (scenario.deny) {
+            expect(response.hookSpecificOutput?.permissionDecision).toBe("deny")
+            expect(response.hookSpecificOutput.permissionDecisionReason).toContain(
+              "package runners"
+            )
+            expect(response.hookSpecificOutput.permissionDecisionReason).toContain(
+              "gh issue create --repo mherod/swiz"
+            )
+            expect(response.decision).toBe("block")
+            expect(requests).toBe(0)
+            expect(stderr).not.toContain("allowing without local re-run")
+          } else {
+            expect(response.systemMessage).toBe("daemon reached")
+            expect(requests).toBe(1)
+          }
+        } finally {
+          await server.stop(true)
         }
-      } finally {
-        await server.stop(true)
-      }
-    }, 20_000)
+      },
+      20_000
+    )
   })
 }

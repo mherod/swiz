@@ -6,13 +6,13 @@ This document describes Swiz's implementation checked against upstream documenta
 
 ## Response contracts
 
-| Agent | Tool denial | Argument rewrite | Context | Keep working after Stop |
-|-------|-------------|------------------|---------|-------------------------|
-| Claude Code | `hookSpecificOutput.permissionDecision: "deny"` | `hookSpecificOutput.updatedInput` | Event-specific `additionalContext` | `decision: "block"` with `reason` |
-| Codex | `decision: "block"` and a native denial | `updatedInput` with explicit `permissionDecision: "allow"` | Event-specific context or `systemMessage` | `decision: "block"` with `reason` |
-| Cursor | `permission: "deny"`, `agent_message` | Generic `preToolUse`: `updated_input` with explicit allow | `additional_context` on supported feedback events | `followup_message` |
-| Gemini CLI | `decision: "deny"`, `reason` | `hookSpecificOutput.tool_input` | Event-specific context or `systemMessage` | `decision: "deny"`, `reason` |
-| Antigravity | `decision: "deny"`, `reason` | `overwrite` | Lifecycle `injectSteps` | `decision: "continue"`, `reason` |
+| Agent       | Tool denial                                     | Argument rewrite                                           | Context                                           | Keep working after Stop           |
+| ----------- | ----------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------- | --------------------------------- |
+| Claude Code | `hookSpecificOutput.permissionDecision: "deny"` | `hookSpecificOutput.updatedInput`                          | Event-specific `additionalContext`                | `decision: "block"` with `reason` |
+| Codex       | `decision: "block"` and a native denial         | `updatedInput` with explicit `permissionDecision: "allow"` | Event-specific context or `systemMessage`         | `decision: "block"` with `reason` |
+| Cursor      | `permission: "deny"`, `agent_message`           | Generic `preToolUse`: `updated_input` with explicit allow  | `additional_context` on supported feedback events | `followup_message`                |
+| Gemini CLI  | `decision: "deny"`, `reason`                    | `hookSpecificOutput.tool_input`                            | Event-specific context or `systemMessage`         | `decision: "deny"`, `reason`      |
+| Antigravity | `decision: "deny"`, `reason`                    | `overwrite`                                                | Lifecycle `injectSteps`                           | `decision: "continue"`, `reason`  |
 
 Ordinary advice does not grant permission. A denial wins over an argument rewrite. Swiz requires explicit canonical approval before forwarding rewritten arguments; it removes a conflicting rewrite when a blocking result wins. Claude's ordinary allow hints are omitted, while Codex retains the explicit allow required by its rewrite contract.
 
@@ -54,12 +54,12 @@ Current `edit_file`, `write_file`, and `read_file` names are recognized alongsid
 
 `src/agents.ts` owns event mappings; `src/manifest.ts` owns handlers. Installation emits only supported, non-scheduled routes with a non-empty handler list. A known route is not evidence of an installed handler.
 
-| Agent | Mapped native events |
-|-------|----------------------|
-| Codex | `PreToolUse`, `PostToolUse`, `Stop`, `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreCompact`, `PostCompact`, `PermissionRequest`, `SubagentStart`, `SubagentStop` |
-| Cursor | `preToolUse`, `postToolUse`, `postToolUseFailure`, `stop`, `sessionStart`, `sessionEnd`, `beforeSubmitPrompt`, `preCompact`, `afterAgentResponse`, `subagentStart`, `subagentStop`; shell-specific `beforeShellExecution` and `afterShellExecution` registrations |
-| Gemini CLI | `BeforeTool`, `AfterTool`, `AfterAgent`, `SessionStart`, `SessionEnd`, `BeforeAgent`, `PreCompress`, `Notification` |
-| Antigravity | `PreToolUse`, `PostToolUse`, `Stop`, `SessionStart`, `PreInvocation` |
+| Agent       | Mapped native events                                                                                                                                                                                                                                              |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex       | `PreToolUse`, `PostToolUse`, `Stop`, `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreCompact`, `PostCompact`, `PermissionRequest`, `SubagentStart`, `SubagentStop`                                                                                          |
+| Cursor      | `preToolUse`, `postToolUse`, `postToolUseFailure`, `stop`, `sessionStart`, `sessionEnd`, `beforeSubmitPrompt`, `preCompact`, `afterAgentResponse`, `subagentStart`, `subagentStop`; shell-specific `beforeShellExecution` and `afterShellExecution` registrations |
+| Gemini CLI  | `BeforeTool`, `AfterTool`, `AfterAgent`, `SessionStart`, `SessionEnd`, `BeforeAgent`, `PreCompress`, `Notification`                                                                                                                                               |
+| Antigravity | `PreToolUse`, `PostToolUse`, `Stop`, `SessionStart`, `PreInvocation`                                                                                                                                                                                              |
 
 See [Claude lifecycle coverage](./lifecycle-event-coverage.md) for its existing route inventory.
 

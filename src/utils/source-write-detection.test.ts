@@ -11,38 +11,26 @@ async function targets(script: string, context?: ScriptContext): Promise<string[
 }
 
 describe("findSourceWrites", () => {
-  test.each([
-    "js",
-    "jsx",
-    "mjs",
-    "cjs",
-    "ts",
-    "tsx",
-    "mts",
-    "cts",
-  ])("reports a .%s target", async (extension) => {
-    expect(await targets(`await Bun.write("src/a.${extension}", code)`)).toEqual([
-      `src/a.${extension}`,
-    ])
-  })
+  test.each(["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"])(
+    "reports a .%s target",
+    async (extension) => {
+      expect(await targets(`await Bun.write("src/a.${extension}", code)`)).toEqual([
+        `src/a.${extension}`,
+      ])
+    }
+  )
 
-  test.each([
-    "html",
-    "json",
-    "jsonl",
-    "txt",
-    "md",
-    "css",
-    "csv",
-    "svg",
-  ])("ignores a .%s target", async (extension) => {
-    const script = `await Bun.write("out/a.${extension}", data)`
-    expect(await targets(script)).toEqual([])
-    // The write itself is still seen, so the empty result comes from the file type.
-    expect(await findFileWrites(script)).toEqual([
-      { api: "Bun.write", targets: [`out/a.${extension}`] },
-    ])
-  })
+  test.each(["html", "json", "jsonl", "txt", "md", "css", "csv", "svg"])(
+    "ignores a .%s target",
+    async (extension) => {
+      const script = `await Bun.write("out/a.${extension}", data)`
+      expect(await targets(script)).toEqual([])
+      // The write itself is still seen, so the empty result comes from the file type.
+      expect(await findFileWrites(script)).toEqual([
+        { api: "Bun.write", targets: [`out/a.${extension}`] },
+      ])
+    }
+  )
 
   test.each([
     ["Bun.write", `await Bun.write("a.ts", x)`],

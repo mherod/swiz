@@ -89,21 +89,21 @@ describe("posttooluse-read-claims", () => {
     expect(claims()).toEqual([])
   })
 
-  test.each([
-    SESSION,
-    PEER,
-  ])("does not read transcript history for files owned by %s", async (owner) => {
-    const transcript = join(repo, "..", "unnecessary-history.jsonl")
-    getIssueStore().recordSessionEdit(fileClaimProjectKey(repo), owner, join(repo, "dirty.ts"))
-    const files = spyOn(Bun, "file")
-    try {
-      await read("Read", { file_path: join(repo, "dirty.ts") }, { transcript_path: transcript })
-      expect(files).not.toHaveBeenCalledWith(transcript)
-      expect(claims()).toEqual([])
-    } finally {
-      files.mockRestore()
+  test.each([SESSION, PEER])(
+    "does not read transcript history for files owned by %s",
+    async (owner) => {
+      const transcript = join(repo, "..", "unnecessary-history.jsonl")
+      getIssueStore().recordSessionEdit(fileClaimProjectKey(repo), owner, join(repo, "dirty.ts"))
+      const files = spyOn(Bun, "file")
+      try {
+        await read("Read", { file_path: join(repo, "dirty.ts") }, { transcript_path: transcript })
+        expect(files).not.toHaveBeenCalledWith(transcript)
+        expect(claims()).toEqual([])
+      } finally {
+        files.mockRestore()
+      }
     }
-  })
+  )
 
   test.each([SESSION, PEER])("preserves an explicit claim held by %s", async (owner) => {
     getIssueStore().fileClaims.mutate({

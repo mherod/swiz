@@ -40,7 +40,7 @@ import {
 } from "./gemini.ts"
 
 // Re-export for backward compatibility
-export { resolveSignal, resetShutdownController }
+export { resetShutdownController, resolveSignal }
 
 // ─── Provider types ───────────────────────────────────────────────────────────
 

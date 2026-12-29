@@ -180,23 +180,23 @@ describe("FileOwnership leases", () => {
     expect(getIssueStore().listSessionEdits(projectKeyFromCwd(cwd), "session-a")).toEqual([])
   })
 
-  test.each([
-    false,
-    true,
-  ])("coordinates literal bracket routes with existing=%s", async (existing) => {
-    const paths = ["[id].ts", "app/[id]/page.tsx", "{layout}.ts"]
-    mkdirSync(join(cwd, "app/[id]"), { recursive: true })
-    if (existing) for (const path of paths) await Bun.write(join(cwd, path), "route")
-    await Bun.write(join(cwd, "i.ts"), "neighbour")
-    for (const action of ["claim", "hold", "list", "release"]) {
-      const result = call(action, "session-a", paths)
-      expect(result.ok).toBe(true)
-      expect(action === "release" ? result.released : result.claims).toHaveLength(3)
-      expect(result.claims.some((claim) => claim.file_path === join(cwd, "i.ts"))).toBe(false)
+  test.each([false, true])(
+    "coordinates literal bracket routes with existing=%s",
+    async (existing) => {
+      const paths = ["[id].ts", "app/[id]/page.tsx", "{layout}.ts"]
+      mkdirSync(join(cwd, "app/[id]"), { recursive: true })
+      if (existing) for (const path of paths) await Bun.write(join(cwd, path), "route")
+      await Bun.write(join(cwd, "i.ts"), "neighbour")
+      for (const action of ["claim", "hold", "list", "release"]) {
+        const result = call(action, "session-a", paths)
+        expect(result.ok).toBe(true)
+        expect(action === "release" ? result.released : result.claims).toHaveLength(3)
+        expect(result.claims.some((claim) => claim.file_path === join(cwd, "i.ts"))).toBe(false)
+      }
+      expect(() => call("claim", "session-a", ["*.ts"])).toThrow("exact files")
+      expect(manageFileOwnership({}, cwd, 1000).claims).toHaveLength(0)
     }
-    expect(() => call("claim", "session-a", ["*.ts"])).toThrow("exact files")
-    expect(manageFileOwnership({}, cwd, 1000).claims).toHaveLength(0)
-  })
+  )
 
   test("warns about planned files without creating them", async () => {
     await Bun.write(join(cwd, "exists.ts"), "existing")
@@ -249,12 +249,11 @@ describe("FileOwnership leases", () => {
     )
   })
 
-  test.each([
-    "hold",
-    "claim",
-  ])("evaluates queued %s after acquiring the write lock", async (action) => {
-    manageFileOwnership({ action: "claim", sessionId: "session-a", paths: ["file.ts"] }, cwd)
-    const source = `import { Database } from "bun:sqlite";
+  test.each(["hold", "claim"])(
+    "evaluates queued %s after acquiring the write lock",
+    async (action) => {
+      manageFileOwnership({ action: "claim", sessionId: "session-a", paths: ["file.ts"] }, cwd)
+      const source = `import { Database } from "bun:sqlite";
       const db = new Database(process.argv[1]);
       db.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
       const expiry = Date.now() + 700;
@@ -262,50 +261,51 @@ describe("FileOwnership leases", () => {
       process.stdout.write(String(expiry) + "\\n");
       await Bun.sleep(1400);
       db.exec("COMMIT"); db.close();`
-    const proc = Bun.spawn([process.execPath, "-e", source, dbPath], {
-      cwd,
-      env: { ...process.env, HOME: cwd, AI_TEST_NO_BACKEND: "1" },
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    const stderr = new Response(proc.stderr).text()
-    const output = proc.stdout.getReader()
-    const first = await output.read()
-    const expiry = Number(new TextDecoder().decode(first.value))
-    const remaining = (async () => {
-      while (!(await output.read()).done) {
-        /* Drain the child before checking its exit. */
+      const proc = Bun.spawn([process.execPath, "-e", source, dbPath], {
+        cwd,
+        env: { ...process.env, HOME: cwd, AI_TEST_NO_BACKEND: "1" },
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const stderr = new Response(proc.stderr).text()
+      const output = proc.stdout.getReader()
+      const first = await output.read()
+      const expiry = Number(new TextDecoder().decode(first.value))
+      const remaining = (async () => {
+        while (!(await output.read()).done) {
+          /* Drain the child before checking its exit. */
+        }
+      })()
+      let result: ReturnType<typeof manageFileOwnership>
+      try {
+        expect(Date.now()).toBeLessThan(expiry)
+        result = manageFileOwnership(
+          {
+            action,
+            sessionId: action === "hold" ? "session-a" : "session-b",
+            paths: ["file.ts"],
+            leaseSeconds: 60,
+          },
+          cwd
+        )
+      } finally {
+        await remaining
+        await proc.exited
+        expect(await stderr).toBe("")
+        expect(proc.exitCode).toBe(0)
       }
-    })()
-    let result: ReturnType<typeof manageFileOwnership>
-    try {
-      expect(Date.now()).toBeLessThan(expiry)
-      result = manageFileOwnership(
-        {
-          action,
-          sessionId: action === "hold" ? "session-a" : "session-b",
-          paths: ["file.ts"],
-          leaseSeconds: 60,
-        },
-        cwd
-      )
-    } finally {
-      await remaining
-      await proc.exited
-      expect(await stderr).toBe("")
-      expect(proc.exitCode).toBe(0)
+      if (action === "hold") {
+        expect(result.ok).toBe(false)
+        expect(result.missing).toEqual([join(cwd, "file.ts")])
+      } else {
+        expect(result.ok).toBe(true)
+        const claim = result.claims[0]!
+        expect(claim.updated_at).toBeGreaterThanOrEqual(expiry)
+        expect(claim.claimed_at).toBe(claim.updated_at)
+        expect(claim.expires_at - claim.updated_at).toBe(60_000)
+      }
     }
-    if (action === "hold") {
-      expect(result.ok).toBe(false)
-      expect(result.missing).toEqual([join(cwd, "file.ts")])
-    } else {
-      expect(result.ok).toBe(true)
-      const claim = result.claims[0]!
-      expect(claim.updated_at).toBeGreaterThanOrEqual(expiry)
-      expect(claim.claimed_at).toBe(claim.updated_at)
-      expect(claim.expires_at - claim.updated_at).toBe(60_000)
-    }
-  })
+  )
 
   test("release is idempotent and preserves edit history for handoff", () => {
     call("claim")
@@ -320,36 +320,36 @@ describe("FileOwnership leases", () => {
     expect(call("claim", "session-b").recentEdits[0]?.session_id).toBe("session-a")
   })
 
-  test.each([
-    "ELOOP",
-    "EACCES",
-  ])("isolates %s in historical edits from selected leases", async (code) => {
-    const blocked = join(cwd, "blocked")
-    const historical = join(blocked, "history.ts")
-    mkdirSync(blocked)
-    await Bun.write(historical, "history")
-    const broken = code === "ELOOP" ? join(cwd, "loop.ts") : historical
-    if (code === "ELOOP") symlinkSync(broken, broken)
-    else chmodSync(blocked, 0)
-    try {
-      const store = getIssueStore()
-      store.recordSessionEdit(projectKeyFromCwd(cwd), "session-b", broken, 1000)
-      expect(call("claim").ok).toBe(true)
-      expect(call("hold").ok).toBe(true)
-      const listed = manageFileOwnership({}, cwd, 1000)
-      expect(listed.claims).toHaveLength(1)
-      expect(listed.unresolvedEdits).toEqual([{ file_path: broken, error: code }])
-      expect(renderFileOwnership(listed)).toContain("history is incomplete")
-      expect(() => call("release", "session-a", ["file.ts", broken])).toThrow()
-      expect(manageFileOwnership({}, cwd, 1000).claims).toHaveLength(1)
-      const released = call("release")
-      expect(released.released).toEqual([join(cwd, "file.ts")])
-      expect(released.unresolvedEdits).toHaveLength(1)
-      expect(store.listSessionEdits(projectKeyFromCwd(cwd), "session-b")).toHaveLength(1)
-    } finally {
-      chmodSync(blocked, 0o700)
+  test.each(["ELOOP", "EACCES"])(
+    "isolates %s in historical edits from selected leases",
+    async (code) => {
+      const blocked = join(cwd, "blocked")
+      const historical = join(blocked, "history.ts")
+      mkdirSync(blocked)
+      await Bun.write(historical, "history")
+      const broken = code === "ELOOP" ? join(cwd, "loop.ts") : historical
+      if (code === "ELOOP") symlinkSync(broken, broken)
+      else chmodSync(blocked, 0)
+      try {
+        const store = getIssueStore()
+        store.recordSessionEdit(projectKeyFromCwd(cwd), "session-b", broken, 1000)
+        expect(call("claim").ok).toBe(true)
+        expect(call("hold").ok).toBe(true)
+        const listed = manageFileOwnership({}, cwd, 1000)
+        expect(listed.claims).toHaveLength(1)
+        expect(listed.unresolvedEdits).toEqual([{ file_path: broken, error: code }])
+        expect(renderFileOwnership(listed)).toContain("history is incomplete")
+        expect(() => call("release", "session-a", ["file.ts", broken])).toThrow()
+        expect(manageFileOwnership({}, cwd, 1000).claims).toHaveLength(1)
+        const released = call("release")
+        expect(released.released).toEqual([join(cwd, "file.ts")])
+        expect(released.unresolvedEdits).toHaveLength(1)
+        expect(store.listSessionEdits(projectKeyFromCwd(cwd), "session-b")).toHaveLength(1)
+      } finally {
+        chmodSync(blocked, 0o700)
+      }
     }
-  })
+  )
 
   test("does not mutate on invalid identities, paths or lease lengths", async () => {
     for (const input of [
@@ -383,37 +383,37 @@ describe("FileOwnership leases", () => {
     expect(manageFileOwnership({}, outside, 1000).claims).toEqual([])
   })
 
-  test.each([
-    false,
-    true,
-  ])("competing processes serialize claims with case variants=%s", async (variants) => {
-    const insensitive = await filesystemIsInsensitive()
-    const modulePath = join(import.meta.dir, "../issue-store.ts")
-    const source = `import { IssueStore } from ${JSON.stringify(modulePath)};
+  test.each([false, true])(
+    "competing processes serialize claims with case variants=%s",
+    async (variants) => {
+      const insensitive = await filesystemIsInsensitive()
+      const modulePath = join(import.meta.dir, "../issue-store.ts")
+      const source = `import { IssueStore } from ${JSON.stringify(modulePath)};
       const store = new IssueStore(process.argv[1]);
       const result = store.fileClaims.mutate({projectKey:"race",sessionId:process.argv[2],paths:[process.argv[3]],action:"claim",leaseMs:60000,clock:()=>1000});
       store.close(); process.stdout.write(JSON.stringify(result));`
-    const results = await Promise.all(
-      ["a", "b"].map(async (session) => {
-        const path = variants && session === "a" ? "Shared.ts" : "shared.ts"
-        const proc = Bun.spawn([process.execPath, "-e", source, dbPath, session, path], {
-          cwd,
-          env: { ...process.env, HOME: cwd, AI_TEST_NO_BACKEND: "1" },
-          stdout: "pipe",
-          stderr: "pipe",
+      const results = await Promise.all(
+        ["a", "b"].map(async (session) => {
+          const path = variants && session === "a" ? "Shared.ts" : "shared.ts"
+          const proc = Bun.spawn([process.execPath, "-e", source, dbPath, session, path], {
+            cwd,
+            env: { ...process.env, HOME: cwd, AI_TEST_NO_BACKEND: "1" },
+            stdout: "pipe",
+            stderr: "pipe",
+          })
+          const [stdout, stderr] = await Promise.all([
+            new Response(proc.stdout).text(),
+            new Response(proc.stderr).text(),
+          ])
+          await proc.exited
+          expect(stderr).toBe("")
+          expect(proc.exitCode).toBe(0)
+          return JSON.parse(stdout) as { ok: boolean }
         })
-        const [stdout, stderr] = await Promise.all([
-          new Response(proc.stdout).text(),
-          new Response(proc.stderr).text(),
-        ])
-        await proc.exited
-        expect(stderr).toBe("")
-        expect(proc.exitCode).toBe(0)
-        return JSON.parse(stdout) as { ok: boolean }
-      })
-    )
-    expect(results.filter((result) => result.ok)).toHaveLength(variants && !insensitive ? 2 : 1)
-  })
+      )
+      expect(results.filter((result) => result.ok)).toHaveLength(variants && !insensitive ? 2 : 1)
+    }
+  )
 
   test("samples the mutation clock once for a coherent batch", () => {
     let samples = 0

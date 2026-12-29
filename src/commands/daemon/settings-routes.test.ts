@@ -168,27 +168,25 @@ describe("settings routes", () => {
     }
   })
 
-  test.each([
-    true,
-    false,
-    "inherit",
-    null,
-  ])("accepts project Git sandbox override %s", async (value) => {
-    const ctx = createContext()
-    const req = post("/settings/project/update", {
-      cwd: "/repo",
-      updates: { gitSandboxEnforcement: value },
-    })
-    const response = await routes.handleSettingsRoutes(req, new URL(req.url), ctx)
-    expect(response?.status).toBe(200)
-    expect(projectWrites).toEqual([
-      {
+  test.each([true, false, "inherit", null])(
+    "accepts project Git sandbox override %s",
+    async (value) => {
+      const ctx = createContext()
+      const req = post("/settings/project/update", {
         cwd: "/repo",
-        updates: { gitSandboxEnforcement: typeof value === "boolean" ? value : undefined },
-      },
-    ])
-    expect(globalWrites).toEqual([])
-  })
+        updates: { gitSandboxEnforcement: value },
+      })
+      const response = await routes.handleSettingsRoutes(req, new URL(req.url), ctx)
+      expect(response?.status).toBe(200)
+      expect(projectWrites).toEqual([
+        {
+          cwd: "/repo",
+          updates: { gitSandboxEnforcement: typeof value === "boolean" ? value : undefined },
+        },
+      ])
+      expect(globalWrites).toEqual([])
+    }
+  )
 
   test("rejects an invalid Git sandbox override before writing", async () => {
     const ctx = createContext()
@@ -216,22 +214,21 @@ describe("settings routes", () => {
     expect(globalWrites).toEqual([])
   })
 
-  test.each([
-    "strictNoDirectMain",
-    "allowWorktrees",
-    "autoPull",
-  ])("rejects non-boolean %s", async (key) => {
-    const ctx = createContext()
-    const req = post("/settings/project/update", {
-      cwd: "/repo",
-      updates: { [key]: "yes" },
-    })
+  test.each(["strictNoDirectMain", "allowWorktrees", "autoPull"])(
+    "rejects non-boolean %s",
+    async (key) => {
+      const ctx = createContext()
+      const req = post("/settings/project/update", {
+        cwd: "/repo",
+        updates: { [key]: "yes" },
+      })
 
-    const response = await routes.handleSettingsRoutes(req, new URL(req.url), ctx)
+      const response = await routes.handleSettingsRoutes(req, new URL(req.url), ctx)
 
-    expect(response?.status).toBe(400)
-    expect(await response?.json()).toEqual({ error: `${key} must be a boolean` })
-  })
+      expect(response?.status).toBe(400)
+      expect(await response?.json()).toEqual({ error: `${key} must be a boolean` })
+    }
+  )
 
   test("splits project updates from the global PR merge setting", async () => {
     const ctx = createContext()

@@ -67,45 +67,45 @@ type StreamChunk =
   | { type: "text-delta"; id: string; delta: string }
   | { type: "finish"; finishReason: typeof finishReason; usage: typeof usage }
 
-test.each([
-  "chat",
-  "languageModel",
-] as const)("OpenRouter %s parses a backend response", async (kind) => {
-  const { createOpenRouter } = await import("@openrouter/ai-sdk-provider")
-  const requests: unknown[] = []
-  const provider = createOpenRouter({
-    apiKey: "test-key",
-    fetch: Object.assign(
-      async (_input: RequestInfo | URL, init?: RequestInit) => {
-        requests.push(JSON.parse(String(init?.body)))
-        return Response.json({
-          id: "compatibility-check",
-          model: "openrouter/auto",
-          created: 0,
-          choices: [
-            {
-              index: 0,
-              finish_reason: "stop",
-              message: { role: "assistant", content: "compatible" },
-            },
-          ],
-          usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
-        })
-      },
-      { preconnect: () => {} }
-    ),
-  })
-  const result = await generateText({
-    model: provider[kind]("openrouter/auto"),
-    prompt: "Check compatibility",
-    maxRetries: 0,
-  })
-  expect(result.text).toBe("compatible")
-  expect(result.usage.inputTokens).toBe(3)
-  expect(result.usage.outputTokens).toBe(2)
-  expect(requests).toHaveLength(1)
-  expect(requests[0]).toMatchObject({ model: "openrouter/auto" })
-})
+test.each(["chat", "languageModel"] as const)(
+  "OpenRouter %s parses a backend response",
+  async (kind) => {
+    const { createOpenRouter } = await import("@openrouter/ai-sdk-provider")
+    const requests: unknown[] = []
+    const provider = createOpenRouter({
+      apiKey: "test-key",
+      fetch: Object.assign(
+        async (_input: RequestInfo | URL, init?: RequestInit) => {
+          requests.push(JSON.parse(String(init?.body)))
+          return Response.json({
+            id: "compatibility-check",
+            model: "openrouter/auto",
+            created: 0,
+            choices: [
+              {
+                index: 0,
+                finish_reason: "stop",
+                message: { role: "assistant", content: "compatible" },
+              },
+            ],
+            usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
+          })
+        },
+        { preconnect: () => {} }
+      ),
+    })
+    const result = await generateText({
+      model: provider[kind]("openrouter/auto"),
+      prompt: "Check compatibility",
+      maxRetries: 0,
+    })
+    expect(result.text).toBe("compatible")
+    expect(result.usage.inputTokens).toBe(3)
+    expect(result.usage.outputTokens).toBe(2)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({ model: "openrouter/auto" })
+  }
+)
 
 // Keep the real installed model protocol and SDK adapter. Replace only backend
 // execution so compatibility failures cannot be hidden by fixture early returns.

@@ -79,16 +79,16 @@ describe("PreSkillShellCommand CLI recovery", () => {
     expect(stderr).toContain("Falling back to block")
   })
 
-  test.each([
-    "timeout",
-    "unavailable",
-  ] as const)("blocks when %s exhausts the thin-entry check", async (transport) => {
-    const { stderr } = await run({
-      transport,
-      payload: JSON.stringify({ session_id: crypto.randomUUID() }),
-    })
-    expect(stderr).toContain("blocking the unchecked injected command")
-  })
+  test.each(["timeout", "unavailable"] as const)(
+    "blocks when %s exhausts the thin-entry check",
+    async (transport) => {
+      const { stderr } = await run({
+        transport,
+        payload: JSON.stringify({ session_id: crypto.randomUUID() }),
+      })
+      expect(stderr).toContain("blocking the unchecked injected command")
+    }
+  )
 })
 
 describe.each(["thin", "full"] as const)("%s CLI native daemon replies", (entrypoint) => {

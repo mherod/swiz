@@ -112,30 +112,32 @@ describe("memory fallback across both gates", () => {
     expect((await run(captureGate, lines))?.permissionDecision).not.toBe("deny")
   })
 
-  test.each([
-    "failed",
-    "missing-result",
-    "stale",
-    "other-session",
-    "other-cwd",
-    "wrong-path",
-  ])("rejects %s fallback evidence", async (kind) => {
-    const { cwd, skillPath, run } = await fixture()
-    let read = completed(
-      "Read",
-      { file_path: kind === "wrong-path" ? join(cwd, "other/update-memory/SKILL.md") : skillPath },
-      kind === "failed",
-      kind === "stale"
-        ? { timestamp: new Date(Date.now() - 60 * 60 * 1000).toISOString() }
-        : kind === "other-session"
-          ? { sessionId: "another-session" }
-          : kind === "other-cwd"
-            ? { cwd: join(cwd, "other") }
-            : {}
-    )
-    if (kind === "missing-result") read = read.slice(0, 1)
-    const lines = [reminder, ...read, ...completed("Write", { file_path: join(cwd, "CLAUDE.md") })]
-    expect((await run(fileGate, lines, "CLAUDE.md"))?.permissionDecision).toBe("deny")
-    expect((await run(captureGate, lines))?.permissionDecision).toBe("deny")
-  })
+  test.each(["failed", "missing-result", "stale", "other-session", "other-cwd", "wrong-path"])(
+    "rejects %s fallback evidence",
+    async (kind) => {
+      const { cwd, skillPath, run } = await fixture()
+      let read = completed(
+        "Read",
+        {
+          file_path: kind === "wrong-path" ? join(cwd, "other/update-memory/SKILL.md") : skillPath,
+        },
+        kind === "failed",
+        kind === "stale"
+          ? { timestamp: new Date(Date.now() - 60 * 60 * 1000).toISOString() }
+          : kind === "other-session"
+            ? { sessionId: "another-session" }
+            : kind === "other-cwd"
+              ? { cwd: join(cwd, "other") }
+              : {}
+      )
+      if (kind === "missing-result") read = read.slice(0, 1)
+      const lines = [
+        reminder,
+        ...read,
+        ...completed("Write", { file_path: join(cwd, "CLAUDE.md") }),
+      ]
+      expect((await run(fileGate, lines, "CLAUDE.md"))?.permissionDecision).toBe("deny")
+      expect((await run(captureGate, lines))?.permissionDecision).toBe("deny")
+    }
+  )
 })

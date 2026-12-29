@@ -30,19 +30,16 @@ function context(issues: Issue[]) {
 }
 
 describe("Stop canonical readiness", () => {
-  test.each([
-    "ready",
-    "backlog",
-    "blocked",
-    "waiting",
-    "needs-breakdown",
-  ])("%s has one state and only ready is pickable", (state) => {
-    const item = issue(1, [state], 1)
-    const result = classifyStopIssues([item], "fixture/readiness")
-    expect(canonicalReadiness(item)).toEqual([state])
-    expect(result.sortedRefinement).toEqual([])
-    expect(result.sortedIssues.map((entry) => entry.number)).toEqual(state === "ready" ? [1] : [])
-  })
+  test.each(["ready", "backlog", "blocked", "waiting", "needs-breakdown"])(
+    "%s has one state and only ready is pickable",
+    (state) => {
+      const item = issue(1, [state], 1)
+      const result = classifyStopIssues([item], "fixture/readiness")
+      expect(canonicalReadiness(item)).toEqual([state])
+      expect(result.sortedRefinement).toEqual([])
+      expect(result.sortedIssues.map((entry) => entry.number)).toEqual(state === "ready" ? [1] : [])
+    }
+  )
 
   test("decomposed Hub parent shapes preserve ready-child selection", () => {
     const parents = [313, 91, 10, 4].map((number) => issue(number, ["needs-breakdown"], 2))

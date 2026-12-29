@@ -50,20 +50,23 @@ describe("provider selection policy", () => {
     ["agy", ["agy", "codex", "claude"]],
     ["claude", ["claude", "codex", "agy"]],
     ["codex", ["codex", "claude", "agy"]],
-  ] as const)("prefers %s while retaining runtime fallbacks", async (preferredProvider, expected) => {
-    for (const name of ["codex", "claude", "agy"]) installed.add(name)
-    const attempted: string[] = []
-    await expect(
-      withProviderModel(
-        async (_model, provider) => {
-          attempted.push(provider)
-          throw new Error("provider unavailable")
-        },
-        { preferredProvider }
-      )
-    ).rejects.toThrow("provider unavailable")
-    expect(attempted).toEqual([...expected])
-  })
+  ] as const)(
+    "prefers %s while retaining runtime fallbacks",
+    async (preferredProvider, expected) => {
+      for (const name of ["codex", "claude", "agy"]) installed.add(name)
+      const attempted: string[] = []
+      await expect(
+        withProviderModel(
+          async (_model, provider) => {
+            attempted.push(provider)
+            throw new Error("provider unavailable")
+          },
+          { preferredProvider }
+        )
+      ).rejects.toThrow("provider unavailable")
+      expect(attempted).toEqual([...expected])
+    }
+  )
 
   test("skips missing preferences and respects explicit overrides", async () => {
     installed.add("codex")

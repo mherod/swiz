@@ -154,29 +154,29 @@ function exhaustCalls() {
   for (let call = 0; call < 100; call++) reserveGhCall()
 }
 
-test.each([
-  "pinned",
-  "unpinned",
-])("an exhausted call budget still returns the %s keychain login", async (setup) => {
-  await accounts({ [login]: {} })
-  if (setup === "unpinned") await git("config", "--unset", pin)
-  const requests: string[] = []
-  restore = installGithubFetchFixture(login, email, (url) => {
-    requests.push(url.pathname)
-    return undefined
-  })
-  exhaustCalls()
-  expect(await get()).toBe(reply)
-  expect(
-    await githubCredential(
-      "get",
-      'protocol=https\nhost=github.com\npath=org/example.git\ncapability[]=authtype\nwwwauth[]=Basic realm="GitHub"\n\n'
-    )
-  ).toBe(reply)
-  expect(requests).toEqual([])
-  expect(reserveGhCall).toThrow(GhCallLimitReached)
-  expect(getGhCallWindowStats().used).toBe(100)
-})
+test.each(["pinned", "unpinned"])(
+  "an exhausted call budget still returns the %s keychain login",
+  async (setup) => {
+    await accounts({ [login]: {} })
+    if (setup === "unpinned") await git("config", "--unset", pin)
+    const requests: string[] = []
+    restore = installGithubFetchFixture(login, email, (url) => {
+      requests.push(url.pathname)
+      return undefined
+    })
+    exhaustCalls()
+    expect(await get()).toBe(reply)
+    expect(
+      await githubCredential(
+        "get",
+        'protocol=https\nhost=github.com\npath=org/example.git\ncapability[]=authtype\nwwwauth[]=Basic realm="GitHub"\n\n'
+      )
+    ).toBe(reply)
+    expect(requests).toEqual([])
+    expect(reserveGhCall).toThrow(GhCallLimitReached)
+    expect(getGhCallWindowStats().used).toBe(100)
+  }
+)
 
 test("an exhausted call budget cannot select a conflicting login", async () => {
   await accounts({ [login]: {} })
@@ -185,33 +185,33 @@ test("an exhausted call budget cannot select a conflicting login", async () => {
 })
 
 // PROCESS_CONTRACT_TEST: swiz resets every other helper, so an empty reply leaves Git without a login.
-test.each([
-  "pinned",
-  "unpinned",
-])("Git gets the %s login through the installed helper with no calls left", async (setup) => {
-  await accounts({ [login]: {} })
-  if (setup === "unpinned") await git("config", "--unset", pin)
-  await git("config", "credential.https://github.com.helper", "")
-  await git("config", "--add", "credential.https://github.com.helper", githubCredentialHelper())
-  await git("config", "credential.https://github.com.useHttpPath", "true")
-  setGhCallWindowForTests(join(cwd, ".cache", "swiz", "gh-calls.db"))
-  exhaustCalls()
-  const proc = Bun.spawn(["git", "credential", "fill"], {
-    cwd,
-    env: { ...process.env, HOME: cwd, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" },
-    stdin: new Blob(["protocol=https\nhost=github.com\npath=org/example.git\n\n"]),
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const [code, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ])
-  expect(stderr).toBe("")
-  expect(code).toBe(0)
-  expect(stdout).toContain(reply.trimEnd())
-})
+test.each(["pinned", "unpinned"])(
+  "Git gets the %s login through the installed helper with no calls left",
+  async (setup) => {
+    await accounts({ [login]: {} })
+    if (setup === "unpinned") await git("config", "--unset", pin)
+    await git("config", "credential.https://github.com.helper", "")
+    await git("config", "--add", "credential.https://github.com.helper", githubCredentialHelper())
+    await git("config", "credential.https://github.com.useHttpPath", "true")
+    setGhCallWindowForTests(join(cwd, ".cache", "swiz", "gh-calls.db"))
+    exhaustCalls()
+    const proc = Bun.spawn(["git", "credential", "fill"], {
+      cwd,
+      env: { ...process.env, HOME: cwd, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" },
+      stdin: new Blob(["protocol=https\nhost=github.com\npath=org/example.git\n\n"]),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [code, stdout, stderr] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ])
+    expect(stderr).toBe("")
+    expect(code).toBe(0)
+    expect(stdout).toContain(reply.trimEnd())
+  }
+)
 
 test("a missing named credential leaves Git's next helper available", async () => {
   await accounts({ second: { oauth_token: "fixture-second" } }, "second")
@@ -248,25 +248,24 @@ test("the requested HTTPS path selects its scoped login on a second remote", asy
   expect(await get()).toBe("quit=true\n\n")
 })
 
-test.each([
-  "wrong login",
-  "401",
-  "403",
-])("the requested account's %s holds even if another account times out", async (cause) => {
-  await accounts({ [login]: { oauth_token: token }, second: { oauth_token: "fixture-second" } })
-  const namedRequests: string[] = []
-  restore = installGithubFetchFixture(login, email, async (url, init) => {
-    if (new Headers(init?.headers).get("authorization") === `Bearer ${token}`) {
-      namedRequests.push(url.pathname)
-      return cause === "wrong login"
-        ? Response.json({ login: "unexpected", id: 9 })
-        : new Response("Rejected", { status: Number(cause) })
-    }
-    await Bun.sleep(25)
-    throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })
-  })
-  await expect(get(login)).rejects.toThrow(
-    `No verified pull access to github.com/org/example for ${login}.`
-  )
-  expect(namedRequests).toEqual(["/user"])
-})
+test.each(["wrong login", "401", "403"])(
+  "the requested account's %s holds even if another account times out",
+  async (cause) => {
+    await accounts({ [login]: { oauth_token: token }, second: { oauth_token: "fixture-second" } })
+    const namedRequests: string[] = []
+    restore = installGithubFetchFixture(login, email, async (url, init) => {
+      if (new Headers(init?.headers).get("authorization") === `Bearer ${token}`) {
+        namedRequests.push(url.pathname)
+        return cause === "wrong login"
+          ? Response.json({ login: "unexpected", id: 9 })
+          : new Response("Rejected", { status: Number(cause) })
+      }
+      await Bun.sleep(25)
+      throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })
+    })
+    await expect(get(login)).rejects.toThrow(
+      `No verified pull access to github.com/org/example for ${login}.`
+    )
+    expect(namedRequests).toEqual(["/user"])
+  }
+)

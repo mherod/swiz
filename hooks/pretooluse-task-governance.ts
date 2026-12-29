@@ -2412,7 +2412,7 @@ export function isComplianceSuppressible(
   entry: { state: string; at: number } | null,
   now = Date.now()
 ): boolean {
-  if (!entry || entry.state !== "healthy") return false
+  if (entry?.state !== "healthy") return false
   return now - entry.at >= COMPLIANCE_SUPPRESS_THRESHOLD_MS
 }
 

@@ -91,22 +91,22 @@ describe("Cursor native hook output", () => {
     expect(wire(input, "preToolUse", "beforeShellExecution").permission).toBe("ask")
   })
 
-  test.each([
-    "postToolUse",
-    "postToolUseFailure",
-  ])("delivers recovery context through %s", (event) => {
-    expect(
-      wire(
-        {
-          hookSpecificOutput: {
-            hookEventName: event === "postToolUse" ? "PostToolUse" : "PostToolUseFailure",
-            additionalContext: "Retry with the installed package manager.",
+  test.each(["postToolUse", "postToolUseFailure"])(
+    "delivers recovery context through %s",
+    (event) => {
+      expect(
+        wire(
+          {
+            hookSpecificOutput: {
+              hookEventName: event === "postToolUse" ? "PostToolUse" : "PostToolUseFailure",
+              additionalContext: "Retry with the installed package manager.",
+            },
           },
-        },
-        event
-      )
-    ).toEqual({ additional_context: "Retry with the installed package manager." })
-  })
+          event
+        )
+      ).toEqual({ additional_context: "Retry with the installed package manager." })
+    }
+  )
 
   test.each(["stop", "subagentStop"])("requests continued work through %s", (event) => {
     const output = wire(

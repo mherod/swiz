@@ -56,13 +56,13 @@ function expectDenied(output: Record<string, any>, reason?: string): void {
 }
 
 describe("PreSkillShellCommand contract", () => {
-  test.each([
-    "Bash",
-    "PowerShell",
-  ] as const)("accepts native %s metadata and extension fields", (tool) => {
-    const payload = { ...input("git status", tool), permission_mode: "manual", extension: false }
-    expect(preSkillShellCommandInputSchema.parse(payload)).toEqual(payload)
-  })
+  test.each(["Bash", "PowerShell"] as const)(
+    "accepts native %s metadata and extension fields",
+    (tool) => {
+      const payload = { ...input("git status", tool), permission_mode: "manual", extension: false }
+      expect(preSkillShellCommandInputSchema.parse(payload)).toEqual(payload)
+    }
+  )
 
   test.each([
     { tool_name: "Unknown" },

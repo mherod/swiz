@@ -8,6 +8,7 @@
 import type { SwizStopHook } from "../src/SwizHook.ts"
 import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import { evaluateStopPrFeedback } from "./stop-pr-feedback/evaluate.ts"
+
 export { evaluateStopPrFeedback }
 
 /** Subprocess/E2E entry only — manifest uses this hook directly. */

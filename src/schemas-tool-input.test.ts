@@ -12,11 +12,12 @@ describe.each([
   ["canonical pre-tool", toolHookInputSchema],
   ["canonical post-tool", postToolUseHookInputSchema],
 ] as const)("%s argument validation", (_name, schema) => {
-  test.each(
-    [123, "command", true, [], ["command"]].map((value) => [value])
-  )("rejects non-object tool_input %j", (tool_input) => {
-    expect(schema.safeParse({ tool_name: "Read", tool_input }).success).toBe(false)
-  })
+  test.each([123, "command", true, [], ["command"]].map((value) => [value]))(
+    "rejects non-object tool_input %j",
+    (tool_input) => {
+      expect(schema.safeParse({ tool_name: "Read", tool_input }).success).toBe(false)
+    }
+  )
 
   test("accepts absent arguments and preserves nested extension fields", () => {
     expect(schema.safeParse({ tool_name: "Read" }).success).toBe(true)

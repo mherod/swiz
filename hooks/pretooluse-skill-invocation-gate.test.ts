@@ -363,29 +363,31 @@ describe("pretooluse-skill-invocation-gate", () => {
   it.each([
     { minutesAgo: 9, decision: "allow" },
     { minutesAgo: 15, decision: "deny" },
-  ])("decides $decision for pr-open used $minutesAgo minutes and 101 turns ago", async ({
-    minutesAgo,
-    decision,
-  }) => {
-    const usedAt = Date.now() - minutesAgo * 60_000
-    const result = await runPrOpenGateSubprocess([
-      assistantLine([{ type: "tool_use", name: "Skill", input: { skill: "pr-open" } }], usedAt),
-      // Push the call past the turn limit; only the ten-minute minimum can still allow it.
-      ...Array.from({ length: 101 }, (_, index) => [
-        JSON.stringify({
-          timestamp: new Date(Date.now() - 60_000 + index * 100).toISOString(),
-          type: "user",
-          message: { content: `noop-${index}` },
-        }),
-        assistantLine([{ type: "tool_use", name: "Read", input: { file_path: `file-${index}` } }]),
-      ]).flat(),
-    ])
+  ])(
+    "decides $decision for pr-open used $minutesAgo minutes and 101 turns ago",
+    async ({ minutesAgo, decision }) => {
+      const usedAt = Date.now() - minutesAgo * 60_000
+      const result = await runPrOpenGateSubprocess([
+        assistantLine([{ type: "tool_use", name: "Skill", input: { skill: "pr-open" } }], usedAt),
+        // Push the call past the turn limit; only the ten-minute minimum can still allow it.
+        ...Array.from({ length: 101 }, (_, index) => [
+          JSON.stringify({
+            timestamp: new Date(Date.now() - 60_000 + index * 100).toISOString(),
+            type: "user",
+            message: { content: `noop-${index}` },
+          }),
+          assistantLine([
+            { type: "tool_use", name: "Read", input: { file_path: `file-${index}` } },
+          ]),
+        ]).flat(),
+      ])
 
-    expect(
-      (result as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput
-        ?.permissionDecision
-    ).toBe(decision)
-  })
+      expect(
+        (result as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput
+          ?.permissionDecision
+      ).toBe(decision)
+    }
+  )
 
   async function runPrMergeGateSubprocess(
     sessionLines: string[],

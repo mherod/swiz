@@ -206,62 +206,61 @@ describe("flat store identity and ownership", () => {
     expect((await resolveTaskById("7", "missing-primary", cwd, root, projects)).task.id).toBe("7")
   })
 
-  test.each([
-    "update",
-    "status",
-    "complete",
-  ])("CLI %s mutates the shared alias and audit", async (command) => {
-    const home = await temp.create()
-    const repo = await realpath(await temp.create())
-    const root = join(home, ".claude", "tasks")
-    const key = projectStoreKey(repo)
-    const alias = sessionStoreKey(key.key)
-    await writeTask(alias, { ...task, id: "7" }, repo, root)
-    const args =
-      command === "update"
-        ? [command, "7", "--description", "Shared progress"]
-        : command === "status"
-          ? [command, "7", "completed"]
-          : [command, "7", "--evidence", "test:flat alias"]
-    const result = await runCommandInProcess(tasksCommand, args, {
-      cwd: repo,
-      env: { ...neutralAgentEnvOverrides(), HOME: home, AI_TEST_NO_BACKEND: "1" },
-    })
-    expect(result.exitCode).toBe(0)
-    expect(result.stderr).toBe("")
-    const shared = await readTaskStore(key, root)
-    expect(await readTaskStore(alias, root)).toEqual(shared)
-    if (command === "update") expect(shared[0]?.description).toBe("Shared progress")
-    else expect(shared[0]?.status).toBe("completed")
-    const history = await readAuditLog(key.key, root)
-    expect(history).toHaveLength(1)
-    expect(history[0]?.taskId).toBe("7")
-    expect(await readdir(root)).toEqual([key.key])
-  })
-
-  test.each([
-    "7",
-    "user-7",
-  ])("aliases project and session addresses with the same logical name for task %s", async (id) => {
-    const root = await temp.create()
-    const session = sessionStoreKey(project.key)
-    await writeTask(session, { ...task, id, subject: "Native task" }, cwd, root)
-    await writeTask(project, { ...task, id, subject: "Project task" }, cwd, root)
-    const projects = join(root, "transcripts")
-
-    const matches = await findTaskAcrossSessions(id, cwd, root, projects)
-    expect(sessionDirPath(project, root)).toBe(sessionDirPath(session, root))
-    expect(matches.map((match) => match.storeKey)).toEqual([project])
-    expect((await resolveTaskById(id, "missing-primary", cwd, root, projects)).task.subject).toBe(
-      "Project task"
-    )
-
-    for (const selected of [project, session]) {
-      const resolved = await resolveTaskById(id, selected, cwd, root, projects)
-      expect(resolved.storeKey).toEqual(selected)
-      expect(resolved.task.subject).toBe("Project task")
+  test.each(["update", "status", "complete"])(
+    "CLI %s mutates the shared alias and audit",
+    async (command) => {
+      const home = await temp.create()
+      const repo = await realpath(await temp.create())
+      const root = join(home, ".claude", "tasks")
+      const key = projectStoreKey(repo)
+      const alias = sessionStoreKey(key.key)
+      await writeTask(alias, { ...task, id: "7" }, repo, root)
+      const args =
+        command === "update"
+          ? [command, "7", "--description", "Shared progress"]
+          : command === "status"
+            ? [command, "7", "completed"]
+            : [command, "7", "--evidence", "test:flat alias"]
+      const result = await runCommandInProcess(tasksCommand, args, {
+        cwd: repo,
+        env: { ...neutralAgentEnvOverrides(), HOME: home, AI_TEST_NO_BACKEND: "1" },
+      })
+      expect(result.exitCode).toBe(0)
+      expect(result.stderr).toBe("")
+      const shared = await readTaskStore(key, root)
+      expect(await readTaskStore(alias, root)).toEqual(shared)
+      if (command === "update") expect(shared[0]?.description).toBe("Shared progress")
+      else expect(shared[0]?.status).toBe("completed")
+      const history = await readAuditLog(key.key, root)
+      expect(history).toHaveLength(1)
+      expect(history[0]?.taskId).toBe("7")
+      expect(await readdir(root)).toEqual([key.key])
     }
-  })
+  )
+
+  test.each(["7", "user-7"])(
+    "aliases project and session addresses with the same logical name for task %s",
+    async (id) => {
+      const root = await temp.create()
+      const session = sessionStoreKey(project.key)
+      await writeTask(session, { ...task, id, subject: "Native task" }, cwd, root)
+      await writeTask(project, { ...task, id, subject: "Project task" }, cwd, root)
+      const projects = join(root, "transcripts")
+
+      const matches = await findTaskAcrossSessions(id, cwd, root, projects)
+      expect(sessionDirPath(project, root)).toBe(sessionDirPath(session, root))
+      expect(matches.map((match) => match.storeKey)).toEqual([project])
+      expect((await resolveTaskById(id, "missing-primary", cwd, root, projects)).task.subject).toBe(
+        "Project task"
+      )
+
+      for (const selected of [project, session]) {
+        const resolved = await resolveTaskById(id, selected, cwd, root, projects)
+        expect(resolved.storeKey).toEqual(selected)
+        expect(resolved.task.subject).toBe("Project task")
+      }
+    }
+  )
 
   test("returns the project address from legacy string input", async () => {
     const root = await temp.create()
@@ -284,58 +283,65 @@ describe("flat store identity and ownership", () => {
     ["session", "update"],
     ["session", "status"],
     ["session", "complete"],
-  ] as const)("CLI %s-store %s preserves differently named stores and audit ownership", async (kind, command) => {
-    const home = await temp.create()
-    const repo = await realpath(await temp.create())
-    const root = join(home, ".claude", "tasks")
-    const projectKey = projectStoreKey(repo)
-    const sessionKey = sessionStoreKey(`native-${projectKey.key}`)
-    const selected = kind === "project" ? projectKey : sessionKey
-    const sibling = kind === "project" ? sessionKey : projectKey
-    // The CLI's primary is the project store. Native selection exercises fallback;
-    // project selection exercises the same bare ID in two differently named stores.
-    const siblingId = kind === "project" ? "7" : "8"
-    await writeTask(
-      sessionKey,
-      { ...task, id: kind === "session" ? "7" : siblingId, subject: "Native record" },
-      repo,
-      root
-    )
-    await writeTask(
-      projectKey,
-      { ...task, id: kind === "project" ? "7" : siblingId, subject: "Project record" },
-      repo,
-      root
-    )
-    const siblingPath = join(sessionDirPath(sibling, root), `${siblingId}.json`)
-    const before = await Bun.file(siblingPath).text()
-    const args =
-      command === "update"
-        ? [command, "7", "--description", "Changed through selected address"]
-        : command === "status"
-          ? [command, "7", "completed"]
-          : [command, "7", "--evidence", "test:store ownership"]
-    const result = await runCommandInProcess(tasksCommand, [...args, "--session", projectKey.key], {
-      cwd: repo,
-      env: { ...neutralAgentEnvOverrides(), HOME: home, AI_TEST_NO_BACKEND: "1" },
-    })
-    expect(result.stderr).toBe("")
-    expect(result.exitCode).toBe(0)
-    const changed = (await readTaskStore(selected, root))[0]!
-    expect(changed.id).toBe("7")
-    if (command === "update") expect(changed.description).toBe("Changed through selected address")
-    else {
-      expect(changed.status).toBe("completed")
-      expect(result.stdout).toContain(kind === "project" ? "Project record" : "Native record")
+  ] as const)(
+    "CLI %s-store %s preserves differently named stores and audit ownership",
+    async (kind, command) => {
+      const home = await temp.create()
+      const repo = await realpath(await temp.create())
+      const root = join(home, ".claude", "tasks")
+      const projectKey = projectStoreKey(repo)
+      const sessionKey = sessionStoreKey(`native-${projectKey.key}`)
+      const selected = kind === "project" ? projectKey : sessionKey
+      const sibling = kind === "project" ? sessionKey : projectKey
+      // The CLI's primary is the project store. Native selection exercises fallback;
+      // project selection exercises the same bare ID in two differently named stores.
+      const siblingId = kind === "project" ? "7" : "8"
+      await writeTask(
+        sessionKey,
+        { ...task, id: kind === "session" ? "7" : siblingId, subject: "Native record" },
+        repo,
+        root
+      )
+      await writeTask(
+        projectKey,
+        { ...task, id: kind === "project" ? "7" : siblingId, subject: "Project record" },
+        repo,
+        root
+      )
+      const siblingPath = join(sessionDirPath(sibling, root), `${siblingId}.json`)
+      const before = await Bun.file(siblingPath).text()
+      const args =
+        command === "update"
+          ? [command, "7", "--description", "Changed through selected address"]
+          : command === "status"
+            ? [command, "7", "completed"]
+            : [command, "7", "--evidence", "test:store ownership"]
+      const result = await runCommandInProcess(
+        tasksCommand,
+        [...args, "--session", projectKey.key],
+        {
+          cwd: repo,
+          env: { ...neutralAgentEnvOverrides(), HOME: home, AI_TEST_NO_BACKEND: "1" },
+        }
+      )
+      expect(result.stderr).toBe("")
+      expect(result.exitCode).toBe(0)
+      const changed = (await readTaskStore(selected, root))[0]!
+      expect(changed.id).toBe("7")
+      if (command === "update") expect(changed.description).toBe("Changed through selected address")
+      else {
+        expect(changed.status).toBe("completed")
+        expect(result.stdout).toContain(kind === "project" ? "Project record" : "Native record")
+      }
+      expect(await readTaskStore(sibling, root)).toHaveLength(1)
+      expect(await Bun.file(siblingPath).text()).toBe(before)
+      const audit = await Bun.file(join(sessionDirPath(selected, root), ".audit-log.jsonl")).text()
+      expect(JSON.parse(audit.trim()).taskId).toBe("7")
+      expect(await Bun.file(join(sessionDirPath(sibling, root), ".audit-log.jsonl")).exists()).toBe(
+        false
+      )
     }
-    expect(await readTaskStore(sibling, root)).toHaveLength(1)
-    expect(await Bun.file(siblingPath).text()).toBe(before)
-    const audit = await Bun.file(join(sessionDirPath(selected, root), ".audit-log.jsonl")).text()
-    expect(JSON.parse(audit.trim()).taskId).toBe("7")
-    expect(await Bun.file(join(sessionDirPath(sibling, root), ".audit-log.jsonl")).exists()).toBe(
-      false
-    )
-  })
+  )
 })
 
 describe("directory-scoped task updates (#933)", () => {
@@ -349,47 +355,53 @@ describe("directory-scoped task updates (#933)", () => {
     )
     await expect(runTasks(["--dir", file])).rejects.toThrow("must name a directory")
   })
-  test.each([
-    "update",
-    "status",
-    "complete",
-  ])("CLI %s uses --dir for selection and persistence", async (command) => {
-    const home = await temp.create()
-    const ambient = await realpath(await temp.create())
-    const selectedCwd = await realpath(await temp.create())
-    const root = join(home, ".claude", "tasks")
-    const selected = projectStoreKey(selectedCwd)
-    const other = projectStoreKey(ambient)
-    await writeTask(selected, { ...task, id: "7", subject: "Selected record" }, selectedCwd, root)
-    await writeTask(other, { ...task, id: "7", subject: "Ambient record" }, ambient, root)
-    const otherPath = join(sessionDirPath(other, root), "7.json")
-    const before = await Bun.file(otherPath).text()
-    const args =
-      command === "update"
-        ? [command, "7", "--description", "Scoped change", "--dir", relative(ambient, selectedCwd)]
-        : command === "status"
-          ? [command, "7", "completed", "--dir", selectedCwd]
-          : [command, "7", "--evidence", "test:directory scope", "--dir", selectedCwd]
-    expect(collectUnknownOptionWarnings("tasks", args, tasksCommand.options)).toEqual([])
-    const result = await runCommandInProcess(tasksCommand, args, {
-      cwd: ambient,
-      env: { ...neutralAgentEnvOverrides(), HOME: home, AI_TEST_NO_BACKEND: "1" },
-    })
-    expect(result.exitCode).toBe(0)
-    expect(result.stderr).toBe("")
-    expect(result.stdout).toContain("Selected record")
-    const updated = (await readTaskStore(selected, root))[0]!
-    if (command === "update") expect(updated.description).toBe("Scoped change")
-    else expect(updated.status).toBe("completed")
-    expect(await Bun.file(otherPath).text()).toBe(before)
-    const meta = await Bun.file(join(sessionDirPath(selected, root), ".session-meta.json")).json()
-    expect(meta.cwd).toBe(selectedCwd)
-    const audit = await Bun.file(join(sessionDirPath(selected, root), ".audit-log.jsonl")).text()
-    expect(JSON.parse(audit.trim()).action).toBe(
-      command === "update" ? "field_update" : "status_change"
-    )
-    expect(await Bun.file(join(sessionDirPath(other, root), ".audit-log.jsonl")).exists()).toBe(
-      false
-    )
-  })
+  test.each(["update", "status", "complete"])(
+    "CLI %s uses --dir for selection and persistence",
+    async (command) => {
+      const home = await temp.create()
+      const ambient = await realpath(await temp.create())
+      const selectedCwd = await realpath(await temp.create())
+      const root = join(home, ".claude", "tasks")
+      const selected = projectStoreKey(selectedCwd)
+      const other = projectStoreKey(ambient)
+      await writeTask(selected, { ...task, id: "7", subject: "Selected record" }, selectedCwd, root)
+      await writeTask(other, { ...task, id: "7", subject: "Ambient record" }, ambient, root)
+      const otherPath = join(sessionDirPath(other, root), "7.json")
+      const before = await Bun.file(otherPath).text()
+      const args =
+        command === "update"
+          ? [
+              command,
+              "7",
+              "--description",
+              "Scoped change",
+              "--dir",
+              relative(ambient, selectedCwd),
+            ]
+          : command === "status"
+            ? [command, "7", "completed", "--dir", selectedCwd]
+            : [command, "7", "--evidence", "test:directory scope", "--dir", selectedCwd]
+      expect(collectUnknownOptionWarnings("tasks", args, tasksCommand.options)).toEqual([])
+      const result = await runCommandInProcess(tasksCommand, args, {
+        cwd: ambient,
+        env: { ...neutralAgentEnvOverrides(), HOME: home, AI_TEST_NO_BACKEND: "1" },
+      })
+      expect(result.exitCode).toBe(0)
+      expect(result.stderr).toBe("")
+      expect(result.stdout).toContain("Selected record")
+      const updated = (await readTaskStore(selected, root))[0]!
+      if (command === "update") expect(updated.description).toBe("Scoped change")
+      else expect(updated.status).toBe("completed")
+      expect(await Bun.file(otherPath).text()).toBe(before)
+      const meta = await Bun.file(join(sessionDirPath(selected, root), ".session-meta.json")).json()
+      expect(meta.cwd).toBe(selectedCwd)
+      const audit = await Bun.file(join(sessionDirPath(selected, root), ".audit-log.jsonl")).text()
+      expect(JSON.parse(audit.trim()).action).toBe(
+        command === "update" ? "field_update" : "status_change"
+      )
+      expect(await Bun.file(join(sessionDirPath(other, root), ".audit-log.jsonl")).exists()).toBe(
+        false
+      )
+    }
+  )
 })

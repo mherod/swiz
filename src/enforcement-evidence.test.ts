@@ -131,19 +131,20 @@ describe("browser policy fixtures", () => {
     expect(fixture.payload).not.toHaveProperty("tool_response")
     expect(fixture.redacted).toBe(true)
   })
-  test.each([
-    "Bash",
-    "exec_command",
-    "functions.exec_command",
-  ])("denies a resolved computed command via %s without execution", async (tool) => {
-    const executable = ["play", "writer"].join("")
-    const command = `false && npx --offline --yes ${executable}@latest skill`
-    expect(await replayBrowserPolicy({ tool_name: tool, tool_input: { command } })).toMatchObject({
-      decision: "deny",
-      coverage: "resolved-shell-command",
-      executed: false,
-    })
-  })
+  test.each(["Bash", "exec_command", "functions.exec_command"])(
+    "denies a resolved computed command via %s without execution",
+    async (tool) => {
+      const executable = ["play", "writer"].join("")
+      const command = `false && npx --offline --yes ${executable}@latest skill`
+      expect(await replayBrowserPolicy({ tool_name: tool, tool_input: { command } })).toMatchObject(
+        {
+          decision: "deny",
+          coverage: "resolved-shell-command",
+          executed: false,
+        }
+      )
+    }
+  )
   test("does not evaluate dynamic JavaScript or treat it as an allow", async () => {
     expect(
       await replayBrowserPolicy({

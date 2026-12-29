@@ -38,8 +38,7 @@ async function restrictExpectedEventsToClient(
 
 /** Outcome of reading and parsing an agent settings JSON file for config-sync checks. */
 type AgentSettingsLoadResult =
-  | { ok: true; settings: Record<string, unknown> }
-  | { ok: false; diagnostic: CheckResult }
+  { ok: true; settings: Record<string, unknown> } | { ok: false; diagnostic: CheckResult }
 
 async function loadAgentSettings(agent: AgentDef): Promise<AgentSettingsLoadResult> {
   const file = Bun.file(agent.settingsPath)

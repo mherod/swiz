@@ -531,19 +531,18 @@ describe("standingWantedLevel", () => {
     expect(standingWantedLevel(lines, ENOW).wantedLevel).toBe(2)
   })
 
-  it.each([
-    "Skill",
-    "WebSearch",
-    "TaskCreate",
-  ])("de-escalates to clear after good behaviour: %s", (tool) => {
-    const lines = [
-      ...deniedBashAttempt("a", "git push", ETS),
-      ...deniedBashAttempt("b", "git push", ETS),
-      ...deniedBashAttempt("c", "git push", ETS),
-      ...succeededTool("d", tool),
-    ]
-    expect(standingWantedLevel(lines, ENOW).wantedLevel).toBe(0)
-  })
+  it.each(["Skill", "WebSearch", "TaskCreate"])(
+    "de-escalates to clear after good behaviour: %s",
+    (tool) => {
+      const lines = [
+        ...deniedBashAttempt("a", "git push", ETS),
+        ...deniedBashAttempt("b", "git push", ETS),
+        ...deniedBashAttempt("c", "git push", ETS),
+        ...succeededTool("d", tool),
+      ]
+      expect(standingWantedLevel(lines, ENOW).wantedLevel).toBe(0)
+    }
+  )
 
   it("clears after good behaviour (a successful most-recent action)", () => {
     const lines = [

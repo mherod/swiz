@@ -78,10 +78,7 @@ export type TextBlock = z.infer<typeof textBlockSchema>
 export type ToolUseBlock = z.infer<typeof toolUseBlockSchema>
 export type ToolResultBlock = z.infer<typeof toolResultBlockSchema>
 export type ContentBlock =
-  | TextBlock
-  | ToolUseBlock
-  | ToolResultBlock
-  | { type: string; [key: string]: unknown }
+  TextBlock | ToolUseBlock | ToolResultBlock | { type: string; [key: string]: unknown }
 
 export interface TranscriptEntry {
   type: string

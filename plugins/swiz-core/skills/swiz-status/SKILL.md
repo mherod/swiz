@@ -1,4 +1,5 @@
 ---
+
 name: swiz-status
 description: Run `swiz status` in Claude Code or Codex
 argument-hint: "[arguments]"
@@ -9,6 +10,7 @@ Use the current host's available shell tool. Arguments are the options requested
 Run the swiz `status` command.
 
 Rules:
+
 - If no arguments were requested, run `swiz status`.
 - If arguments were requested, run `swiz status <arguments>`.
 - Summarize key output and report any errors clearly.

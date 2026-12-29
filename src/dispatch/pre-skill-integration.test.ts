@@ -37,60 +37,63 @@ function group(run: () => SwizHookOutput, async = false): HookGroup {
 describe("registered PreSkillShellCommand policy", () => {
   for (const daemonContext of [false, true]) {
     for (const isRepo of [false, true]) {
-      test.each([
-        false,
-        true,
-      ])(`blocks with daemon=${daemonContext}, repository=${isRepo}, subagent=%s`, async (subagent) => {
-        const cwd = await temp.create()
-        const input = {
-          ...payload(cwd, "rm -rf /tmp/injected-command-fixture"),
-          ...(subagent ? { agent_id: "child", agent_type: "Explore" } : {}),
+      test.each([false, true])(
+        `blocks with daemon=${daemonContext}, repository=${isRepo}, subagent=%s`,
+        async (subagent) => {
+          const cwd = await temp.create()
+          const input = {
+            ...payload(cwd, "rm -rf /tmp/injected-command-fixture"),
+            ...(subagent ? { agent_id: "child", agent_type: "Explore" } : {}),
+          }
+          const result = await executeDispatch({
+            canonicalEvent,
+            hookEventName,
+            payloadStr: JSON.stringify(input),
+            daemonContext,
+            settingsHomeOverride: await temp.create(),
+            repositoryCapabilityProvider: async () => ({
+              canonicalRoot: cwd,
+              repoKey: "pre-skill-integration",
+              isRepo,
+              repoSlug: null,
+              hasGhCli: false,
+              resolvedAt: Date.now(),
+            }),
+            replayPendingMutations: async () => {},
+            disableTranscriptSummaryFallback: true,
+          })
+          expect(result.timing.hookCount).toBe(1)
+          expect(result.response.hookSpecificOutput).toMatchObject({
+            hookEventName,
+            permissionDecision: "deny",
+          })
+          expect(result.response.hookSpecificOutput.permissionDecisionReason).toContain(
+            "destructive deletion"
+          )
         }
-        const result = await executeDispatch({
-          canonicalEvent,
-          hookEventName,
-          payloadStr: JSON.stringify(input),
-          daemonContext,
-          settingsHomeOverride: await temp.create(),
-          repositoryCapabilityProvider: async () => ({
-            canonicalRoot: cwd,
-            repoKey: "pre-skill-integration",
-            isRepo,
-            repoSlug: null,
-            hasGhCli: false,
-            resolvedAt: Date.now(),
-          }),
-          replayPendingMutations: async () => {},
-          disableTranscriptSummaryFallback: true,
-        })
-        expect(result.timing.hookCount).toBe(1)
-        expect(result.response.hookSpecificOutput).toMatchObject({
-          hookEventName,
-          permissionDecision: "deny",
-        })
-        expect(result.response.hookSpecificOutput.permissionDecisionReason).toContain(
-          "destructive deletion"
-        )
-      })
+      )
     }
   }
 
   test.each([
     ["Bash", "git status --short"],
     ["PowerShell", "Get-Location"],
-  ])("permits ordinary %s context commands without loading prerequisites", async (tool, command) => {
-    const cwd = await temp.create()
-    const result = await executeDispatch({
-      canonicalEvent,
-      hookEventName,
-      payloadStr: JSON.stringify(payload(cwd, command!, tool)),
-      settingsHomeOverride: await temp.create(),
-      disableTranscriptSummaryFallback: true,
-    })
-    expect(result.timing.hookCount).toBe(1)
-    expect(result.response.hookSpecificOutput).toEqual({ hookEventName })
-    expect(result.response.continue).not.toBe(false)
-  })
+  ])(
+    "permits ordinary %s context commands without loading prerequisites",
+    async (tool, command) => {
+      const cwd = await temp.create()
+      const result = await executeDispatch({
+        canonicalEvent,
+        hookEventName,
+        payloadStr: JSON.stringify(payload(cwd, command!, tool)),
+        settingsHomeOverride: await temp.create(),
+        disableTranscriptSummaryFallback: true,
+      })
+      expect(result.timing.hookCount).toBe(1)
+      expect(result.response.hookSpecificOutput).toEqual({ hookEventName })
+      expect(result.response.continue).not.toBe(false)
+    }
+  )
 })
 
 describe("PreSkill replay", () => {

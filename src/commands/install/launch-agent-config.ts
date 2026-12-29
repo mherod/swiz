@@ -44,12 +44,7 @@ export interface LaunchAgentFileStatus {
 }
 
 export type LaunchAgentFileAction =
-  | "unsupported"
-  | "unchanged"
-  | "install"
-  | "reload"
-  | "load"
-  | "remove"
+  "unsupported" | "unchanged" | "install" | "reload" | "load" | "remove"
 
 export async function inspectLaunchAgentFile(
   config: LaunchAgentConfig,

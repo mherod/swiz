@@ -267,7 +267,7 @@ function findSettledAttemptInBlocks(
 ): SettledAttempt | null {
   for (let j = blocks.length - 1; j >= 0; j--) {
     const block = blocks[j]
-    if (!block || block.type !== "tool_use") continue
+    if (block?.type !== "tool_use") continue
     const result = results.get(String(block.id ?? ""))
     if (!result) continue
     const key = attemptKey(String(block.name ?? ""), block.input)
@@ -286,7 +286,7 @@ export function lastSettledAttempt(lines: string[]): SettledAttempt | null {
   const results = collectResults(lines)
   for (let i = lines.length - 1; i >= 0; i--) {
     const parsed = entryBlocks(lines[i] ?? "")
-    if (!parsed || parsed.entry.type !== "assistant") continue
+    if (parsed?.entry.type !== "assistant") continue
     const attempt = findSettledAttemptInBlocks(parsed.blocks, results)
     if (attempt) return attempt
   }
@@ -302,7 +302,7 @@ export function collectBlockedAttempts(lines: string[]): BlockedAttempt[] {
   const attempts: BlockedAttempt[] = []
   for (const line of lines) {
     const parsed = entryBlocks(line)
-    if (!parsed || parsed.entry.type !== "assistant") continue
+    if (parsed?.entry.type !== "assistant") continue
     const entryTimestampMs = parseTimestampMs(parsed.entry.timestamp)
     for (const block of parsed.blocks) {
       const attempt = blockedAttemptFromBlock(block, results, entryTimestampMs)
@@ -429,7 +429,7 @@ export function standingWantedLevel(
 ): InfractionAssessment {
   const last = lastSettledAttempt(lines)
   // Last action succeeded / there were none / the cooldown was served → cleared.
-  if (!last || !last.denied || last.isCooldown) return wantedAssessment("none", 0, "", "")
+  if (!last?.denied || last.isCooldown) return wantedAssessment("none", 0, "", "")
 
   const count = denialCountForKey(last.key, collectBlockedAttempts(lines), nowMs, windowMs)
   const level: InfractionLevel =

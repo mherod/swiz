@@ -472,17 +472,31 @@ th {
   font-variant-numeric: tabular-nums;
 }
 
+.diagnostic-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.55rem;
+}
+
+.diagnostic-breakdown > span {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.22rem 0.55rem;
+  color: var(--text-muted);
+  font-size: var(--type-caption);
+}
+
+.diagnostic-breakdown strong {
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
 .count-cell {
   display: grid;
   grid-template-columns: auto minmax(56px, 1fr);
   align-items: center;
   gap: 8px;
-}
-
-.count-cell > span:first-child {
-  min-width: 2ch;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
 }
 
 .count-bar {
@@ -497,6 +511,12 @@ th {
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, #6e8dff, #66d8ff);
+}
+
+.count-cell > span:first-child {
+  min-width: 2ch;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 tbody tr:hover {
@@ -1234,10 +1254,6 @@ tbody tr:hover {
   transition: transform 120ms ease;
 }
 
-.session-group-collapsible[open] > summary::before {
-  transform: rotate(90deg);
-}
-
 .session-group-list {
   list-style: none;
   margin: 6px 0 0;
@@ -1904,6 +1920,11 @@ tbody tr:hover {
   cursor: pointer;
 }
 
+.logs-toggle input[type="checkbox"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .settings-toggle-row input[type="checkbox"]:focus-visible {
   outline: 2px solid rgba(126, 170, 255, 0.85);
   outline-offset: 2px;
@@ -2274,10 +2295,6 @@ tbody tr:hover {
   margin-right: var(--space-1);
 }
 
-.tool-calls-more[open] > summary::before {
-  transform: rotate(90deg);
-}
-
 .tool-calls-more-list {
   margin-top: var(--space-1);
 }
@@ -2608,10 +2625,6 @@ tbody tr:hover {
   content: "▸";
   color: var(--color-blue-400);
   font-size: 0.7rem;
-}
-
-.tool-stats-bar[open] > summary::before {
-  transform: rotate(90deg);
 }
 
 .tool-stats-total {
@@ -3167,14 +3180,14 @@ tbody tr:hover {
   cursor: pointer;
 }
 
-.task-cancel-btn:hover:not(:disabled) {
-  border-color: rgba(236, 119, 119, 0.6);
-  background: rgba(236, 119, 119, 0.2);
-}
-
 .task-cancel-btn:disabled {
   cursor: default;
   opacity: 0.6;
+}
+
+.task-cancel-btn:hover:not(:disabled) {
+  border-color: rgba(236, 119, 119, 0.6);
+  background: rgba(236, 119, 119, 0.2);
 }
 
 .new-task-form {
@@ -3659,14 +3672,6 @@ tbody tr:hover {
   color: #9ec0ff;
 }
 
-.metric-details[open] > summary::before {
-  content: "▾ ";
-}
-
-.metric-details > summary:hover {
-  background: rgba(89, 126, 206, 0.28);
-}
-
 .metric-details > table,
 .metric-details > ul {
   margin-top: 8px;
@@ -3767,10 +3772,6 @@ tbody tr:hover {
   color: var(--color-blue-400);
 }
 
-.stats-diagnostics[open] > summary::before {
-  transform: rotate(90deg);
-}
-
 .stats-diagnostics-content {
   display: grid;
   gap: var(--space-3);
@@ -3833,26 +3834,6 @@ tbody tr:hover {
   font-size: var(--type-caption);
 }
 
-.diagnostic-breakdown {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem;
-  margin-top: 0.55rem;
-}
-
-.diagnostic-breakdown > span {
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 0.22rem 0.55rem;
-  color: var(--text-muted);
-  font-size: var(--type-caption);
-}
-
-.diagnostic-breakdown strong {
-  color: var(--text-main);
-  font-variant-numeric: tabular-nums;
-}
-
 .session-token-stats {
   width: 100%;
   margin-top: var(--space-1);
@@ -3888,6 +3869,18 @@ tbody tr:hover {
   margin-right: var(--space-1);
 }
 
+.metric-details > summary:hover {
+  background: rgba(89, 126, 206, 0.28);
+}
+
+.metric-details[open] > summary::before {
+  content: "▾ ";
+}
+
+.session-group-collapsible[open] > summary::before,
+.tool-calls-more[open] > summary::before,
+.tool-stats-bar[open] > summary::before,
+.stats-diagnostics[open] > summary::before,
 .stats-help[open] > summary::before {
   transform: rotate(90deg);
 }
@@ -4486,11 +4479,6 @@ tbody tr:hover {
   border-radius: var(--radius-sm);
   padding: 4px 8px;
   background: rgba(35, 58, 104, 0.18);
-}
-
-.logs-toggle input[type="checkbox"] {
-  accent-color: var(--accent);
-  cursor: pointer;
 }
 
 .logs-refresh {

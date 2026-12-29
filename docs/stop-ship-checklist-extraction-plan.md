@@ -24,6 +24,7 @@
    - Action plan generation for issue triage
 
 **Current Flow** (evaluateStopShipChecklist, lines 198-292):
+
 ```
 Input (StopHookInput)
   ↓
@@ -71,7 +72,7 @@ interface WorkflowGate {
 }
 
 interface WorkflowStep {
-  kind: 'git' | 'ci' | 'issues'
+  kind: "git" | "ci" | "issues"
   summary: string
   planSteps: ActionPlanItem[]
 }
@@ -85,7 +86,7 @@ interface ShipChecklistContext {
 
 interface ShipChecklistResult {
   blocked: boolean
-  steps: WorkflowStep[]  // Ordered by workflow sequence
+  steps: WorkflowStep[] // Ordered by workflow sequence
 }
 ```
 
@@ -107,6 +108,7 @@ async function resolveShipChecklistContext(
 ```
 
 **Reusable helpers**:
+
 - `resolveTargetBranch()` (already in stop-ship-checklist.ts, move here)
 - `loadGateSettings()` (extract from evaluateStopShipChecklist)
 
@@ -117,9 +119,7 @@ async function resolveShipChecklistContext(
 **Source**: Reuse `collectGitWorkflowStop()` from stop-git-status.ts
 
 ```typescript
-export async function collectGitWorkflow(
-  input: StopHookInput
-): Promise<GitWorkflowStep | null>
+export async function collectGitWorkflow(input: StopHookInput): Promise<GitWorkflowStep | null>
 
 // Returns: { kind: 'git', summary, planSteps }
 // Or null if no git workflow is blocking
@@ -149,13 +149,14 @@ export async function collectCiWorkflow(
 // Or null if no CI is blocking
 
 interface CIWorkflowStep {
-  kind: 'ci'
+  kind: "ci"
   summary: string
   planSteps: ActionPlanItem[]
 }
 ```
 
 **Implementation patterns**:
+
 - Store-first caching via `getIssueStoreReader().getCiBranchRuns()` + `getIssueStore().upsertCiBranchRuns()`
 - Polling with exponential backoff (5s intervals, max 30s)
 - Fail-open: returns null on missing prerequisites (no branch, no GitHub remote)
@@ -182,9 +183,7 @@ export async function collectIssuesWorkflow(
 **Purpose**: Unify action plans from all three workflows into a single numbered checklist.
 
 ```typescript
-function buildUnifiedActionPlan(
-  steps: WorkflowStep[]
-): { preamble: string; plan: string }
+function buildUnifiedActionPlan(steps: WorkflowStep[]): { preamble: string; plan: string }
 
 // Preamble: "You cannot stop until everything below is resolved..."
 // Plan: Numbered checklist combining all workflow steps
@@ -213,9 +212,7 @@ export async function collectShipChecklistStopParsed(
 // 5. Create session tasks (mergeActionPlanIntoTasks)
 // 6. Return result
 
-export async function evaluateStopShipChecklist(
-  input: StopHookInput
-): Promise<SwizHookOutput>
+export async function evaluateStopShipChecklist(input: StopHookInput): Promise<SwizHookOutput>
 
 // Entry point:
 // 1. Call collectShipChecklistStopParsed()
@@ -224,6 +221,7 @@ export async function evaluateStopShipChecklist(
 ```
 
 **Error Handling** (fail-open pattern):
+
 - All async operations wrapped in try-catch
 - Returns null on missing prerequisites (branch, repo, gh CLI)
 - Returns empty result {} if all gates are disabled
@@ -235,7 +233,8 @@ export async function evaluateStopShipChecklist(
 
 **Problem**: Git workflow is in stop-git-status.ts, issues workflow is in stop-personal-repo-issues. Do we extract common helpers?
 
-**Solution**: 
+**Solution**:
+
 - Keep stop-git-status.ts and stop-personal-repo-issues as separate, focused hooks
 - Export a "parsed" function (e.g., `collectGitWorkflowStop()`) that returns structured data without emitting SwizHookOutput
 - Stop-ship-checklist imports and calls these functions, then unifies their outputs
@@ -247,6 +246,7 @@ This maintains separation of concerns: each hook can run standalone AND be compo
 **Problem**: All three workflows use IssueStore. Concurrent polling could cause cache thrashing.
 
 **Solution**:
+
 - Use per-workflow cache keys (e.g., `getCiBranchRuns(repo, branch)`)
 - Rely on IssueStore's internal locking/MVCC for thread-safety
 - Keep cache TTLs separate (issues → session-based, CI runs → 5-min window)
@@ -256,6 +256,7 @@ This maintains separation of concerns: each hook can run standalone AND be compo
 **Problem**: Three independent gates (gitStatusGate, githubCiGate, personalRepoIssuesGate) with defaults. Need to load once, not three times.
 
 **Solution**:
+
 - Load settings once in `context.ts` → `resolveShipChecklistContext()`
 - Return a WorkflowGate object with all three flags
 - Pass context to each workflow function
@@ -265,6 +266,7 @@ This maintains separation of concerns: each hook can run standalone AND be compo
 **Problem**: Agent sees a single numbered plan. Order must be logical: git → ci → issues.
 
 **Solution**:
+
 - define fixed order in buildUnifiedActionPlan()
 - If git is blocking, it's step 1
 - If ci is blocking, it's step 2
@@ -276,6 +278,7 @@ This maintains separation of concerns: each hook can run standalone AND be compo
 **Problem**: Each workflow may create its own tasks. Do we merge them?
 
 **Solution**:
+
 - Current behavior: `mergeActionPlanIntoTasks()` called once per workflow
 - After unification: call `mergeActionPlanIntoTasks(unifiedPlan)` once
 - Task subject: "Complete ship checklist" (unified, not per-workflow)

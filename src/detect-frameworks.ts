@@ -35,16 +35,7 @@ export async function fileExists(path: string): Promise<boolean> {
  * Stable across releases — these become part of the manifest DSL.
  */
 export type ProjectStack =
-  | "bun"
-  | "node"
-  | "go"
-  | "python"
-  | "ruby"
-  | "rust"
-  | "java"
-  | "php"
-  | "kotlin"
-  | "gradle"
+  "bun" | "node" | "go" | "python" | "ruby" | "rust" | "java" | "php" | "kotlin" | "gradle"
 
 const _stackCache = new CappedMap<string, Promise<ProjectStack[]>>(200)
 

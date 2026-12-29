@@ -247,31 +247,31 @@ describe("readNativeTaskToolAvailability", () => {
     )
   })
 
-  test.each([
-    "preToolUse",
-    "postToolUse",
-  ])("preserves incomplete cold %s evidence until its newline arrives", async (event) => {
-    const dir = await mkdtemp(join(tmpdir(), "swiz-capture-partial-"))
-    const path = join(dir, `${event}.jsonl`)
-    const record = JSON.stringify({
-      session_id: "session-a",
-      _toolSearch: { query: "select:TaskCreate", matches: [] },
-    })
-    await Bun.write(path, record.slice(0, -3))
-    expect(await readNativeTaskToolAvailability("session-a", dir)).toBe("unknown")
-    await appendFile(path, record.slice(-3))
-    expect(await readNativeTaskToolAvailability("session-a", dir)).toBe("unknown")
-    await appendFile(path, "\n")
-    expect(await readNativeTaskToolAvailability("session-a", dir)).toBe("absent")
-    await appendFile(
-      path,
-      `${JSON.stringify({
+  test.each(["preToolUse", "postToolUse"])(
+    "preserves incomplete cold %s evidence until its newline arrives",
+    async (event) => {
+      const dir = await mkdtemp(join(tmpdir(), "swiz-capture-partial-"))
+      const path = join(dir, `${event}.jsonl`)
+      const record = JSON.stringify({
         session_id: "session-a",
-        _toolSearch: { query: "select:TaskCreate", matches: ["TaskCreate"] },
-      })}\n`
-    )
-    expect(await readNativeTaskToolAvailability("session-a", dir)).toBe("present")
-  })
+        _toolSearch: { query: "select:TaskCreate", matches: [] },
+      })
+      await Bun.write(path, record.slice(0, -3))
+      expect(await readNativeTaskToolAvailability("session-a", dir)).toBe("unknown")
+      await appendFile(path, record.slice(-3))
+      expect(await readNativeTaskToolAvailability("session-a", dir)).toBe("unknown")
+      await appendFile(path, "\n")
+      expect(await readNativeTaskToolAvailability("session-a", dir)).toBe("absent")
+      await appendFile(
+        path,
+        `${JSON.stringify({
+          session_id: "session-a",
+          _toolSearch: { query: "select:TaskCreate", matches: ["TaskCreate"] },
+        })}\n`
+      )
+      expect(await readNativeTaskToolAvailability("session-a", dir)).toBe("present")
+    }
+  )
 
   test("withholds cold transcript fragments and completes them exactly once", async () => {
     const dir = await mkdtemp(join(tmpdir(), "swiz-transcript-partial-"))

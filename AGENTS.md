@@ -1,10 +1,14 @@
 # CLAUDE.md
+
 ---
+
 description: Swiz CLI guidance — architecture, patterns, and conventions.
 globs: "*.ts, *.tsx, *.html, *.css, *.js, *.jsx, package.json"
 alwaysApply: false
 ---
+
 ## Runtime
+
 - Use Bun only. DO NOT use Node.js, npm, pnpm, vite, dotenv, or Node-specific tooling.
 - Use `bun <file>`, `bun test`, `bun install`, `bun run index.ts`, `bun --hot index.ts`, `bun link`.
 - Permitted public-registry installation: run `bun install --registry=https://registry.npmjs.org/` at repository root. Keep overrides command-scoped; never change persistent registry settings or bypass security-policy denials.
@@ -16,15 +20,19 @@ alwaysApply: false
 - Use `Bun.file()` and `Bun.write()` for file I/O.
 - Use `node:fs/promises` only for directories (`readdir`, `mkdir`, `stat`).
 ## CLI Architecture
+
 - Entry: `index.ts`; register `src/cli.ts` commands through `Command` (`src/types.ts`); keep manual `process.argv` parsing.
 - Use `@anthropic-ai/claude-agent-sdk` `query()` for Claude; don't spawn the `claude` CLI.
 - Extract helpers into canonical modules (e.g. `agent-paths.ts`) to limit complexity.
 ## Project Root Resolution
+
 - Resolve project root with `dirname(Bun.main)`.
 - DO NOT use `join(dirname(Bun.main), "..")`; it breaks `bun link` execution.
 ## Hook development
+
 - Read [hooks/AGENTS.md](hooks/AGENTS.md) before hook, manifest, dispatch, schema, or related utility work. Paths are repository-relative.
 ## Task Data
+
 - Task storage: `createDefaultTaskStore()` in `src/task-roots.ts` via `getTaskRoots()` in `src/provider-adapters.ts`.
 - Cross-session checks: `stop-completion-auditor.ts` scans `~/.claude/tasks/` via `readSessionTasks()`.
 
@@ -59,6 +67,7 @@ alwaysApply: false
 - **DON'T**: Use `$(cat <<'EOF')` in `gh issue create --body` — redirect guard blocks it. Write body to `/tmp/swiz-issue-N.md`, use `--body-file`.
 - Before stop, audit open issue labels; if stop hook lists actionable issues, pick one via `/work-on-issue <number>` (prioritize `ready` over `backlog`).
 ## Standard Work Sequence
+
 - Per work unit:
   1. `TaskCreate`/`TaskUpdate` -> `in_progress`.
   2. Edit/Bash implementation.
@@ -82,6 +91,7 @@ alwaysApply: false
 - **DON'T** close as `duplicate`/`wontfix` without file+line evidence per acceptance criterion.
 - **DO** check issue state before resolving: `gh api repos/:owner/:repo/issues/{number} --jq '.state'`; `Fixes #N` auto-closes on push.
 ## Push and CI
+
 - **DO**: Run `swiz settings show --project` before `/commit`, `/push`, or `/rebase-and-merge-into-main`.
 - `.swiz/config.json` is the `mherod/swiz` baseline (solo + trunk). Live `/push` signals override: `OPEN_PRS_FROM_OTHERS>0`, active contributors, or unknown collaboration require a feature branch and PR. `Open PRs from others: 1` for PR #732 counts.
 - Run `/push` before `git push`; PreToolUse push gate requires it.
@@ -110,8 +120,10 @@ alwaysApply: false
 - DO NOT use destructive git: `revert`, `restore`, `stash`, `reset --hard`, `checkout -- <file>`; use `reflog`. Exception: `stash list`/`stash show` (read-only).
 - DO: Read full file before reverting edits — Biome auto-formatting changes other sections.
 ## Source components
+
 - Read [src/AGENTS.md](src/AGENTS.md) before daemon, settings, or CLI work. Paths are repository-relative.
 ## Conventions
+
 - DO NOT use top-level `await` in `src/` files (ESLint `no-restricted-syntax` rule). Use lazy async initialization with cached results. Hooks in `hooks/` are exempt.
 - DO NOT embed ESC (0x1b) in regex literals (Biome `no-control-regex` rule). Construct at runtime: `new RegExp(String.fromCharCode(27) + "\\[[0-9;]*[a-zA-Z]", "g")`. Reference: `hooks/posttooluse-task-output.ts`.
 - When parsing bun test output, check `/\bRan \d+ tests? across \d+ files?\./`; if absent, emit "unknown number of". Strip ANSI before matching.

@@ -18,18 +18,18 @@
 
 Defined in `src/dispatch/index.ts`. Maps canonical event names to dispatch strategies:
 
-| Canonical event | Strategy |
-|-----------------|----------|
-| `preToolUse` | `preToolUse` |
-| `stop` | `blocking` |
-| `postToolUse` | `blocking` |
-| `sessionStart` | `context` |
-| `userPromptSubmit` | `context` |
-| `preCompact` | `context` |
-| `notification` | `context` |
-| `subagentStart` | `context` |
-| `subagentStop` | `blocking` |
-| `sessionEnd` | `blocking` |
+| Canonical event    | Strategy     |
+| ------------------ | ------------ |
+| `preToolUse`       | `preToolUse` |
+| `stop`             | `blocking`   |
+| `postToolUse`      | `blocking`   |
+| `sessionStart`     | `context`    |
+| `userPromptSubmit` | `context`    |
+| `preCompact`       | `context`    |
+| `notification`     | `context`    |
+| `subagentStart`    | `context`    |
+| `subagentStop`     | `blocking`   |
+| `sessionEnd`       | `blocking`   |
 
 ---
 
@@ -43,6 +43,7 @@ export function groupMatches(group: HookGroup, toolName: string, trigger: string
 ```
 
 A group matches when:
+
 - **No matcher**: always matches.
 - **Tool matcher** (e.g. `"Bash"`, `"Edit"`): matched via `toolMatchesToken()`, which handles cross-agent aliases (`Bash`/`Shell`, `Edit`/`Write`, task families).
 - **Trigger matcher** (e.g. `"startup"`, `"compact"`): matched against the `trigger` field in the payload (used for `SessionStart`).
@@ -53,11 +54,11 @@ A group matches when:
 
 A matched hook runs on one of **three** execution paths. `runEntry()` (`src/dispatch/engine.ts`) picks the path from how the hook is defined and whether dispatch is running inside the daemon:
 
-| Path | When | Mechanism | Key tradeoffs |
-|------|------|-----------|---------------|
-| **Inline** | Hook is a `SwizHook` (`isInlineHookDef(hook)` true) | `runInlineHook()` calls `hook.run(payload)` in the dispatch process | No spawn cost; shares the runtime (module caches, daemon state). Must not call `process.exit`. |
-| **Worker pool** | `async: true` **file** hook, daemon context only | `WorkerPool.runHook()` runs `bun hooks/<file>.ts` in a pooled Bun `Worker` | Parallel and awaited, so the daemon can enforce timeouts and propagate abort without blocking its main thread. |
-| **Subprocess** | Any other file hook | `runHook()` spawns `bun hooks/<file>.ts` per call | Full isolation (own env, cwd, process); highest per-call cost (~Bun cold start). |
+| Path            | When                                                | Mechanism                                                                  | Key tradeoffs                                                                                                  |
+| --------------- | --------------------------------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| **Inline**      | Hook is a `SwizHook` (`isInlineHookDef(hook)` true) | `runInlineHook()` calls `hook.run(payload)` in the dispatch process        | No spawn cost; shares the runtime (module caches, daemon state). Must not call `process.exit`.                 |
+| **Worker pool** | `async: true` **file** hook, daemon context only    | `WorkerPool.runHook()` runs `bun hooks/<file>.ts` in a pooled Bun `Worker` | Parallel and awaited, so the daemon can enforce timeouts and propagate abort without blocking its main thread. |
+| **Subprocess**  | Any other file hook                                 | `runHook()` spawns `bun hooks/<file>.ts` per call                          | Full isolation (own env, cwd, process); highest per-call cost (~Bun cold start).                               |
 
 ### Inline hooks — `runInlineHook()`
 
@@ -123,24 +124,24 @@ interface HookExecution {
 
 ### `HookStatus` values
 
-| Status | Meaning |
-|--------|---------|
-| `ok` | Ran successfully, no special decision |
-| `no-output` | Exited 0 but produced no stdout |
+| Status              | Meaning                                               |
+| ------------------- | ----------------------------------------------------- |
+| `ok`                | Ran successfully, no special decision                 |
+| `no-output`         | Exited 0 but produced no stdout                       |
 | `allow-with-reason` | PreToolUse: allow with a hint injected into the agent |
-| `deny` | PreToolUse: deny this tool call |
-| `block` | Stop/PostToolUse: block the action |
-| `slow` | Completed but exceeded 3000ms threshold |
-| `timeout` | Killed after exceeding timeout |
-| `invalid-json` | Produced non-JSON stdout |
-| `error` | Subprocess spawn or I/O error |
-| `skipped` | Skipped (see `SkipReason`) |
+| `deny`              | PreToolUse: deny this tool call                       |
+| `block`             | Stop/PostToolUse: block the action                    |
+| `slow`              | Completed but exceeded 3000ms threshold               |
+| `timeout`           | Killed after exceeding timeout                        |
+| `invalid-json`      | Produced non-JSON stdout                              |
+| `error`             | Subprocess spawn or I/O error                         |
+| `skipped`           | Skipped (see `SkipReason`)                            |
 
 ### `SkipReason` values
 
-| Reason | Trigger |
-|--------|---------|
-| `condition-false` | `HookDef.condition` evaluated to false |
+| Reason            | Trigger                                                      |
+| ----------------- | ------------------------------------------------------------ |
+| `condition-false` | `HookDef.condition` evaluated to false                       |
 | `cooldown-active` | Within `HookDef.cooldownSeconds` for this `(file, cwd)` pair |
 
 ---
@@ -156,6 +157,7 @@ Called first in every strategy. Fires all hooks marked `async: true` immediately
 Used for `preToolUse` events (before a tool call executes).
 
 **Behavior:**
+
 1. Fire async hooks immediately.
 2. For each sync hook in order:
    - Skip if condition false or cooldown active.
@@ -167,6 +169,7 @@ Used for `preToolUse` events (before a tool call executes).
 4. Attach `hookExecutions` array to the final response for agent diagnostics.
 
 **Output fields used by agent:**
+
 - `hookSpecificOutput.permissionDecision`: `"allow"` | `"deny"`
 - `hookSpecificOutput.permissionDecisionReason`: merged hints (when `"allow"`) or deny reason (when `"deny"`)
 - `hookExecutions[]`: execution trace for all hooks run
@@ -176,10 +179,12 @@ Used for `preToolUse` events (before a tool call executes).
 Used for `stop`, `postToolUse`, `subagentStop`, `sessionEnd`.
 
 **Key difference between `stop` and `postToolUse`:**
+
 - **`stop`**: runs ALL hooks even after the first block (`runAllHooks = true`). This collects all violations. Only the first block response is forwarded to the agent, but every hook runs.
 - **`postToolUse`**: short-circuits on the first block (`runAllHooks = false`).
 
 **Behavior:**
+
 1. Fire async hooks immediately.
 2. For each sync hook in order:
    - Skip if condition false or cooldown active.
@@ -189,6 +194,7 @@ Used for `stop`, `postToolUse`, `subagentStop`, `sessionEnd`.
 4. Attach `hookExecutions` to the response.
 
 **Output fields used by agent:**
+
 - `decision: "block"` + `reason`: the block message (from the first blocking hook)
 - `hookExecutions[]`: execution trace
 
@@ -197,6 +203,7 @@ Used for `stop`, `postToolUse`, `subagentStop`, `sessionEnd`.
 Used for `sessionStart`, `userPromptSubmit`, `preCompact`, `notification`, `subagentStart`.
 
 **Behavior:**
+
 1. Fire async hooks immediately.
 2. For each sync hook in order:
    - Skip if condition false or cooldown active.
@@ -206,6 +213,7 @@ Used for `sessionStart`, `userPromptSubmit`, `preCompact`, `notification`, `suba
 4. Attach `hookExecutions` to the response.
 
 **Output fields used by agent:**
+
 - `hookSpecificOutput.hookEventName`: the canonical event name
 - `hookSpecificOutput.additionalContext`: merged context from all hooks
 
@@ -247,6 +255,7 @@ Detection uses `detectProjectStack(cwd)` from `src/detect-frameworks.ts`.
 ### 4. Disabled hooks filter
 
 `filterDisabledHooks()` removes any hook in the combined disabled set from:
+
 - `~/.swiz/settings.json` → `disabledHooks[]`
 - `.swiz/config.json` → `disabledHooks[]`
 
@@ -379,6 +388,7 @@ The daemon watches at most **`MAX_WATCHED_PROJECTS = 2`** projects' files at onc
 ---
 
 See also:
+
 - [`dispatch-and-daemon.md`](./dispatch-and-daemon.md) — end-to-end system map: entry points, daemon, agent integration
 - [`commands.md`](./commands.md) — `dispatch` command reference
 - [`ai-providers.md`](./ai-providers.md) — how AI-powered commands resolve backends

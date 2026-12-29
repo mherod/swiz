@@ -146,26 +146,22 @@ describe("Git invocation detection with heredocs (issue 871)", () => {
     expect(findNonCanonicalGitInvocation(command)?.kind).toBe("binary-path")
   })
 
-  test.each([
-    "bash",
-    "/bin/sh",
-    "env zsh",
-    "cat | bash",
-    "cat | env sh",
-  ])("detects heredoc scripts interpreted by %s", (consumer) => {
-    const [first, ...rest] = consumer.split(" | ")
-    const header = [`${first} <<'EOF'`, ...rest].join(" | ")
-    expect(findNonCanonicalGitInvocation(`${header}\ngit status\nEOF`)?.kind).toBe("nested-shell")
-  })
+  test.each(["bash", "/bin/sh", "env zsh", "cat | bash", "cat | env sh"])(
+    "detects heredoc scripts interpreted by %s",
+    (consumer) => {
+      const [first, ...rest] = consumer.split(" | ")
+      const header = [`${first} <<'EOF'`, ...rest].join(" | ")
+      expect(findNonCanonicalGitInvocation(`${header}\ngit status\nEOF`)?.kind).toBe("nested-shell")
+    }
+  )
 
-  test.each([
-    "echo bash",
-    "cat <<'EOF'; bash -c true",
-    "cat <<'EOF' # bash",
-  ])("does not mistake shell names in unrelated text for a heredoc consumer: %s", (header) => {
-    const command = header.includes("<<") ? header : `${header} <<'EOF'`
-    expect(findNonCanonicalGitInvocation(`${command}\n/usr/bin/git status\nEOF`)).toBeNull()
-  })
+  test.each(["echo bash", "cat <<'EOF'; bash -c true", "cat <<'EOF' # bash"])(
+    "does not mistake shell names in unrelated text for a heredoc consumer: %s",
+    (header) => {
+      const command = header.includes("<<") ? header : `${header} <<'EOF'`
+      expect(findNonCanonicalGitInvocation(`${command}\n/usr/bin/git status\nEOF`)).toBeNull()
+    }
+  )
 
   test("literal environment assignments cannot affect following Git", () => {
     expect(
@@ -196,12 +192,12 @@ describe("Git invocation detection with heredocs (issue 871)", () => {
     expect(findNonCanonicalGitInvocation(command)?.kind).toBe("unsafe-environment")
   })
 
-  test.each([
-    "\\$(git push origin main)",
-    "<(git push origin main)",
-  ])("ignores non-expanding heredoc data: %s", (body) => {
-    expect(findNonCanonicalGitInvocation(`cat <<EOF\n${body}\nEOF`)).toBeNull()
-  })
+  test.each(["\\$(git push origin main)", "<(git push origin main)"])(
+    "ignores non-expanding heredoc data: %s",
+    (body) => {
+      expect(findNonCanonicalGitInvocation(`cat <<EOF\n${body}\nEOF`)).toBeNull()
+    }
+  )
 
   test("file descriptor duplication does not hide a downstream shell", () => {
     expect(findNonCanonicalGitInvocation("cat <<'EOF' 2>&1 | bash\ngit status\nEOF")?.kind).toBe(

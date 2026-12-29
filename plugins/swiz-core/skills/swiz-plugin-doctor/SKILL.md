@@ -1,4 +1,5 @@
 ---
+
 name: swiz-plugin-doctor
 description: Diagnose a Swiz plugin that has missing skills, unavailable MCP task tools, or hooks that fail, run twice, or need trust in Claude Code or Codex.
 ---

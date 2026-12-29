@@ -51,28 +51,26 @@ describe("PreToolUse approval delivery", () => {
       false
     )
   })
-  test.each([
-    "claude",
-    "codex",
-    "cursor",
-    "gemini",
-  ])("preserves approval requests through %s aggregation", async (agent) => {
-    const output = await dispatch(agent, [
-      approval("Ask the owner."),
-      {
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "allow",
-          updatedInput: { file_path: "safe.ts" },
+  test.each(["claude", "codex", "cursor", "gemini"])(
+    "preserves approval requests through %s aggregation",
+    async (agent) => {
+      const output = await dispatch(agent, [
+        approval("Ask the owner."),
+        {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "allow",
+            updatedInput: { file_path: "safe.ts" },
+          },
         },
-      },
-    ])
-    const permission =
-      output.permission ?? output.hookSpecificOutput?.permissionDecision ?? output.decision
-    expect(permission).toBe(agent === "claude" ? "ask" : "deny")
-    expect(JSON.stringify(output)).toContain("Ask the owner.")
-    expect(JSON.stringify(output)).not.toContain("safe.ts")
-  })
+      ])
+      const permission =
+        output.permission ?? output.hookSpecificOutput?.permissionDecision ?? output.decision
+      expect(permission).toBe(agent === "claude" ? "ask" : "deny")
+      expect(JSON.stringify(output)).toContain("Ask the owner.")
+      expect(JSON.stringify(output)).not.toContain("safe.ts")
+    }
+  )
 
   test("a hard denial still wins over an approval request", async () => {
     const output = await dispatch("gemini", [

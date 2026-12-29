@@ -11,21 +11,21 @@ skills for agents with a native `Skill` tool**.
 
 ### Invocation gates active for Codex
 
-| Skill | Trigger | Enforcement hook |
-|---|---|---|
-| `commit` | A shell command matching `git commit`. A recent task-list read is also required when the agent exposes task tools. | `hooks/pretooluse-skill-invocation-gate.ts` |
-| `push` | A shell command matching `git push`, except branch deletion. An active task named `Push #N` also blocks edits and shell commands until the workflow starts. | `hooks/pretooluse-skill-invocation-gate.ts`; `hooks/pretooluse-issue-workflow-gate.ts` |
-| `triage-issues` | `gh issue edit ... --add-label triaged`. | `hooks/pretooluse-skill-invocation-gate.ts` |
-| `refine-issue` | Any existing-issue label addition or removal. | `hooks/pretooluse-skill-invocation-gate.ts` |
-| `work-on-issue` | Self-assignment with `gh issue edit ... --add-assignee @me`; one accepted workflow for `gh pr checkout`; or an active task named `Work on issue #N`. | `hooks/pretooluse-skill-invocation-gate.ts`; `hooks/pretooluse-issue-workflow-gate.ts` |
-| `pr-open` | `gh pr create`. | `hooks/pretooluse-skill-invocation-gate.ts` |
-| `pr-qa-and-merge` | Any command accepted by `isPullRequestMergeCommand()`, including native `gh pr merge`, REST `PUT .../pulls/{number}/merge`, and GraphQL `mergePullRequest`, `enablePullRequestAutoMerge`, or `enqueuePullRequest`. It is also one accepted workflow for `gh pr checkout`. | `hooks/pretooluse-skill-invocation-gate.ts`; `src/utils/git-utils.ts` |
-| `pr-comments-address` | `gh pr review ... --dismiss`; reads of `/pulls/N/comments` or `/pulls/N/reviews` while on a non-default branch with an open PR; or one accepted workflow for `gh pr checkout`. | `hooks/pretooluse-skill-invocation-gate.ts`; `hooks/pretooluse-pr-comment-read-gate.ts` |
-| `update-memory` | Edits to `CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, or `.cursorrules`. After a memory-capture reminder, normal work can also be blocked until `update-memory/SKILL.md` has been read and a Markdown file has been written. | `hooks/pretooluse-claude-md-update-memory-gate.ts`; `hooks/pretooluse-update-memory-enforcement.ts` |
-| `generate-requirements` | Edits to `REQUIREMENTS.md`. | `hooks/pretooluse-requirements-generate-gate.ts` |
-| `apply-rsc` | Edits to nested App Router `app/**/page.tsx` files, any `layout.tsx`, App Router `error.tsx` or `loading.tsx`, and colocated `*-client.tsx` files under `app/`. The current page matcher requires at least one directory between `app/` and `page.tsx`. | `hooks/pretooluse-apply-rsc-gate.ts` |
-| `apply-dashboard-polish` | Edits to `.tsx` files at any depth beneath an exact `admin/` or `dashboard/` directory segment, including `components/admin/campaigns/campaign-brief-card.tsx`. Multi-file patches are checked for any matching target. | `hooks/pretooluse-apply-dashboard-polish-gate.ts` |
-| `convert-to-kotlin` | Editing Java, or creating a Kotlin counterpart for neighbouring Java, when both Gradle and Kotlin are detected. | `hooks/pretooluse-require-convert-to-kotlin.ts` |
+| Skill                    | Trigger                                                                                                                                                                                                                                                                   | Enforcement hook                                                                                    |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `commit`                 | A shell command matching `git commit`. A recent task-list read is also required when the agent exposes task tools.                                                                                                                                                        | `hooks/pretooluse-skill-invocation-gate.ts`                                                         |
+| `push`                   | A shell command matching `git push`, except branch deletion. An active task named `Push #N` also blocks edits and shell commands until the workflow starts.                                                                                                               | `hooks/pretooluse-skill-invocation-gate.ts`; `hooks/pretooluse-issue-workflow-gate.ts`              |
+| `triage-issues`          | `gh issue edit ... --add-label triaged`.                                                                                                                                                                                                                                  | `hooks/pretooluse-skill-invocation-gate.ts`                                                         |
+| `refine-issue`           | Any existing-issue label addition or removal.                                                                                                                                                                                                                             | `hooks/pretooluse-skill-invocation-gate.ts`                                                         |
+| `work-on-issue`          | Self-assignment with `gh issue edit ... --add-assignee @me`; one accepted workflow for `gh pr checkout`; or an active task named `Work on issue #N`.                                                                                                                      | `hooks/pretooluse-skill-invocation-gate.ts`; `hooks/pretooluse-issue-workflow-gate.ts`              |
+| `pr-open`                | `gh pr create`.                                                                                                                                                                                                                                                           | `hooks/pretooluse-skill-invocation-gate.ts`                                                         |
+| `pr-qa-and-merge`        | Any command accepted by `isPullRequestMergeCommand()`, including native `gh pr merge`, REST `PUT .../pulls/{number}/merge`, and GraphQL `mergePullRequest`, `enablePullRequestAutoMerge`, or `enqueuePullRequest`. It is also one accepted workflow for `gh pr checkout`. | `hooks/pretooluse-skill-invocation-gate.ts`; `src/utils/git-utils.ts`                               |
+| `pr-comments-address`    | `gh pr review ... --dismiss`; reads of `/pulls/N/comments` or `/pulls/N/reviews` while on a non-default branch with an open PR; or one accepted workflow for `gh pr checkout`.                                                                                            | `hooks/pretooluse-skill-invocation-gate.ts`; `hooks/pretooluse-pr-comment-read-gate.ts`             |
+| `update-memory`          | Edits to `CLAUDE.md`, `GEMINI.md`, `AGENTS.md`, or `.cursorrules`. After a memory-capture reminder, normal work can also be blocked until `update-memory/SKILL.md` has been read and a Markdown file has been written.                                                    | `hooks/pretooluse-claude-md-update-memory-gate.ts`; `hooks/pretooluse-update-memory-enforcement.ts` |
+| `generate-requirements`  | Edits to `REQUIREMENTS.md`.                                                                                                                                                                                                                                               | `hooks/pretooluse-requirements-generate-gate.ts`                                                    |
+| `apply-rsc`              | Edits to nested App Router `app/**/page.tsx` files, any `layout.tsx`, App Router `error.tsx` or `loading.tsx`, and colocated `*-client.tsx` files under `app/`. The current page matcher requires at least one directory between `app/` and `page.tsx`.                   | `hooks/pretooluse-apply-rsc-gate.ts`                                                                |
+| `apply-dashboard-polish` | Edits to `.tsx` files at any depth beneath an exact `admin/` or `dashboard/` directory segment, including `components/admin/campaigns/campaign-brief-card.tsx`. Multi-file patches are checked for any matching target.                                                   | `hooks/pretooluse-apply-dashboard-polish-gate.ts`                                                   |
+| `convert-to-kotlin`      | Editing Java, or creating a Kotlin counterpart for neighbouring Java, when both Gradle and Kotlin are detected.                                                                                                                                                           | `hooks/pretooluse-require-convert-to-kotlin.ts`                                                     |
 
 Codex is explicitly supported by the filesystem-backed skill lookup: a direct read of an
 installed `SKILL.md` counts as usage even though Codex has no native `Skill` tool
@@ -37,10 +37,10 @@ current Codex skill directories.
 `hooks/stop-required-skills.ts` evaluates these rules in order and blocks on the first
 applicable missing invocation:
 
-| Skill | Stop condition |
-|---|---|
-| `end-of-day` | `enforceEndOfDay` is enabled and the repository has unpushed commits or incomplete session tasks. |
-| `continue-with-tasks` | Required before stop after earlier applicable rules have passed. |
+| Skill                 | Stop condition                                                                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------- |
+| `end-of-day`          | `enforceEndOfDay` is enabled and the repository has unpushed commits or incomplete session tasks. |
+| `continue-with-tasks` | Required before stop after earlier applicable rules have passed.                                  |
 
 These two rules intentionally fail open for agents without a native `Skill` tool, including
 Codex (`agentHasSkillToolForHookPayload`). They are therefore present in the hook policy but
@@ -104,17 +104,17 @@ memory modification, an active task, post-trigger compaction, a non-git director
 The following skills appear in blocking or advisory hook messages, but the hook clears when
 the underlying state is corrected; it does not require proof that the named skill ran:
 
-| Skill | State or advice using it |
-|---|---|
-| `compact-memory` | Oversized `CLAUDE.md`/`MEMORY.md` files and projected word-limit violations. |
-| `rebase-onto-main` | Branch conflicts, stale branches, and conflict-only PR comments. |
-| `resolve-conflicts` | Behind-upstream and merge-conflict remediation. |
-| `pr-salvage` | Recovery for branches too stale to rebase safely. |
-| `refine-pr` | Thin or missing pull-request descriptions. |
-| `prune-branches` | Excess remote branches at stop. |
-| `gdpr-analysis` | Data-model changes with privacy implications. |
-| `pr-request-changes` | Pull requests awaiting actionable review. |
-| `work-on-prs` | Routing to a linked PR or aligning with its head branch; branch checkout can satisfy the same gate. |
+| Skill                | State or advice using it                                                                            |
+| -------------------- | --------------------------------------------------------------------------------------------------- |
+| `compact-memory`     | Oversized `CLAUDE.md`/`MEMORY.md` files and projected word-limit violations.                        |
+| `rebase-onto-main`   | Branch conflicts, stale branches, and conflict-only PR comments.                                    |
+| `resolve-conflicts`  | Behind-upstream and merge-conflict remediation.                                                     |
+| `pr-salvage`         | Recovery for branches too stale to rebase safely.                                                   |
+| `refine-pr`          | Thin or missing pull-request descriptions.                                                          |
+| `prune-branches`     | Excess remote branches at stop.                                                                     |
+| `gdpr-analysis`      | Data-model changes with privacy implications.                                                       |
+| `pr-request-changes` | Pull requests awaiting actionable review.                                                           |
+| `work-on-prs`        | Routing to a linked PR or aligning with its head branch; branch checkout can satisfy the same gate. |
 
 Other occurrences such as `morning-standup`, `weekly-retro`, `changelog`, `delete-safely`, and
 auto-continue suggestions are prompts only and are not skill-invocation enforcement.

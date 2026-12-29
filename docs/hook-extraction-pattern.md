@@ -22,18 +22,21 @@ hooks/
 ## Core Components
 
 ### 1. Types Module (`types.ts`)
+
 - Define all TypeScript interfaces for the module
 - Examples: `PR`, `RepoContext`, `StopContext`
 - Keep minimal and focused on domain concepts
 - No external dependencies within types
 
 ### 2. Context Module (`context.ts`)
+
 - Resolve environmental context (cwd, session, repo ownership)
 - Gather prerequisite data before evaluation
 - Handle graceful failures with null returns (fail-open pattern)
 - Examples: `resolveRepoContext()`, `gatherPRFeedback()`
 
 ### 3. Data Fetching Module (`pull-requests.ts`)
+
 - Implement GitHub API queries and caching strategy
 - Use IssueStore for store-first caching
 - Parallel queries with `Promise.all()` for efficiency
@@ -41,18 +44,21 @@ hooks/
 - Example: `getOpenPRsWithFeedback()`, `partitionPRsForStop()`
 
 ### 4. Action Planning Module (`action-plan.ts`)
+
 - Generate structured action plans for blocking reasons
 - Build stop reason messages
 - Create task suggestions for agents
 - Keep logic focused on "what to do" guidance
 
 ### 5. Evaluation Module (`evaluate.ts`)
+
 - Orchestrate the full evaluation flow
 - Call context → fetch → partition → plan → block
 - Handle errors gracefully with fail-open
 - Return `SwizHookOutput` for hook dispatch
 
 ### 6. Main Hook File (`stop-pr-feedback.ts`)
+
 - Register `SwizStopHook` with manifest
 - Import and export evaluation function
 - Set timeout and cooldown parameters
@@ -61,6 +67,7 @@ hooks/
 ## Implementation Patterns
 
 ### Pattern 1: Fail-Open Error Handling
+
 ```typescript
 try {
   const ctx = await resolveRepoContext(parsed)
@@ -72,6 +79,7 @@ try {
 ```
 
 ### Pattern 2: Store-First Caching
+
 ```typescript
 // Try cache first
 const store = getIssueStore()
@@ -86,6 +94,7 @@ return fresh
 ```
 
 ### Pattern 3: Parallel Data Fetching
+
 ```typescript
 const [authored, reviewed] = await Promise.all([
   ghJson(['pr', 'list', '--author', user, ...]),
@@ -94,6 +103,7 @@ const [authored, reviewed] = await Promise.all([
 ```
 
 ### Pattern 4: Local Deduplication
+
 ```typescript
 const byNumber = new Map<number, PR>()
 for (const pr of [...authored, ...reviewed]) {
@@ -105,16 +115,19 @@ return [...byNumber.values()]
 ## Testing Strategy
 
 ### Unit Tests (`hook.test.ts`)
+
 - Test individual functions: filtering, partitioning, ordering
 - Test edge cases: empty arrays, missing fields, invalid data
 - No external dependencies or API calls
 
 ### Integration Tests (`hook-integration.test.ts`)
+
 - Test hook composition with complementary hooks
 - Verify separation of concerns
 - Ensure messages don't duplicate between hooks
 
 ### Production Scenarios (`hook-production-scenarios.test.ts`)
+
 - Real-world blocking conditions: CHANGES_REQUESTED, merge conflicts
 - Non-blocking states: approved, no PRs
 - Safe integration with dispatch system
@@ -122,12 +135,14 @@ return [...byNumber.values()]
 ## Caching and Performance
 
 **Cache Strategy:** Store-first with write-back
+
 - Zero I/O for cached lookups (<100ms)
 - Parallel API calls for cold starts (<2s)
 - Automatic invalidation on store updates
 - Write back on successful API response
 
 **Optimization Points:**
+
 1. Parallel `ghJson()` calls for author + reviewer PRs
 2. Local in-memory deduplication (no re-fetches)
 3. IssueStore caching eliminates redundant calls
@@ -148,10 +163,12 @@ import stopPrFeedback from "../hooks/stop-pr-feedback.ts"
 ## Separation of Concerns
 
 **stop-pr-feedback** responsibility:
+
 - PR review feedback (CHANGES_REQUESTED, REVIEW_REQUIRED)
 - Merge conflicts (CONFLICTING status)
 
 **stop-personal-repo-issues** responsibility (after extraction):
+
 - Issue triage and assignments
 - Label-based filtering and suggestions
 
@@ -202,21 +219,25 @@ return blockStopObj(reason)  // → SwizHookOutput
 The stop-ship-checklist refactoring demonstrated several valuable learnings:
 
 ### 1. Composition Over Duplication
+
 Instead of extracting all three concerns (git, CI, issues) from scratch, the pattern works well when it reuses existing extracted modules (collectGitWorkflowStop, collectPersonalRepoIssuesStopParsed). This avoids duplicating logic and allows each workflow to evolve independently.
 
 **Applied**: stop-ship-checklist delegates to stop-git-status and stop-personal-repo-issues, orchestrating their results into a unified output.
 
 ### 2. Unified Output Ordering Matters
+
 When combining multiple concerns, output ordering significantly affects user experience. The stop-ship-checklist orders action plans consistently (git → CI → issues) so agents see a logical workflow progression, not scattered guidance.
 
 **Applied**: formatStopMessage() applies fixed ordering regardless of which workflows are blocking.
 
 ### 3. Caching Across Workflows
+
 When multiple workflows fetch similar data (e.g., CI runs, issues), IssueStore caching becomes critical. The unified orchestrator must respect per-workflow cache keys to avoid cache thrashing.
 
 **Applied**: collectCiWorkflow uses getIssueStore().getCiBranchRuns() alongside collectPersonalRepoIssuesStopParsed's own caching, with clean separation.
 
 ### 4. Fail-Open at Every Layer
+
 Each workflow concerns must fail-open independently (return null on missing prerequisites), AND the orchestrator must fail-open on any unhandled error. This prevents one broken workflow from blocking the entire checklist.
 
 **Applied**: All three workflows in evaluate.ts use try-catch + return null pattern; if all workflows fail-open, evaluateStopShipChecklist returns empty {}.
@@ -226,6 +247,7 @@ Each workflow concerns must fail-open independently (return null on missing prer
 ### ✅ Completed: stop-completion-auditor (April 5, 2026)
 
 Successfully extracted into 8 modular validation layers:
+
 - **types.ts** — `CompletionValidationGate`, `ValidationResult`, `CompletionAuditContext`, `ActionPlanItem`
 - **context.ts** — Loads settings, resolves prerequisites, determines active gates
 - **task-creation-validator.ts** — TOOL_CALL_THRESHOLD enforcement (≥10 tool calls requires TaskCreate)
@@ -236,6 +258,7 @@ Successfully extracted into 8 modular validation layers:
 - **evaluate.ts** — Orchestrates all validators in parallel via `Promise.all()`
 
 **Metrics:**
+
 - 2 commits (eeec2b1, e6fa595) deployed to origin/main
 - 33/33 unit tests passing
 - Fail-open error handling at all prerequisites
@@ -243,6 +266,7 @@ Successfully extracted into 8 modular validation layers:
 - Pattern validated and replicable
 
 **Reusability Checklist Verification:**
+
 - ✅ Module structure follows types → context → validators → action-plan → evaluate pattern
 - ✅ All functions independently testable (3 async validators + reconciliation utilities)
 - ✅ Error handling fail-open (null returns on missing prerequisites, caught exceptions)
@@ -256,6 +280,7 @@ Successfully extracted into 8 modular validation layers:
 ### ✅ Completed: stop-lockfile-drift (April 5, 2026)
 
 Successfully extracted into 6 modular validation layers:
+
 - **types.ts** — `LockfileInfo`, `DriftedPackage`, `DriftValidationResult`, `LockfileDriftContext`
 - **context.ts** — `resolveLockfileDriftContext()` resolves git range and changed files
 - **lockfile-detector.ts** — `detectLockfile()`, `findDriftedPackages()` with LOCKFILE_MAP
@@ -264,12 +289,14 @@ Successfully extracted into 6 modular validation layers:
 - **evaluate.ts** — Orchestrates validation with fail-open error handling
 
 **Metrics:**
+
 - 2 commits (43b0082, b76c7f3) deployed to origin/main
 - 5793+ tests passing in CI (run 23991023927)
 - Fail-open pattern: null returns on missing prerequisites
 - Pattern validated and replicable
 
 **Reusability Checklist Verification:**
+
 - ✅ Module structure follows types → context → validators → action-plan → evaluate pattern
 - ✅ All functions independently testable
 - ✅ Error handling fail-open
@@ -281,6 +308,7 @@ Successfully extracted into 6 modular validation layers:
 ### ✅ Completed: stop-git-status (April 5, 2026)
 
 Successfully extracted into 8 modular validation layers:
+
 - **types.ts** — `GitContext`, `GitStatus`, `GitWorkflowCollectResult`, `ActionPlanItem`
 - **context.ts** — `resolveGitContext()`, `resolveEffectiveSettings()` resolve collaboration mode
 - **uncommitted-changes-validator.ts** — `buildUncommittedReason()` detects modified/added/deleted
@@ -291,12 +319,14 @@ Successfully extracted into 8 modular validation layers:
 - **evaluate.ts** — `evaluateStopGitStatus()`, `collectGitWorkflowStop()` (exported for stop-ship-checklist)
 
 **Metrics:**
+
 - 1 commit (632bc4d) deployed to origin/main
 - 6329+ tests passing (exit 0)
 - Fail-open pattern: null returns on missing prerequisites
 - Reusable for stop-ship-checklist composition
 
 **Reusability Checklist Verification:**
+
 - ✅ Module structure follows types → context → validators → action-plan → evaluate pattern
 - ✅ All functions independently testable (7 focused validators + orchestration)
 - ✅ Error handling fail-open
@@ -310,6 +340,7 @@ Successfully extracted into 8 modular validation layers:
 ## Next Hooks to Extract
 
 Phase 1.5 complete. Phase 2 candidates:
+
 1. **stop-ship-checklist** — Composition hook (already uses modular workflow validators)
 2. **stop-incomplete-tasks** — Simple validator, good extraction target
 3. **stop-branch-conflicts** — Single responsibility, can be modularized
@@ -317,6 +348,7 @@ Phase 1.5 complete. Phase 2 candidates:
 Apply this pattern when a hook has multiple responsibilities that can be tested independently. Prefer composition with existing extracted hooks over creating new duplicates.
 
 **Pattern Coverage:**
+
 - Phase 1: ✅ stop-completion-auditor (8 modules)
 - Phase 1.5: ✅ stop-lockfile-drift (6 modules), ✅ stop-git-status (8 modules)
 - Phase 2: 🔵 stop-ship-checklist, stop-incomplete-tasks, stop-branch-conflicts

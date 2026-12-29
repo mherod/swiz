@@ -101,21 +101,18 @@ describe("shared dispatch hook humanising", () => {
     expect(delivered).toContain("Raw context.")
   })
 
-  test.each([
-    "claude",
-    "codex",
-    "cursor",
-    "gemini",
-    "antigravity",
-  ])("%s keeps its envelope after humanising", async (agent) => {
-    const { wire } = await dispatch({ agent })
-    expect(wire.systemMessage).toStartWith("Natural: ")
-    expect(wire).not.toHaveProperty("decision")
-    expect(wire.hookSpecificOutput ?? {}).not.toHaveProperty("contextsJoined")
-    if (wire.hookSpecificOutput?.additionalContext) {
-      expect(wire.hookSpecificOutput.additionalContext).toStartWith("Natural: ")
+  test.each(["claude", "codex", "cursor", "gemini", "antigravity"])(
+    "%s keeps its envelope after humanising",
+    async (agent) => {
+      const { wire } = await dispatch({ agent })
+      expect(wire.systemMessage).toStartWith("Natural: ")
+      expect(wire).not.toHaveProperty("decision")
+      expect(wire.hookSpecificOutput ?? {}).not.toHaveProperty("contextsJoined")
+      if (wire.hookSpecificOutput?.additionalContext) {
+        expect(wire.hookSpecificOutput.additionalContext).toStartWith("Natural: ")
+      }
     }
-  })
+  )
 
   test.each([false, true])("CLI/daemon=%s respects the independent setting", async (daemon) => {
     const disabled = await dispatch({ enabled: false, steerEnabled: true, daemon })
@@ -126,25 +123,25 @@ describe("shared dispatch hook humanising", () => {
     expect(enabled.wire.systemMessage).toStartWith("Natural: ")
   })
 
-  test.each([
-    "preToolUse",
-    "preSkillShellCommand",
-  ])("humanises a %s denial without changing the permission decision", async (event) => {
-    const { wire } = await dispatch({
-      event,
-      output: {
-        hookSpecificOutput: {
-          hookEventName: getAgent("claude")!.eventMap[event],
-          permissionDecision: "deny",
-          permissionDecisionReason: "Obtain approval before proceeding.",
+  test.each(["preToolUse", "preSkillShellCommand"])(
+    "humanises a %s denial without changing the permission decision",
+    async (event) => {
+      const { wire } = await dispatch({
+        event,
+        output: {
+          hookSpecificOutput: {
+            hookEventName: getAgent("claude")!.eventMap[event],
+            permissionDecision: "deny",
+            permissionDecisionReason: "Obtain approval before proceeding.",
+          },
         },
-      },
-    })
-    expect(wire.hookSpecificOutput.permissionDecision).toBe("deny")
-    expect(wire.hookSpecificOutput.permissionDecisionReason).toBe(
-      "Natural: Obtain approval before proceeding."
-    )
-  })
+      })
+      expect(wire.hookSpecificOutput.permissionDecision).toBe("deny")
+      expect(wire.hookSpecificOutput.permissionDecisionReason).toBe(
+        "Natural: Obtain approval before proceeding."
+      )
+    }
+  )
 
   test("humanises generated context even when no hooks match", async () => {
     const { wire, rewrite } = await dispatch({ event: "preToolUse", hooks: false })

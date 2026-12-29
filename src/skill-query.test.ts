@@ -115,16 +115,14 @@ describe("querySkills", () => {
     ).toMatchObject({ content: "hello $& world hello $' world hello $& world hello $' world\n" })
   })
 
-  test.each([
-    "missing",
-    "comm",
-    "../outside",
-    "/etc/passwd",
-  ])("rejects undiscovered name %s before reading a file", async (name) => {
-    const deps = fixtures()
-    await expect(querySkills({ name }, "/project", deps)).rejects.toThrow("Skill not found:")
-    expect(deps.read).not.toHaveBeenCalled()
-  })
+  test.each(["missing", "comm", "../outside", "/etc/passwd"])(
+    "rejects undiscovered name %s before reading a file",
+    async (name) => {
+      const deps = fixtures()
+      await expect(querySkills({ name }, "/project", deps)).rejects.toThrow("Skill not found:")
+      expect(deps.read).not.toHaveBeenCalled()
+    }
+  )
 
   test.each([
     { action: "execute" },

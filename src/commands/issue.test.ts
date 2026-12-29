@@ -78,21 +78,21 @@ describe("issue operations with unavailable SQLite", () => {
     expect(store.getPullRequestSnapshot("test/repo")).toEqual({ count: 0, maxUpdatedAt: null })
   })
 
-  test.each([
-    "OPEN",
-    "CLOSED",
-  ] as const)("resolves a %s issue without syncing the unavailable cache", async (state) => {
-    const result = await runCli(["issue", "resolve", "42", "--body", "Fixed."], state, {
-      repo: "test/repo",
-    })
-    expect(result.exitCode).toBe(0)
-    expect(syncRequests).toEqual([])
-    const expectedCalls = [["issue", "comment", "42", "--body", "Fixed."]]
-    if (state === "OPEN") expectedCalls.push(["issue", "close", "42"])
-    expect(result.calls).toEqual(expectedCalls)
-    expect(result.slots).toBe(expectedCalls.length)
-    expect(result.stdout).toContain(state === "OPEN" ? "Issue closed." : "already CLOSED")
-  })
+  test.each(["OPEN", "CLOSED"] as const)(
+    "resolves a %s issue without syncing the unavailable cache",
+    async (state) => {
+      const result = await runCli(["issue", "resolve", "42", "--body", "Fixed."], state, {
+        repo: "test/repo",
+      })
+      expect(result.exitCode).toBe(0)
+      expect(syncRequests).toEqual([])
+      const expectedCalls = [["issue", "comment", "42", "--body", "Fixed."]]
+      if (state === "OPEN") expectedCalls.push(["issue", "close", "42"])
+      expect(result.calls).toEqual(expectedCalls)
+      expect(result.slots).toBe(expectedCalls.length)
+      expect(result.stdout).toContain(state === "OPEN" ? "Issue closed." : "already CLOSED")
+    }
+  )
 
   test.each(["comment", "close"])("reports a remote %s failure", async (fail) => {
     const result = await runCli(["issue", "resolve", "42", "--body", "Fixed."], "OPEN", {

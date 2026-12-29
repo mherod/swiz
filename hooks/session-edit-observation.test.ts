@@ -84,21 +84,20 @@ describe("session edit observation", () => {
     expect(paths()).toEqual([join(cwd, "generated.ts")])
   })
 
-  test.each([
-    "cat source.ts",
-    "rg pattern src | head -5",
-    "git -C /repo status --short",
-  ])("read-only inspection has no edit baseline: %s", async (command) => {
-    const { cwd, input, store, paths } = await fixture("Bash")
-    const call = { ...input, tool_input: { command } }
-    expect(await observeBefore(call)).toEqual({})
-    expect(
-      store.editObservations.get(fileClaimProjectKey(cwd), "owner", call.tool_use_id)
-    ).toBeNull()
-    await Bun.write(join(cwd, "peer.ts"), "external change")
-    expect(await observeAfter(call)).toEqual({})
-    expect(paths()).toEqual([])
-  })
+  test.each(["cat source.ts", "rg pattern src | head -5", "git -C /repo status --short"])(
+    "read-only inspection has no edit baseline: %s",
+    async (command) => {
+      const { cwd, input, store, paths } = await fixture("Bash")
+      const call = { ...input, tool_input: { command } }
+      expect(await observeBefore(call)).toEqual({})
+      expect(
+        store.editObservations.get(fileClaimProjectKey(cwd), "owner", call.tool_use_id)
+      ).toBeNull()
+      await Bun.write(join(cwd, "peer.ts"), "external change")
+      expect(await observeAfter(call)).toEqual({})
+      expect(paths()).toEqual([])
+    }
+  )
 
   test.each([
     "cat source.ts > copied.ts",

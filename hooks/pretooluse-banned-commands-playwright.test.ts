@@ -107,34 +107,34 @@ describe("Playwriter fallback ban", () => {
 })
 
 describe("Codex browser CLI enforcement", () => {
-  test.each([
-    "playwriter",
-    "playwright-cli",
-  ])("checks the host-resolved %s command after code-mode computation", async (executable) => {
-    const command = ["false &&", executable, "--help"].join(" ")
-    const payload = {
-      _agent: "codex",
-      tool_name: "Bash",
-      tool_input: { command },
-      session_id: "resolved-command-contract",
-      cwd: process.cwd(),
-    }
-    const groups = bundledHookManifest.filter(
-      (group) => group.event === "preToolUse" && groupMatches(group, payload.tool_name, undefined)
-    )
-    expect(groups.flatMap((group) => group.hooks.map(hookIdentifier))).toContain(
-      "pretooluse-banned-commands.ts"
-    )
-    expect(await evaluatePretooluseBannedCommands(payload)).toMatchObject({
-      hookSpecificOutput: { permissionDecision: "deny" },
-    })
-    expect(
-      await evaluatePretooluseBannedCommands({
-        ...payload,
-        tool_input: { command: `echo ${executable}` },
+  test.each(["playwriter", "playwright-cli"])(
+    "checks the host-resolved %s command after code-mode computation",
+    async (executable) => {
+      const command = ["false &&", executable, "--help"].join(" ")
+      const payload = {
+        _agent: "codex",
+        tool_name: "Bash",
+        tool_input: { command },
+        session_id: "resolved-command-contract",
+        cwd: process.cwd(),
+      }
+      const groups = bundledHookManifest.filter(
+        (group) => group.event === "preToolUse" && groupMatches(group, payload.tool_name, undefined)
+      )
+      expect(groups.flatMap((group) => group.hooks.map(hookIdentifier))).toContain(
+        "pretooluse-banned-commands.ts"
+      )
+      expect(await evaluatePretooluseBannedCommands(payload)).toMatchObject({
+        hookSpecificOutput: { permissionDecision: "deny" },
       })
-    ).toEqual({})
-  })
+      expect(
+        await evaluatePretooluseBannedCommands({
+          ...payload,
+          tool_input: { command: `echo ${executable}` },
+        })
+      ).toEqual({})
+    }
+  )
 
   const command = "npx --offline --yes --package @playwright/mcp playwright-cli --help"
 
@@ -175,19 +175,19 @@ describe("Codex browser CLI enforcement", () => {
     expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
   })
 
-  test.each([
-    "code",
-    "input",
-  ])("blocks observed Playwriter JavaScript through %s", async (field) => {
-    const command =
-      "npx --offline --yes playwriter@latest -s 2 --timeout 15000 -e 'console.log(await state.model.evaluate(()=>({mode:MCR_DEBUG.getState().mode,position:MCR_DEBUG.getState().position,transition:MCR_DEBUG.getState().transitionActive,fps:document.getElementById(\"settings-fps\").textContent})));'"
-    const code = `text(await tools.exec_command({cmd:${JSON.stringify(command)},max_output_tokens:1200}));`
-    const result = await evaluatePretooluseBannedCommands({
-      tool_name: "exec",
-      tool_input: { [field]: code },
-    })
-    expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
-  })
+  test.each(["code", "input"])(
+    "blocks observed Playwriter JavaScript through %s",
+    async (field) => {
+      const command =
+        "npx --offline --yes playwriter@latest -s 2 --timeout 15000 -e 'console.log(await state.model.evaluate(()=>({mode:MCR_DEBUG.getState().mode,position:MCR_DEBUG.getState().position,transition:MCR_DEBUG.getState().transitionActive,fps:document.getElementById(\"settings-fps\").textContent})));'"
+      const code = `text(await tools.exec_command({cmd:${JSON.stringify(command)},max_output_tokens:1200}));`
+      const result = await evaluatePretooluseBannedCommands({
+        tool_name: "exec",
+        tool_input: { [field]: code },
+      })
+      expect(result).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } })
+    }
+  )
 
   test.each([
     'text("playwright-cli");',

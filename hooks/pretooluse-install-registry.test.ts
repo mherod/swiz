@@ -324,33 +324,30 @@ describe("install registry hook integration", () => {
     expect(hook.async).not.toBe(true)
   })
 
-  test.each([
-    "Bash",
-    "Shell",
-    "run_shell_command",
-    "exec_command",
-    "shell_command",
-  ])("blocks installs through %s with actionable guidance", async (tool_name) => {
-    const output = hookOutputSchema.parse(
-      await hook.run({ tool_name, tool_input: { command: "bun install" } }, {})
-    )
-    expect(output.hookSpecificOutput?.permissionDecision).toBe("deny")
-    const reason = output.hookSpecificOutput?.permissionDecisionReason ?? ""
-    expect(reason).toContain("--registry")
-    expect(reason).toContain("--offline")
-    expect(reason).toContain("ditto")
-    expect(reason).toContain("same lockfile")
-    expect(reason).toContain("before the package")
-    expect(reason).toContain("bunx --no-install")
-    expect(reason).toContain("does not require fresh approval")
-    expect(reason).toContain("Prefer offline installs or ditto first")
-    expect(reason.indexOf("Offline installs are allowed")).toBeLessThan(
-      reason.indexOf("Use --registry=")
-    )
-    expect(reason.indexOf('ditto "/path/to/existing-worktree')).toBeLessThan(
-      reason.indexOf("Use --registry=")
-    )
-  })
+  test.each(["Bash", "Shell", "run_shell_command", "exec_command", "shell_command"])(
+    "blocks installs through %s with actionable guidance",
+    async (tool_name) => {
+      const output = hookOutputSchema.parse(
+        await hook.run({ tool_name, tool_input: { command: "bun install" } }, {})
+      )
+      expect(output.hookSpecificOutput?.permissionDecision).toBe("deny")
+      const reason = output.hookSpecificOutput?.permissionDecisionReason ?? ""
+      expect(reason).toContain("--registry")
+      expect(reason).toContain("--offline")
+      expect(reason).toContain("ditto")
+      expect(reason).toContain("same lockfile")
+      expect(reason).toContain("before the package")
+      expect(reason).toContain("bunx --no-install")
+      expect(reason).toContain("does not require fresh approval")
+      expect(reason).toContain("Prefer offline installs or ditto first")
+      expect(reason.indexOf("Offline installs are allowed")).toBeLessThan(
+        reason.indexOf("Use --registry=")
+      )
+      expect(reason.indexOf('ditto "/path/to/existing-worktree')).toBeLessThan(
+        reason.indexOf("Use --registry=")
+      )
+    }
+  )
 
   test("ignores non-shell tools", async () => {
     expect(
@@ -358,22 +355,20 @@ describe("install registry hook integration", () => {
     ).toEqual({})
   })
 
-  test.each([
-    "bun install",
-    "npx cowsay",
-    "pnpm dlx cowsay",
-    "bunx cowsay",
-  ])("emits a standalone denial for %s", async (command) => {
-    const result = await runHook(
-      "hooks/pretooluse-install-registry.ts",
-      {
-        tool_name: "Bash",
-        tool_input: { command },
-      },
-      { SWIZ_CAPTURE_INCOMING: "0", AI_TEST_NO_BACKEND: "1" }
-    )
-    expect(result.exitCode).toBe(0)
-    expect(result.decision).toBe("deny")
-    expect(result.reason).toContain("ditto")
-  })
+  test.each(["bun install", "npx cowsay", "pnpm dlx cowsay", "bunx cowsay"])(
+    "emits a standalone denial for %s",
+    async (command) => {
+      const result = await runHook(
+        "hooks/pretooluse-install-registry.ts",
+        {
+          tool_name: "Bash",
+          tool_input: { command },
+        },
+        { SWIZ_CAPTURE_INCOMING: "0", AI_TEST_NO_BACKEND: "1" }
+      )
+      expect(result.exitCode).toBe(0)
+      expect(result.decision).toBe("deny")
+      expect(result.reason).toContain("ditto")
+    }
+  )
 })

@@ -346,7 +346,7 @@ async function checkProjectIfRequested(
   options: JbcontextDetectOptions | undefined,
   timeoutMs: number
 ): Promise<{ projectStatus?: JbcontextProjectStatus; projectError?: string }> {
-  if (!binaryPath || !options || !options.projectPath) return {}
+  if (!binaryPath || !options?.projectPath) return {}
   if (options.checkProject === false) return {}
   const res = await queryProjectStatus(binaryPath, options.projectPath, timeoutMs)
   return { projectStatus: res.status, projectError: res.error }

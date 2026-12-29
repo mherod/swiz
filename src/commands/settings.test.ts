@@ -2027,31 +2027,34 @@ describe("project-only Git settings", () => {
   test.each([
     ["allow-worktrees", "allowWorktrees", "worktrees"],
     ["auto-pull", "autoPull", "autopull"],
-  ])("%s requires an explicit project opt-in, even with a global value", async (alias, key, alternate) => {
-    const home = await createTempHome()
-    const dir = await createIsolatedGitProject(home)
-    await Bun.write(join(home, ".swiz/settings.json"), JSON.stringify({ [key]: true }))
-    await Bun.write(join(dir, ".swiz/config.json"), JSON.stringify({ trunkMode: true }))
-    const project = ["--project", "--dir", dir]
-    const show = (...args: string[]) => runSwiz(["settings", "show", ...project, ...args], home)
-    expect((await show()).stdout).toMatch(new RegExp(`${alias}:\\s+disabled \\(default\\)`))
-    expect(JSON.parse((await show("--json")).stdout)[key]).toBe(false)
-    for (const enabled of [true, false]) {
-      const verb = enabled ? "enable" : "disable"
-      const result = await runSwiz(["settings", verb, alias, ...project], home)
-      expect(result.exitCode).toBe(0)
-      expect(await readProjectSettings(dir)).toMatchObject({
-        trunkMode: true,
-        [key]: enabled,
-      })
-      expect(JSON.parse((await show("--json")).stdout)[key]).toBe(enabled)
-      expect((await show()).stdout).toMatch(new RegExp(`${alias}:\\s+\\w+ \\(project\\)`))
+  ])(
+    "%s requires an explicit project opt-in, even with a global value",
+    async (alias, key, alternate) => {
+      const home = await createTempHome()
+      const dir = await createIsolatedGitProject(home)
+      await Bun.write(join(home, ".swiz/settings.json"), JSON.stringify({ [key]: true }))
+      await Bun.write(join(dir, ".swiz/config.json"), JSON.stringify({ trunkMode: true }))
+      const project = ["--project", "--dir", dir]
+      const show = (...args: string[]) => runSwiz(["settings", "show", ...project, ...args], home)
+      expect((await show()).stdout).toMatch(new RegExp(`${alias}:\\s+disabled \\(default\\)`))
+      expect(JSON.parse((await show("--json")).stdout)[key]).toBe(false)
+      for (const enabled of [true, false]) {
+        const verb = enabled ? "enable" : "disable"
+        const result = await runSwiz(["settings", verb, alias, ...project], home)
+        expect(result.exitCode).toBe(0)
+        expect(await readProjectSettings(dir)).toMatchObject({
+          trunkMode: true,
+          [key]: enabled,
+        })
+        expect(JSON.parse((await show("--json")).stdout)[key]).toBe(enabled)
+        expect((await show()).stdout).toMatch(new RegExp(`${alias}:\\s+\\w+ \\(project\\)`))
+      }
+      for (const scope of ["--global", "--session"]) {
+        const result = await runSwiz(["settings", "enable", alternate, scope], home)
+        expect(result.stderr).toContain(`does not support ${scope} scope`)
+      }
     }
-    for (const scope of ["--global", "--session"]) {
-      const result = await runSwiz(["settings", "enable", alternate, scope], home)
-      expect(result.stderr).toContain(`does not support ${scope} scope`)
-    }
-  })
+  )
 })
 
 describe("git-sandbox-enforcement setting", () => {
@@ -2064,30 +2067,29 @@ describe("git-sandbox-enforcement setting", () => {
     )
   })
 
-  test.each([
-    "git-sandbox-enforcement",
-    "gitsandboxenforcement",
-    "git_sandbox_enforcement",
-  ])("%s round-trips globally with a backup and no unrelated changes", async (alias) => {
-    const home = await createTempHome()
-    await runSwiz(["settings", "enable", "sandboxed-edits", "--global"], home)
-    const path = join(home, ".swiz", "settings.json")
-    const before = await Bun.file(path).text()
-    const disabled = await runSwiz(["settings", "disable", alias, "--global", "--json"], home)
-    expect(disabled.exitCode).toBe(0)
-    expect(JSON.parse(disabled.stdout)).toMatchObject({
-      setting: "gitSandboxEnforcement",
-      value: false,
-    })
-    expect(await Bun.file(`${path}.bak`).text()).toBe(before)
-    const settings = await readSwizSettings({ home })
-    expect(settings.gitSandboxEnforcement).toBe(false)
-    expect(settings.sandboxedEdits).toBe(true)
-    const shown = await runSwiz(["settings", "show", "--global"], home)
-    expect(shown.stdout).toMatch(/git-sandbox-enforcement:\s+disabled \(user\)/)
-    expect((await runSwiz(["settings", "enable", alias, "--global"], home)).exitCode).toBe(0)
-    expect((await readSwizSettings({ home })).gitSandboxEnforcement).toBe(true)
-  })
+  test.each(["git-sandbox-enforcement", "gitsandboxenforcement", "git_sandbox_enforcement"])(
+    "%s round-trips globally with a backup and no unrelated changes",
+    async (alias) => {
+      const home = await createTempHome()
+      await runSwiz(["settings", "enable", "sandboxed-edits", "--global"], home)
+      const path = join(home, ".swiz", "settings.json")
+      const before = await Bun.file(path).text()
+      const disabled = await runSwiz(["settings", "disable", alias, "--global", "--json"], home)
+      expect(disabled.exitCode).toBe(0)
+      expect(JSON.parse(disabled.stdout)).toMatchObject({
+        setting: "gitSandboxEnforcement",
+        value: false,
+      })
+      expect(await Bun.file(`${path}.bak`).text()).toBe(before)
+      const settings = await readSwizSettings({ home })
+      expect(settings.gitSandboxEnforcement).toBe(false)
+      expect(settings.sandboxedEdits).toBe(true)
+      const shown = await runSwiz(["settings", "show", "--global"], home)
+      expect(shown.stdout).toMatch(/git-sandbox-enforcement:\s+disabled \(user\)/)
+      expect((await runSwiz(["settings", "enable", alias, "--global"], home)).exitCode).toBe(0)
+      expect((await readSwizSettings({ home })).gitSandboxEnforcement).toBe(true)
+    }
+  )
 
   test.each([true, false])("project override wins over global %s", async (globalEnabled) => {
     const home = await createTempHome()
@@ -2137,35 +2139,34 @@ describe("humanise-hook-context setting", () => {
     )
   })
 
-  test.each([
-    "humanise-hook-context",
-    "humanize-hook-context",
-    "humanise_hook_context",
-  ])("%s persists independently with a backup and effective readback", async (alias) => {
-    const home = await createTempHome()
-    await runSwiz(["settings", "enable", "humanise-auto-steer", "--global"], home)
-    const path = join(home, ".swiz", "settings.json")
-    const before = await Bun.file(path).text()
-    const enabled = await runSwiz(["settings", "enable", alias, "--global", "--json"], home)
-    expect(enabled.exitCode).toBe(0)
-    expect(JSON.parse(enabled.stdout)).toMatchObject({
-      setting: "humaniseHookContext",
-      value: true,
-    })
-    expect(await Bun.file(`${path}.bak`).text()).toBe(before)
-    const settings = await readSwizSettings({ home })
-    expect(settings.humaniseHookContext).toBe(true)
-    expect(settings.humaniseAutoSteer).toBe(true)
-    expect(settings.autoSteer).toBe(false)
-    expect(getEffectiveSwizSettings(settings).humaniseHookContext).toBe(true)
-    const shown = await runSwiz(["settings", "show", "--global"], home)
-    expect(shown.stdout).toMatch(/humanise-hook-context:\s+enabled/)
-    const disabled = await runSwiz(["settings", "disable", alias, "--global"], home)
-    expect(disabled.exitCode).toBe(0)
-    const after = await readSwizSettings({ home })
-    expect(after.humaniseHookContext).toBe(false)
-    expect(after.humaniseAutoSteer).toBe(true)
-  })
+  test.each(["humanise-hook-context", "humanize-hook-context", "humanise_hook_context"])(
+    "%s persists independently with a backup and effective readback",
+    async (alias) => {
+      const home = await createTempHome()
+      await runSwiz(["settings", "enable", "humanise-auto-steer", "--global"], home)
+      const path = join(home, ".swiz", "settings.json")
+      const before = await Bun.file(path).text()
+      const enabled = await runSwiz(["settings", "enable", alias, "--global", "--json"], home)
+      expect(enabled.exitCode).toBe(0)
+      expect(JSON.parse(enabled.stdout)).toMatchObject({
+        setting: "humaniseHookContext",
+        value: true,
+      })
+      expect(await Bun.file(`${path}.bak`).text()).toBe(before)
+      const settings = await readSwizSettings({ home })
+      expect(settings.humaniseHookContext).toBe(true)
+      expect(settings.humaniseAutoSteer).toBe(true)
+      expect(settings.autoSteer).toBe(false)
+      expect(getEffectiveSwizSettings(settings).humaniseHookContext).toBe(true)
+      const shown = await runSwiz(["settings", "show", "--global"], home)
+      expect(shown.stdout).toMatch(/humanise-hook-context:\s+enabled/)
+      const disabled = await runSwiz(["settings", "disable", alias, "--global"], home)
+      expect(disabled.exitCode).toBe(0)
+      const after = await readSwizSettings({ home })
+      expect(after.humaniseHookContext).toBe(false)
+      expect(after.humaniseAutoSteer).toBe(true)
+    }
+  )
 })
 
 describe("unified CI setting", () => {

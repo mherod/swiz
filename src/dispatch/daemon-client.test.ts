@@ -206,35 +206,35 @@ describe("shared daemon transport", () => {
     ["gemini", "BeforeTool", "systemMessage"],
     ["antigravity", "PreToolUse", "reason"],
   ]) {
-    test.each([
-      "timeout",
-      "unavailable",
-    ])(`${agent} emits native identity advice on %s`, async (failure) => {
-      if (failure === "unavailable") {
-        await tryDaemonDispatch("preToolUse", "PreToolUse", "{}", {
-          fetch: respond(new Response(null, { status: 503 })),
-        })
+    test.each(["timeout", "unavailable"])(
+      `${agent} emits native identity advice on %s`,
+      async (failure) => {
+        if (failure === "unavailable") {
+          await tryDaemonDispatch("preToolUse", "PreToolUse", "{}", {
+            fetch: respond(new Response(null, { status: 503 })),
+          })
+        }
+        const result = await tryDaemonDispatch(
+          "preToolUse",
+          event!,
+          JSON.stringify({
+            _agent: agent,
+            tool_name: "Bash",
+            tool_input: { command: "git push" },
+          }),
+          { fetch: respond(new Response(null, { status: failure === "timeout" ? 504 : 503 })) }
+        )
+        expect(result.kind).toBe("response")
+        if (result.kind !== "response") throw new Error("Missing identity advice")
+        expect(result.response[field!]).toContain("fail-open")
+        expect(result.response.permission).toBeUndefined()
+        expect(result.response.decision).toBe(agent === "antigravity" ? "allow" : undefined)
+        if (agent === "codex") {
+          expect(result.response.suppressOutput).toBeUndefined()
+          expect(result.response.hookSpecificOutput?.permissionDecision).toBeUndefined()
+        } else expect(result.response.hookSpecificOutput).toBeUndefined()
       }
-      const result = await tryDaemonDispatch(
-        "preToolUse",
-        event!,
-        JSON.stringify({
-          _agent: agent,
-          tool_name: "Bash",
-          tool_input: { command: "git push" },
-        }),
-        { fetch: respond(new Response(null, { status: failure === "timeout" ? 504 : 503 })) }
-      )
-      expect(result.kind).toBe("response")
-      if (result.kind !== "response") throw new Error("Missing identity advice")
-      expect(result.response[field!]).toContain("fail-open")
-      expect(result.response.permission).toBeUndefined()
-      expect(result.response.decision).toBe(agent === "antigravity" ? "allow" : undefined)
-      if (agent === "codex") {
-        expect(result.response.suppressOutput).toBeUndefined()
-        expect(result.response.hookSpecificOutput?.permissionDecision).toBeUndefined()
-      } else expect(result.response.hookSpecificOutput).toBeUndefined()
-    })
+    )
   }
 
   test.each([
@@ -442,42 +442,42 @@ describe("daemon circuit breaker", () => {
     expect(state).toMatchObject({ openedAt: 0, consecutiveTimeouts: 1, trips: 0 })
   })
 
-  test.each([
-    1,
-    DAEMON_CIRCUIT_TRIP_THRESHOLD,
-  ])("an in-flight healthy answer clears %i overlapping timeouts", async (timeouts) => {
-    const circuitPath = await circuit()
-    const started = Promise.withResolvers<void>()
-    const answer = Promise.withResolvers<Response>()
-    const healthy = tryDaemonDispatch("preToolUse", "PreToolUse", "{}", {
-      circuitPath,
-      timeoutMs: 2_000,
-      fetch: async () => {
-        started.resolve()
-        return answer.promise
-      },
-    })
-    await started.promise
-    for (let i = 0; i < timeouts; i++) {
-      expect(await dispatch(circuitPath, hang)).toEqual({ kind: "timeout" })
-    }
-    const before = await readDaemonCircuitState(circuitPath)
-    expect(before.consecutiveTimeouts).toBe(timeouts)
-    answer.resolve(await ok())
-    expect((await healthy).kind).toBe("response")
-    expect(await readDaemonCircuitState(circuitPath)).toMatchObject({
-      openedAt: 0,
-      consecutiveTimeouts: 0,
-      trips: before.trips,
-    })
+  test.each([1, DAEMON_CIRCUIT_TRIP_THRESHOLD])(
+    "an in-flight healthy answer clears %i overlapping timeouts",
+    async (timeouts) => {
+      const circuitPath = await circuit()
+      const started = Promise.withResolvers<void>()
+      const answer = Promise.withResolvers<Response>()
+      const healthy = tryDaemonDispatch("preToolUse", "PreToolUse", "{}", {
+        circuitPath,
+        timeoutMs: 2_000,
+        fetch: async () => {
+          started.resolve()
+          return answer.promise
+        },
+      })
+      await started.promise
+      for (let i = 0; i < timeouts; i++) {
+        expect(await dispatch(circuitPath, hang)).toEqual({ kind: "timeout" })
+      }
+      const before = await readDaemonCircuitState(circuitPath)
+      expect(before.consecutiveTimeouts).toBe(timeouts)
+      answer.resolve(await ok())
+      expect((await healthy).kind).toBe("response")
+      expect(await readDaemonCircuitState(circuitPath)).toMatchObject({
+        openedAt: 0,
+        consecutiveTimeouts: 0,
+        trips: before.trips,
+      })
 
-    await dispatch(circuitPath, hang)
-    expect(await readDaemonCircuitState(circuitPath)).toMatchObject({
-      openedAt: 0,
-      consecutiveTimeouts: 1,
-      trips: before.trips,
-    })
-  })
+      await dispatch(circuitPath, hang)
+      expect(await readDaemonCircuitState(circuitPath)).toMatchObject({
+        openedAt: 0,
+        consecutiveTimeouts: 1,
+        trips: before.trips,
+      })
+    }
+  )
 
   test("closing records how long tool hooks went unchecked", async () => {
     const circuitPath = await circuit()

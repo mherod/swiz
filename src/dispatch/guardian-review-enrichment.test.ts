@@ -91,78 +91,81 @@ describe("guardian review dispatch enrichment", () => {
     [false, undefined, false],
     [true, false, false],
     [false, true, true],
-  ] as const)("resolves Git sandbox enforcement through dispatch: global=%s project=%s", async (globalEnabled, projectEnabled, blocked) => {
-    const projectDir = await mkdtemp(join(tmpdir(), "swiz-guardian-project-"))
-    const settingsHome = await mkdtemp(join(tmpdir(), "swiz-guardian-home-"))
-    tempDirs.push(projectDir, settingsHome)
+  ] as const)(
+    "resolves Git sandbox enforcement through dispatch: global=%s project=%s",
+    async (globalEnabled, projectEnabled, blocked) => {
+      const projectDir = await mkdtemp(join(tmpdir(), "swiz-guardian-project-"))
+      const settingsHome = await mkdtemp(join(tmpdir(), "swiz-guardian-home-"))
+      tempDirs.push(projectDir, settingsHome)
 
-    await mkdir(join(settingsHome, ".swiz"), { recursive: true })
-    await Bun.write(
-      join(settingsHome, ".swiz", "settings.json"),
-      JSON.stringify({ gitSandboxEnforcement: globalEnabled })
-    )
-    await mkdir(join(projectDir, ".swiz"), { recursive: true })
-    await Bun.write(
-      join(projectDir, ".swiz", "config.json"),
-      JSON.stringify({ gitSandboxEnforcement: projectEnabled })
-    )
+      await mkdir(join(settingsHome, ".swiz"), { recursive: true })
+      await Bun.write(
+        join(settingsHome, ".swiz", "settings.json"),
+        JSON.stringify({ gitSandboxEnforcement: globalEnabled })
+      )
+      await mkdir(join(projectDir, ".swiz"), { recursive: true })
+      await Bun.write(
+        join(projectDir, ".swiz", "config.json"),
+        JSON.stringify({ gitSandboxEnforcement: projectEnabled })
+      )
 
-    const transcriptLine = JSON.stringify({
-      type: "response_item",
-      payload: {
-        type: "custom_tool_call",
-        name: "exec",
-        call_id: "guardian-dispatch-call",
-        input:
-          'const r = await tools.exec_command({cmd:"git push origin main",sandbox_permissions:"require_escalated"}); text(r.output)',
-      },
-    })
-
-    const request = {
-      canonicalEvent: "preToolUse",
-      hookEventName: "PreToolUse",
-      payloadStr: JSON.stringify({
-        cwd: projectDir,
-        session_id: "guardian-dispatch-test",
-        transcript_path: "/virtual/codex.jsonl",
-        tool_name: "Bash",
-        tool_input: { command: COMMAND },
-      }),
-      daemonContext: true,
-      settingsHomeOverride: settingsHome,
-      manifestProvider: async () => [
-        {
-          event: "preToolUse",
-          matcher: "Bash",
-          hooks: [{ hook: pretooluseGuardianAwareness }],
+      const transcriptLine = JSON.stringify({
+        type: "response_item",
+        payload: {
+          type: "custom_tool_call",
+          name: "exec",
+          call_id: "guardian-dispatch-call",
+          input:
+            'const r = await tools.exec_command({cmd:"git push origin main",sandbox_permissions:"require_escalated"}); text(r.output)',
         },
-      ],
-      transcriptSummaryProvider: async () => parseTranscriptSummary(transcriptLine),
-      repositoryCapabilityProvider: async () => ({
-        canonicalRoot: projectDir,
-        repoKey: "guardian-dispatch-test",
-        isRepo: true,
-        repoSlug: null,
-        hasGhCli: true,
-        resolvedAt: Date.now(),
-      }),
-      replayPendingMutations: async () => {},
-    } as const
+      })
 
-    const first = await executeDispatch(request)
-    const second = await executeDispatch(request)
+      const request = {
+        canonicalEvent: "preToolUse",
+        hookEventName: "PreToolUse",
+        payloadStr: JSON.stringify({
+          cwd: projectDir,
+          session_id: "guardian-dispatch-test",
+          transcript_path: "/virtual/codex.jsonl",
+          tool_name: "Bash",
+          tool_input: { command: COMMAND },
+        }),
+        daemonContext: true,
+        settingsHomeOverride: settingsHome,
+        manifestProvider: async () => [
+          {
+            event: "preToolUse",
+            matcher: "Bash",
+            hooks: [{ hook: pretooluseGuardianAwareness }],
+          },
+        ],
+        transcriptSummaryProvider: async () => parseTranscriptSummary(transcriptLine),
+        repositoryCapabilityProvider: async () => ({
+          canonicalRoot: projectDir,
+          repoKey: "guardian-dispatch-test",
+          isRepo: true,
+          repoSlug: null,
+          hasGhCli: true,
+          resolvedAt: Date.now(),
+        }),
+        replayPendingMutations: async () => {},
+      } as const
 
-    for (const { response } of [first, second]) {
-      const specific = getHookSpecificOutput(response)
-      if (blocked) {
-        expect(specific?.permissionDecision).toBe("deny")
-        expect(specific?.permissionDecisionReason).toContain("has not been attempted")
-      } else {
-        expect(specific?.permissionDecision).not.toBe("deny")
-        expect(response.systemMessage ?? "").not.toContain("Guardian")
+      const first = await executeDispatch(request)
+      const second = await executeDispatch(request)
+
+      for (const { response } of [first, second]) {
+        const specific = getHookSpecificOutput(response)
+        if (blocked) {
+          expect(specific?.permissionDecision).toBe("deny")
+          expect(specific?.permissionDecisionReason).toContain("has not been attempted")
+        } else {
+          expect(specific?.permissionDecision).not.toBe("deny")
+          expect(response.systemMessage ?? "").not.toContain("Guardian")
+        }
       }
     }
-  })
+  )
 
   test("steers git add away from escalation after an output-only permission failure", async () => {
     const projectDir = await mkdtemp(join(tmpdir(), "swiz-guardian-project-"))

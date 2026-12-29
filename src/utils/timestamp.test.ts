@@ -5,12 +5,12 @@ test.each([0, -1, 1.5, 1_700_000_000_000])("preserves finite milliseconds %s", (
   expect(parseTimestampMs(value)).toBe(value)
 })
 
-test.each([
-  "1970-01-01T00:00:00Z",
-  "1970-01-01T01:00:00+01:00",
-])("parses date strings with timezone: %s", (value) => {
-  expect(parseTimestampMs(value)).toBe(0)
-})
+test.each(["1970-01-01T00:00:00Z", "1970-01-01T01:00:00+01:00"])(
+  "parses date strings with timezone: %s",
+  (value) => {
+    expect(parseTimestampMs(value)).toBe(0)
+  }
+)
 
 test.each(
   [

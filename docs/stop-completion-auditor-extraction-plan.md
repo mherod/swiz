@@ -46,6 +46,7 @@ hooks/
 ## Module Responsibilities
 
 ### types.ts
+
 ```typescript
 interface CompletionValidationGate {
   taskCreation: boolean
@@ -54,7 +55,7 @@ interface CompletionValidationGate {
 }
 
 interface ValidationResult {
-  kind: 'task-creation' | 'audit-log' | 'ci-evidence' | 'ok'
+  kind: "task-creation" | "audit-log" | "ci-evidence" | "ok"
   reason?: string
   planSteps?: ActionPlanItem[]
 }
@@ -71,39 +72,46 @@ interface CompletionAuditContext {
 ```
 
 ### context.ts
+
 - Resolve task directory and prerequisites
 - Load settings for validation gates
 - Fail-open: return null if not applicable
 
 ### task-creation-validator.ts
+
 - Check tool call count against TOOL_CALL_THRESHOLD (10)
 - Validate minimum usage before task completion allowed
 - Return null if threshold not met
 
 ### audit-log-validator.ts
+
 - Fall back to audit log when no task files exist
 - Extract sibling session IDs from project directory
 - Validate task status transitions from audit entries
 - Query audit log for completion evidence
 
 ### ci-evidence-validator.ts
+
 - Check if push occurred in this session
 - Require CI evidence (green/pass/success) in task completion evidence
 - Validate using CI_EVIDENCE_RE regex
 - Block if push happened but no CI evidence found
 
 ### task-reconciliation.ts
+
 - Read fresh task files from disk
 - Wait for task directory readiness
 - Handle stale task state reconciliation
 - Coordinate with other validators
 
 ### action-plan.ts
+
 - Build unified action plan from all validation failures
 - Order by priority: task-creation → audit-log → ci-evidence
 - Generate messaging for each validation layer
 
 ### evaluate.ts
+
 - Orchestrate all 4 validators in parallel
 - Unify results into single SwizHookOutput
 - Fail-open: returns null/empty on errors
@@ -111,21 +119,25 @@ interface CompletionAuditContext {
 ## Implementation Challenges
 
 ### 1. **Audit Log Complexity**
+
 - Need to parse and validate historical audit entries
 - Sibling session discovery requires project directory traversal
 - Handle stale/missing audit logs gracefully
 
 ### 2. **Task State Reconciliation**
+
 - Coordinate with task-state-cache.ts and task-recovery.ts
 - Handle cases where no task files exist yet
 - Manage timing between task directory creation and validation
 
 ### 3. **CI Evidence Detection**
+
 - Regex CI_EVIDENCE_RE must match variants (green, pass, success, conclusion: success)
 - Check both completionEvidence and subject fields
 - Don't over-match non-CI references
 
 ### 4. **Settings Integration**
+
 - Determine which validation gates are enabled
 - May need settings like `taskCreationGate`, `auditLogGate`, `ciEvidenceGate`
 - Fail-open when prerequisites missing
@@ -133,18 +145,21 @@ interface CompletionAuditContext {
 ## Testing Strategy
 
 ### Unit Tests
+
 - Task creation threshold validation
 - Audit log entry parsing and validation
 - CI evidence regex and field checking
 - Sibling session discovery
 
 ### Integration Tests
+
 - All 4 validators working together
 - Validation ordering and priority
 - Fallback to audit log when task files missing
 - Settings integration (gates enabled/disabled)
 
 ### Production Scenarios
+
 - All validators blocking (task creation + audit + CI evidence)
 - Partial validators blocking (only CI evidence missing)
 - No validators blocking (all valid)

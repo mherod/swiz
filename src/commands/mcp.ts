@@ -871,10 +871,10 @@ function registerTaskUpdateTool(server: McpToolServer, cwd: ToolCwd): void {
   )
 }
 
+export type { TaskListSummary }
 // Re-exported for consumers that summarised task counts from this module before the
 // rendering moved into task-mcp-view.ts.
 export { summarizeTasks }
-export type { TaskListSummary }
 
 function registerTaskListTool(server: McpToolServer, cwd: ToolCwd): void {
   server.registerTool(

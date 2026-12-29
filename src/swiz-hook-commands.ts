@@ -9,7 +9,7 @@ const LEGACY_HOOK_DIRS = [
   ...(LEGACY_HOME ? [`${LEGACY_HOME}/.claude/hooks/`] : []),
 ]
 
-export { HOOKS_DIR, SWIZ_ROOT, LEGACY_HOOK_DIRS }
+export { HOOKS_DIR, LEGACY_HOOK_DIRS, SWIZ_ROOT }
 
 export function isSwizCommand(cmd: unknown): boolean {
   if (typeof cmd !== "string") return false

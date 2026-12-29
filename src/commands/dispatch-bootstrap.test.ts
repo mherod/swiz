@@ -65,17 +65,17 @@ describe("daemonClientTimeoutMs", () => {
 })
 
 describe("runThinDispatch daemon timeout", () => {
-  test.each([
-    0, 3_000,
-  ])("local identity fallback respects the remaining budget after %ims daemon delay", async (daemonDelayMs) => {
-    const tempDir = await mkdtemp(join(tmpdir(), "swiz-identity-fallback-"))
-    tempDirs.push(tempDir)
-    const preload = join(tempDir, "slow-identity.ts")
-    // Exercise the installed CLI's deadline with a reproducibly slow cold start.
-    const startupDelayMs = daemonDelayMs ? 1_500 : 0
-    await Bun.write(
-      preload,
-      `import { spyOn } from "bun:test"
+  test.each([0, 3_000])(
+    "local identity fallback respects the remaining budget after %ims daemon delay",
+    async (daemonDelayMs) => {
+      const tempDir = await mkdtemp(join(tmpdir(), "swiz-identity-fallback-"))
+      tempDirs.push(tempDir)
+      const preload = join(tempDir, "slow-identity.ts")
+      // Exercise the installed CLI's deadline with a reproducibly slow cold start.
+      const startupDelayMs = daemonDelayMs ? 1_500 : 0
+      await Bun.write(
+        preload,
+        `import { spyOn } from "bun:test"
 import * as execution from ${JSON.stringify(join(import.meta.dir, "../dispatch/execute.ts"))}
 spyOn(execution, "executeDispatch").mockImplementation(async () => {
   await Bun.sleep(8_200)
@@ -85,46 +85,48 @@ spyOn(execution, "executeDispatch").mockImplementation(async () => {
   }
 })
 await Bun.sleep(${startupDelayMs})`
-    )
-    let daemonReceivedAt = 0
-    const server = Bun.serve({
-      port: 0,
-      fetch: async () => {
-        daemonReceivedAt = performance.now()
-        await Bun.sleep(daemonDelayMs)
-        return new Response("unavailable", { status: 503 })
-      },
-    })
-    try {
-      const started = performance.now()
-      const { response, stderr } = await runShellHook(tempDir, server.port!, [
-        "--preload",
-        preload,
-        indexPath,
-        "dispatch",
-        "--agent",
-        "claude",
-        "preToolUse",
-        "PreToolUse",
-      ])
-      const elapsedMs = performance.now() - started
-      expect(daemonReceivedAt - started).toBeGreaterThanOrEqual(startupDelayMs)
-      expect(stderr).not.toContain("allowing without waiting")
-      if (daemonDelayMs) {
-        expect(response.hookSpecificOutput.permissionDecision).not.toBe("deny")
-        expect(response.hookSpecificOutput.additionalContext).toContain("fail-open")
-        expect(stderr).toContain("allowing fail-open after identity timeout")
-      } else {
-        expect(response.hookSpecificOutput.permissionDecision).toBe("deny")
+      )
+      let daemonReceivedAt = 0
+      const server = Bun.serve({
+        port: 0,
+        fetch: async () => {
+          daemonReceivedAt = performance.now()
+          await Bun.sleep(daemonDelayMs)
+          return new Response("unavailable", { status: 503 })
+        },
+      })
+      try {
+        const started = performance.now()
+        const { response, stderr } = await runShellHook(tempDir, server.port!, [
+          "--preload",
+          preload,
+          indexPath,
+          "dispatch",
+          "--agent",
+          "claude",
+          "preToolUse",
+          "PreToolUse",
+        ])
+        const elapsedMs = performance.now() - started
+        expect(daemonReceivedAt - started).toBeGreaterThanOrEqual(startupDelayMs)
+        expect(stderr).not.toContain("allowing without waiting")
+        if (daemonDelayMs) {
+          expect(response.hookSpecificOutput.permissionDecision).not.toBe("deny")
+          expect(response.hookSpecificOutput.additionalContext).toContain("fail-open")
+          expect(stderr).toContain("allowing fail-open after identity timeout")
+        } else {
+          expect(response.hookSpecificOutput.permissionDecision).toBe("deny")
+        }
+        expect(
+          elapsedMs,
+          `Daemon received the request after ${Math.round(daemonReceivedAt - started)}ms. ${stderr}`
+        ).toBeLessThan(dispatchTimeoutSeconds("preToolUse") * 1000)
+      } finally {
+        await server.stop(true)
       }
-      expect(
-        elapsedMs,
-        `Daemon received the request after ${Math.round(daemonReceivedAt - started)}ms. ${stderr}`
-      ).toBeLessThan(dispatchTimeoutSeconds("preToolUse") * 1000)
-    } finally {
-      await server.stop(true)
-    }
-  }, 15_000)
+    },
+    15_000
+  )
 
   test.each([
     {

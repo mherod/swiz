@@ -36,13 +36,13 @@ Commands are registered in this order in `index.ts`:
 
 ### Hook & Installation
 
-| Command | Source | Description |
-|---------|--------|-------------|
-| `skill` | `src/commands/skill.ts` | Read, list, sync, and convert skills. Subcommands: `read`, `list`, `sync`, `convert`, `to-command`. `to-command` transforms skills into agent commands. |
-| `hooks` | `src/commands/hooks.ts` | Inspect agent hooks (Claude Code, Cursor, Gemini CLI) |
-| `install` | `src/commands/install.ts` | Install swiz hooks into agent settings |
-| `uninstall` | `src/commands/uninstall.ts` | Remove swiz hooks from agent settings |
-| `shim` | `src/commands/shim.ts` | Install shell-level command interception for agents |
+| Command     | Source                      | Description                                                                                                                                             |
+| ----------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skill`     | `src/commands/skill.ts`     | Read, list, sync, and convert skills. Subcommands: `read`, `list`, `sync`, `convert`, `to-command`. `to-command` transforms skills into agent commands. |
+| `hooks`     | `src/commands/hooks.ts`     | Inspect agent hooks (Claude Code, Cursor, Gemini CLI)                                                                                                   |
+| `install`   | `src/commands/install.ts`   | Install swiz hooks into agent settings                                                                                                                  |
+| `uninstall` | `src/commands/uninstall.ts` | Remove swiz hooks from agent settings                                                                                                                   |
+| `shim`      | `src/commands/shim.ts`      | Install shell-level command interception for agents                                                                                                     |
 
 On macOS, default `swiz install` also installs and loads
 `~/Library/LaunchAgents/com.swiz.doctor-clean.plist`. It runs `swiz doctor clean`
@@ -62,66 +62,66 @@ skip the LaunchAgent integration.
 
 ### Status & Configuration
 
-| Command | Source | Description |
-|---------|--------|-------------|
-| `status` | `src/commands/status.ts` | Show swiz installation status across agents |
+| Command       | Source                        | Description                                                     |
+| ------------- | ----------------------------- | --------------------------------------------------------------- |
+| `status`      | `src/commands/status.ts`      | Show swiz installation status across agents                     |
 | `status-line` | `src/commands/status-line.ts` | Output a rich ANSI status bar for Claude Code's statusLine hook |
-| `settings` | `src/commands/settings.ts` | View and modify swiz global and per-session settings |
-| `manage` | `src/commands/manage.ts` | Manage MCP configurations across supported agents |
-| `state` | `src/commands/state.ts` | Show or set the persistent project state |
-| `memory` | `src/commands/memory.ts` | Show hierarchical rule/memory files for one or all agents |
+| `settings`    | `src/commands/settings.ts`    | View and modify swiz global and per-session settings            |
+| `manage`      | `src/commands/manage.ts`      | Manage MCP configurations across supported agents               |
+| `state`       | `src/commands/state.ts`       | Show or set the persistent project state                        |
+| `memory`      | `src/commands/memory.ts`      | Show hierarchical rule/memory files for one or all agents       |
 
 ### Task Management
 
-| Command | Source | Description |
-|---------|--------|-------------|
+| Command | Source                  | Description                 |
+| ------- | ----------------------- | --------------------------- |
 | `tasks` | `src/commands/tasks.ts` | View and manage agent tasks |
 
 ### Hook Dispatch & Transcript
 
-| Command | Source | Description |
-|---------|--------|-------------|
-| `dispatch` | `src/commands/dispatch.ts` | Fan out a hook event to all matching scripts (used by agent configs) |
-| `transcript` | `src/commands/transcript.ts` | Display Agent-User chat history for the current project |
+| Command      | Source                       | Description                                                          |
+| ------------ | ---------------------------- | -------------------------------------------------------------------- |
+| `dispatch`   | `src/commands/dispatch.ts`   | Fan out a hook event to all matching scripts (used by agent configs) |
+| `transcript` | `src/commands/transcript.ts` | Display Agent-User chat history for the current project              |
 
 ### Session & Continuation
 
-| Command | Source | Description |
-|---------|--------|-------------|
+| Command    | Source                     | Description                                                   |
+| ---------- | -------------------------- | ------------------------------------------------------------- |
 | `continue` | `src/commands/continue.ts` | Resume the most recent session with an AI-generated next step |
-| `session` | `src/commands/session.ts` | Show the current session ID |
+| `session`  | `src/commands/session.ts`  | Show the current session ID                                   |
 
 ### Issue Management
 
-| Command | Source | Description |
-|---------|--------|-------------|
-| `issue` | `src/commands/issue.ts` | Interact with GitHub issues and PRs. Subcommands: `close`, `comment`, `resolve`, `sync`, `cache-bust`, `list`. `sync` updates the local store from upstream. |
-| `cross-repo-issue` | `src/commands/cross-repo-issue.ts` | File a GitHub issue with exact change details when a sandbox edit is blocked. Auto-infers `--repo` from known sandbox paths |
+| Command            | Source                             | Description                                                                                                                                                  |
+| ------------------ | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `issue`            | `src/commands/issue.ts`            | Interact with GitHub issues and PRs. Subcommands: `close`, `comment`, `resolve`, `sync`, `cache-bust`, `list`. `sync` updates the local store from upstream. |
+| `cross-repo-issue` | `src/commands/cross-repo-issue.ts` | File a GitHub issue with exact change details when a sandbox edit is blocked. Auto-infers `--repo` from known sandbox paths                                  |
 
 ### AI-Powered Analysis
 
-| Command | Source | Description |
-|---------|--------|-------------|
-| `idea` | `src/commands/idea.ts` | Use AI to propose a creative next idea for the current project |
-| `reflect` | `src/commands/reflect.ts` | Use AI to reflect on mistakes in a session transcript |
+| Command     | Source                      | Description                                                                |
+| ----------- | --------------------------- | -------------------------------------------------------------------------- |
+| `idea`      | `src/commands/idea.ts`      | Use AI to propose a creative next idea for the current project             |
+| `reflect`   | `src/commands/reflect.ts`   | Use AI to reflect on mistakes in a session transcript                      |
 | `sentiment` | `src/commands/sentiment.ts` | Score text for approval/rejection sentiment using heuristic regex clusters |
-| `mergetool` | `src/commands/mergetool.ts` | AI-powered Git merge conflict resolver |
+| `mergetool` | `src/commands/mergetool.ts` | AI-powered Git merge conflict resolver                                     |
 
 ### CI & Push
 
-| Command | Source | Description |
-|---------|--------|-------------|
-| `ci-wait` | `src/commands/ci-wait.ts` | Poll GitHub Actions run status for a commit until completion |
-| `push-wait` | `src/commands/push-wait.ts` | Wait for push cooldown to expire, then push |
-| `push-ci` | `src/commands/push-ci.ts` | Push to remote and wait for CI to pass (combines push-wait + ci-wait) |
+| Command     | Source                      | Description                                                           |
+| ----------- | --------------------------- | --------------------------------------------------------------------- |
+| `ci-wait`   | `src/commands/ci-wait.ts`   | Poll GitHub Actions run status for a commit until completion          |
+| `push-wait` | `src/commands/push-wait.ts` | Wait for push cooldown to expire, then push                           |
+| `push-ci`   | `src/commands/push-ci.ts`   | Push to remote and wait for CI to pass (combines push-wait + ci-wait) |
 
 ### Maintenance
 
-| Command | Source | Description |
-|---------|--------|-------------|
+| Command        | Source                           | Description                                                                       |
+| -------------- | -------------------------------- | --------------------------------------------------------------------------------- |
 | `doctor clean` | `src/commands/doctor/cleanup.ts` | Remove old Claude Code, Codex, and Antigravity session data plus backup artifacts |
-| `doctor` | `src/commands/doctor.ts` | Run diagnostic checks on the swiz installation |
-| `usage` | `src/commands/usage.ts` | Summarize Claude usage data from `~/.claude.json` |
+| `doctor`       | `src/commands/doctor.ts`         | Run diagnostic checks on the swiz installation                                    |
+| `usage`        | `src/commands/usage.ts`          | Summarize Claude usage data from `~/.claude.json`                                 |
 
 `swiz doctor clean --dry-run` previews cleanup with a 30-day default for other
 providers. Codex cleanup selects all rollouts under `~/.codex/archived_sessions/`.
@@ -169,6 +169,7 @@ The `help` command is created dynamically in `src/commands/help.ts` with access 
 - Debug logging is gated behind `SWIZ_DEBUG`: `const debugLog = process.env.SWIZ_DEBUG ? console.error.bind(console) : () => {}`.
 
 See also:
+
 - [`dispatch-and-daemon.md`](./dispatch-and-daemon.md) — end-to-end map of the dispatch + daemon system
 - [`dispatch-engine.md`](./dispatch-engine.md) — how `dispatch` fans out hook events
 - [`ai-providers.md`](./ai-providers.md) — how `idea`, `reflect`, and `continue` resolve AI backends

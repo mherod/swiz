@@ -178,19 +178,18 @@ describe("sanitizeHookOutputForAgent", () => {
     })
   })
 
-  test.each([
-    "cursor",
-    "gemini",
-    "antigravity",
-  ])("preserves advisory notices for the %s wire adapter", (agentId) => {
-    const notice = {
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecisionReason: "Review the result.",
-      },
+  test.each(["cursor", "gemini", "antigravity"])(
+    "preserves advisory notices for the %s wire adapter",
+    (agentId) => {
+      const notice = {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecisionReason: "Review the result.",
+        },
+      }
+      expect(sanitizeHookOutputForAgent(notice, agentId)).toEqual(notice)
     }
-    expect(sanitizeHookOutputForAgent(notice, agentId)).toEqual(notice)
-  })
+  )
 
   test("drops a notice-only advisory envelope for Claude entirely", () => {
     const noticeOnly = {

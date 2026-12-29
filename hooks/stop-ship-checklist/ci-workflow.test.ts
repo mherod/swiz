@@ -140,50 +140,53 @@ test("ignores a cached pass that is older than the pushed commit", async () => {
   }
 })
 
-test.each([
-  false,
-  true,
-])("idle delivery reads failing CI on main from cache (GitHub paused: %s)", async (paused) => {
-  const cwd = await tempDirs.create()
-  await gitHelpers.git(["init", "-b", "main"], cwd)
-  await gitHelpers.git(["remote", "add", "origin", "https://github.com/example/idle-test.git"], cwd)
-  const hasGh = spyOn(gitHelpers, "hasGhCli").mockReturnValue(true)
-  const reader = spyOn(issueStore, "getIssueStoreReader").mockReturnValue({
-    getCiBranchRuns: () =>
-      Promise.resolve([
-        makeRun({ status: "completed", conclusion: "timed_out", workflowName: "Docs" }),
-        makeRun({ status: "completed", conclusion: "failure", databaseId: 42 }),
-        makeRun({ status: "in_progress", workflowName: "Preview", databaseId: 43 }),
-      ]),
-  } as unknown as ReturnType<typeof issueStore.getIssueStoreReader>)
-  try {
-    if (paused) recordGhIncident("HTTP 429", true)
-    expect(await resolveCurrentGitHubBranch(cwd)).toBe("main")
-    expect(await resolveCurrentFeatureBranch(cwd)).toBeNull()
-    expect(await collectCiWorkflow({ cwd })).toBeNull()
-    const result = await collectCiWorkflow({ cwd }, true)
-    expect(result?.kind).toBe("ci")
-    expect(result?.summary).toContain("GitHub CI is failing on branch 'main'")
-    expect(result?.action?.title).toBe("Resolve failing CI on main")
-    const timeout = await qualityResultsResponse(
-      [{ status: "timeout", command: "bun run lint", output: "Time limit reached." }],
-      { cwd, settings: {} }
+test.each([false, true])(
+  "idle delivery reads failing CI on main from cache (GitHub paused: %s)",
+  async (paused) => {
+    const cwd = await tempDirs.create()
+    await gitHelpers.git(["init", "-b", "main"], cwd)
+    await gitHelpers.git(
+      ["remote", "add", "origin", "https://github.com/example/idle-test.git"],
+      cwd
     )
-    const findings = [
-      readStopFinding("stop-quality-checks", timeout),
-      { file: "stop-ship-checklist", reason: result!.summary, actions: [result!.action!] },
-    ]
-    for (const order of [findings, findings.toReversed()]) {
-      expect(selectStopAction(order)?.reason).toBe(
-        "Failing checks: CI (failure).\nInspect the failure on main with `gh run view 42 --log-failed`."
+    const hasGh = spyOn(gitHelpers, "hasGhCli").mockReturnValue(true)
+    const reader = spyOn(issueStore, "getIssueStoreReader").mockReturnValue({
+      getCiBranchRuns: () =>
+        Promise.resolve([
+          makeRun({ status: "completed", conclusion: "timed_out", workflowName: "Docs" }),
+          makeRun({ status: "completed", conclusion: "failure", databaseId: 42 }),
+          makeRun({ status: "in_progress", workflowName: "Preview", databaseId: 43 }),
+        ]),
+    } as unknown as ReturnType<typeof issueStore.getIssueStoreReader>)
+    try {
+      if (paused) recordGhIncident("HTTP 429", true)
+      expect(await resolveCurrentGitHubBranch(cwd)).toBe("main")
+      expect(await resolveCurrentFeatureBranch(cwd)).toBeNull()
+      expect(await collectCiWorkflow({ cwd })).toBeNull()
+      const result = await collectCiWorkflow({ cwd }, true)
+      expect(result?.kind).toBe("ci")
+      expect(result?.summary).toContain("GitHub CI is failing on branch 'main'")
+      expect(result?.action?.title).toBe("Resolve failing CI on main")
+      const timeout = await qualityResultsResponse(
+        [{ status: "timeout", command: "bun run lint", output: "Time limit reached." }],
+        { cwd, settings: {} }
       )
+      const findings = [
+        readStopFinding("stop-quality-checks", timeout),
+        { file: "stop-ship-checklist", reason: result!.summary, actions: [result!.action!] },
+      ]
+      for (const order of [findings, findings.toReversed()]) {
+        expect(selectStopAction(order)?.reason).toBe(
+          "Failing checks: CI (failure).\nInspect the failure on main with `gh run view 42 --log-failed`."
+        )
+      }
+      expect(selectStopAction([findings[0]!])?.reason).toContain("unverified (timeout)")
+    } finally {
+      reader.mockRestore()
+      hasGh.mockRestore()
     }
-    expect(selectStopAction([findings[0]!])?.reason).toContain("unverified (timeout)")
-  } finally {
-    reader.mockRestore()
-    hasGh.mockRestore()
   }
-})
+)
 
 // ─── CIRun fixtures ─────────────────────────────────────────────────────────
 

@@ -31,6 +31,7 @@ import {
   uninstallSwizAsMcpServer,
 } from "./manage.ts"
 import { uninstallSwizFromAgents } from "./uninstall.ts"
+
 export { installDaemonLaunchAgent, uninstallDaemonLaunchAgent }
 
 import {

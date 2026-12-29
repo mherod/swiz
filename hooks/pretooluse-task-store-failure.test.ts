@@ -67,29 +67,26 @@ function output(result: SwizHookOutput) {
 }
 
 describe("task-store failure isolation", () => {
-  test.each([
-    "Read",
-    "SendMessage",
-    "Bash",
-    "Edit",
-    "Write",
-    "TaskList",
-    "mcp__swiz__TaskList",
-  ])("keeps %s available without modifying either store", async (tool) => {
-    const before = await Promise.all(stores.map((dir) => Bun.file(join(dir, "1.json")).text()))
-    const result = output(
-      await governance.run(
-        payload(tool, { command: "git status --short", file_path: "src/example.ts" })
+  test.each(["Read", "SendMessage", "Bash", "Edit", "Write", "TaskList", "mcp__swiz__TaskList"])(
+    "keeps %s available without modifying either store",
+    async (tool) => {
+      const before = await Promise.all(stores.map((dir) => Bun.file(join(dir, "1.json")).text()))
+      const result = output(
+        await governance.run(
+          payload(tool, { command: "git status --short", file_path: "src/example.ts" })
+        )
       )
-    )
-    expect(result.hookSpecificOutput?.permissionDecision).toBe("allow")
-    expect(result.hookSpecificOutput?.additionalContext).toContain("Task state unavailable")
-    expect(result.hookSpecificOutput?.additionalContext).toContain("Task store is not a directory")
-    expect(await Promise.all(stores.map((dir) => Bun.file(join(dir, "1.json")).text()))).toEqual(
-      before
-    )
-    for (const dir of stores) expect(await readdir(dir)).toEqual(["1.json"])
-  })
+      expect(result.hookSpecificOutput?.permissionDecision).toBe("allow")
+      expect(result.hookSpecificOutput?.additionalContext).toContain("Task state unavailable")
+      expect(result.hookSpecificOutput?.additionalContext).toContain(
+        "Task store is not a directory"
+      )
+      expect(await Promise.all(stores.map((dir) => Bun.file(join(dir, "1.json")).text()))).toEqual(
+        before
+      )
+      for (const dir of stores) expect(await readdir(dir)).toEqual(["1.json"])
+    }
+  )
 
   test.each([
     "TaskCreate",
@@ -146,19 +143,21 @@ describe("task-store failure isolation", () => {
     }
   })
 
-  test.each([
-    governance,
-    requireTasksHook,
-  ])("%s retains direct task-file protection", async (hook) => {
-    for (const [tool, input] of [
-      ["Edit", { file_path: join(stores[0]!, "1.json") }],
-      ["Bash", { command: `cat ${stores[0]}/1.json` }],
-    ] as const) {
-      const result = output(await hook.run(payload(tool, input)))
-      expect(result.hookSpecificOutput?.permissionDecision).toBe("deny")
-      expect(result.hookSpecificOutput?.permissionDecisionReason).toContain("managed automatically")
+  test.each([governance, requireTasksHook])(
+    "%s retains direct task-file protection",
+    async (hook) => {
+      for (const [tool, input] of [
+        ["Edit", { file_path: join(stores[0]!, "1.json") }],
+        ["Bash", { command: `cat ${stores[0]}/1.json` }],
+      ] as const) {
+        const result = output(await hook.run(payload(tool, input)))
+        expect(result.hookSpecificOutput?.permissionDecision).toBe("deny")
+        expect(result.hookSpecificOutput?.permissionDecisionReason).toContain(
+          "managed automatically"
+        )
+      }
     }
-  })
+  )
 
   test("malformed payloads and stdin still fail closed with the correct hook name", async () => {
     const invalid = { ...payload("Read"), tool_input: 123 }

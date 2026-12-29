@@ -39,42 +39,44 @@ async function setup() {
   return { cwd, store, client, sync }
 }
 
-test.each([
-  "listIssues",
-  "listIssueComments",
-] as const)("a refusal during %s preserves data and freshness without triggering writes", async (endpoint) => {
-  const { cwd, store, client, sync } = await setup()
-  const registry = new UpstreamSyncRegistry({
-    resolveSlug: async () => repo,
-    resolveFork: async () => null,
-    store,
-    sync,
-  })
-  try {
-    await registry.register(cwd)
-    expect((await registry.syncNow(cwd))?.fetchOk).toBe(true)
-    const lastSyncAt = registry.findActiveForCwd(cwd)?.lastSyncAt
-    store.setSyncCursor(repo, "last_synced", "earlier")
-    using pending = spyOn(store, "pendingCount")
-    const blocked = spyOn(client, endpoint).mockRejectedValueOnce(new GithubNetworkError("policy"))
-    const refused = await registry.syncNow(cwd)
-    expect(refused).toMatchObject({ fetchOk: false, networkFailure: "policy" })
-    expect(() => assertSyncAccepted(refused!)).toThrow(GithubNetworkError)
-    expect(registry.findActiveForCwd(cwd)?.lastSyncAt).toBe(lastSyncAt)
-    expect(registry.findActiveForCwd(cwd)?.lastResult?.fetchOk).toBe(false)
-    expect(store.getSyncCursor(repo, "last_synced")).toBe("earlier")
-    expect(store.listIssues(repo)).toHaveLength(1)
-    expect(store.listIssueComments(repo, 9)).toEqual([{ id: 1, body: "cached" }])
-    expect(pending).not.toHaveBeenCalled()
-    expect(blocked).toHaveBeenCalledTimes(1)
-    blocked.mockRestore()
-    expect((await registry.syncNow(cwd))?.fetchOk).toBe(true)
-    expect(store.getSyncCursor(repo, "last_synced")).not.toBe("earlier")
-    expect(pending).toHaveBeenCalledTimes(1)
-  } finally {
-    registry.close()
+test.each(["listIssues", "listIssueComments"] as const)(
+  "a refusal during %s preserves data and freshness without triggering writes",
+  async (endpoint) => {
+    const { cwd, store, client, sync } = await setup()
+    const registry = new UpstreamSyncRegistry({
+      resolveSlug: async () => repo,
+      resolveFork: async () => null,
+      store,
+      sync,
+    })
+    try {
+      await registry.register(cwd)
+      expect((await registry.syncNow(cwd))?.fetchOk).toBe(true)
+      const lastSyncAt = registry.findActiveForCwd(cwd)?.lastSyncAt
+      store.setSyncCursor(repo, "last_synced", "earlier")
+      using pending = spyOn(store, "pendingCount")
+      const blocked = spyOn(client, endpoint).mockRejectedValueOnce(
+        new GithubNetworkError("policy")
+      )
+      const refused = await registry.syncNow(cwd)
+      expect(refused).toMatchObject({ fetchOk: false, networkFailure: "policy" })
+      expect(() => assertSyncAccepted(refused!)).toThrow(GithubNetworkError)
+      expect(registry.findActiveForCwd(cwd)?.lastSyncAt).toBe(lastSyncAt)
+      expect(registry.findActiveForCwd(cwd)?.lastResult?.fetchOk).toBe(false)
+      expect(store.getSyncCursor(repo, "last_synced")).toBe("earlier")
+      expect(store.listIssues(repo)).toHaveLength(1)
+      expect(store.listIssueComments(repo, 9)).toEqual([{ id: 1, body: "cached" }])
+      expect(pending).not.toHaveBeenCalled()
+      expect(blocked).toHaveBeenCalledTimes(1)
+      blocked.mockRestore()
+      expect((await registry.syncNow(cwd))?.fetchOk).toBe(true)
+      expect(store.getSyncCursor(repo, "last_synced")).not.toBe("earlier")
+      expect(pending).toHaveBeenCalledTimes(1)
+    } finally {
+      registry.close()
+    }
   }
-})
+)
 
 test("a refused optional fork lookup leaves the registered repository available", async () => {
   const { cwd, store, sync } = await setup()

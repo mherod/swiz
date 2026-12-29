@@ -1,4 +1,5 @@
 ---
+
 description: Set up Swiz or migrate existing standalone registrations
 argument-hint: "[setup or migration request]"
 ---

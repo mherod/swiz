@@ -126,32 +126,32 @@ describe("SkillQuery transcript usage", () => {
     expect(await getRecentSkillsUsedForCurrentSession(oldTurn, { nowMs: NOW })).toEqual([])
   })
 
-  it.each([
-    TOOL,
-    "functions.exec",
-  ])("strict prerequisites still require a successful %s result", (name) => {
-    const input =
-      name === TOOL
-        ? { name: "update-memory" }
-        : 'text(await tools.mcp__swiz__SkillQuery({name:"update-memory"}));'
-    const call = codexCall(name, input)
-    const loads = (lines: string[]) =>
-      getSuccessfulToolCalls(lines, {}, { nowMs: NOW }).some((block) =>
-        toolLoadsSkill(block.name ?? "", block.input, "update-memory", null)
-      )
-    const result = (isError: boolean) =>
-      JSON.stringify({
-        type: "response_item",
-        payload: {
-          type: name === TOOL ? "function_call_output" : "custom_tool_call_output",
-          call_id: "skill-call",
-          output: JSON.stringify({ isError }),
-        },
-      })
-    expect(loads([call])).toBe(false)
-    expect(loads([call, result(true)])).toBe(false)
-    expect(loads([call, result(false)])).toBe(true)
-  })
+  it.each([TOOL, "functions.exec"])(
+    "strict prerequisites still require a successful %s result",
+    (name) => {
+      const input =
+        name === TOOL
+          ? { name: "update-memory" }
+          : 'text(await tools.mcp__swiz__SkillQuery({name:"update-memory"}));'
+      const call = codexCall(name, input)
+      const loads = (lines: string[]) =>
+        getSuccessfulToolCalls(lines, {}, { nowMs: NOW }).some((block) =>
+          toolLoadsSkill(block.name ?? "", block.input, "update-memory", null)
+        )
+      const result = (isError: boolean) =>
+        JSON.stringify({
+          type: "response_item",
+          payload: {
+            type: name === TOOL ? "function_call_output" : "custom_tool_call_output",
+            call_id: "skill-call",
+            output: JSON.stringify({ isError }),
+          },
+        })
+      expect(loads([call])).toBe(false)
+      expect(loads([call, result(true)])).toBe(false)
+      expect(loads([call, result(false)])).toBe(true)
+    }
+  )
 
   it("does not let a successful metadata lookup prove a skill load", () => {
     expect(toolLoadsSkill(TOOL, { action: "lookup", name: "commit" }, "commit", null)).toBe(false)

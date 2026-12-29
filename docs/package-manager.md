@@ -51,21 +51,21 @@ still bounds the initial daemon response and honors interrupts and cancellation.
 This first implementation targets a defined subset of pnpm's CLI and v9 project
 format; it is not a complete replacement for every pnpm feature.
 
-| Area | Supported behavior |
-| --- | --- |
-| Registry resolution | npm versions, semver ranges, dist tags, scoped packages, `npm:` aliases, transitive and optional dependencies |
-| Lockfiles | v9 `pnpm-lock.yaml` project documents, optionally preceded by pnpm's package-manager environment document; importers, packages, snapshots, and existing peer-context snapshots |
-| Reproducible installs | A matching lock skips registry metadata resolution; frozen installs reject manifest/workspace/override/hook/extension/patch drift; an unchanged lock retains its original bytes |
-| Resolution hooks | Root `.pnpmfile.mjs` or `.pnpmfile.cjs` with synchronous or asynchronous `hooks.readPackage`; pnpm-compatible `pnpmfileChecksum` |
-| Overrides | Root `overrides` with exact/scoped package names, target version ranges, immediate-parent selectors, registry versions/ranges/tags, `npm:` replacements, and `-` removals |
-| Manifest extensions | `packageExtensions` with package/version selectors, missing dependency and peer entries, and pnpm-compatible checksums |
-| Patches | Exact-version `patchedDependencies`, pnpm SHA-256 hashes, and unified text edits, additions, or deletions |
-| Workspaces | `pnpm-workspace.yaml` package globs and exclusions, root importer, `workspace:*`, `workspace:^`, `workspace:~`, version ranges, aliases, relative workspace references |
-| Package layout | Isolated `.pnpm/<snapshot>/node_modules/<package>` directories, direct dependency symlinks, transitive links, executable wrappers, private hoists under `.pnpm/node_modules` |
-| Dependency edits | `add`, `remove`, dependency group flags `-D`/`-O`/`-P`, `-E`, workspace-root `-w`, filtered edits, workspace-wide updates within manifest ranges |
-| Install options | `--frozen-lockfile`, `--no-frozen-lockfile`, `--lockfile-only`, `--offline`, `--force`, `--prod`, `--no-optional`, `--ignore-scripts` |
-| Selection | `-C`/`--dir`, `-r`/`--recursive` for scripts/edits, `--filter` package-name globs or relative paths |
-| Configuration | CLI registry/cache options; npm and Bun registry environment overrides; user, workspace-root, and current-project `.npmrc`; scope registries and URL-scoped `_authToken` with `${ENV}` expansion |
+| Area                  | Supported behavior                                                                                                                                                                               |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Registry resolution   | npm versions, semver ranges, dist tags, scoped packages, `npm:` aliases, transitive and optional dependencies                                                                                    |
+| Lockfiles             | v9 `pnpm-lock.yaml` project documents, optionally preceded by pnpm's package-manager environment document; importers, packages, snapshots, and existing peer-context snapshots                   |
+| Reproducible installs | A matching lock skips registry metadata resolution; frozen installs reject manifest/workspace/override/hook/extension/patch drift; an unchanged lock retains its original bytes                  |
+| Resolution hooks      | Root `.pnpmfile.mjs` or `.pnpmfile.cjs` with synchronous or asynchronous `hooks.readPackage`; pnpm-compatible `pnpmfileChecksum`                                                                 |
+| Overrides             | Root `overrides` with exact/scoped package names, target version ranges, immediate-parent selectors, registry versions/ranges/tags, `npm:` replacements, and `-` removals                        |
+| Manifest extensions   | `packageExtensions` with package/version selectors, missing dependency and peer entries, and pnpm-compatible checksums                                                                           |
+| Patches               | Exact-version `patchedDependencies`, pnpm SHA-256 hashes, and unified text edits, additions, or deletions                                                                                        |
+| Workspaces            | `pnpm-workspace.yaml` package globs and exclusions, root importer, `workspace:*`, `workspace:^`, `workspace:~`, version ranges, aliases, relative workspace references                           |
+| Package layout        | Isolated `.pnpm/<snapshot>/node_modules/<package>` directories, direct dependency symlinks, transitive links, executable wrappers, private hoists under `.pnpm/node_modules`                     |
+| Dependency edits      | `add`, `remove`, dependency group flags `-D`/`-O`/`-P`, `-E`, workspace-root `-w`, filtered edits, workspace-wide updates within manifest ranges                                                 |
+| Install options       | `--frozen-lockfile`, `--no-frozen-lockfile`, `--lockfile-only`, `--offline`, `--force`, `--prod`, `--no-optional`, `--ignore-scripts`                                                            |
+| Selection             | `-C`/`--dir`, `-r`/`--recursive` for scripts/edits, `--filter` package-name globs or relative paths                                                                                              |
+| Configuration         | CLI registry/cache options; npm and Bun registry environment overrides; user, workspace-root, and current-project `.npmrc`; scope registries and URL-scoped `_authToken` with `${ENV}` expansion |
 
 Install and update resolve the entire workspace into a shared root lockfile.
 Filtered installs and filtered updates are rejected; filters select packages for

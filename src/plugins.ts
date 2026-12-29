@@ -10,11 +10,7 @@ import { type HookGroup, isInlineHookDef } from "./manifest.ts"
 import { joinNodeModulesPath } from "./node-modules-path.ts"
 
 export type PluginErrorCode =
-  | "not-found"
-  | "no-entry-point"
-  | "invalid-export"
-  | "parse-error"
-  | "load-error"
+  "not-found" | "no-entry-point" | "invalid-export" | "parse-error" | "load-error"
 
 export interface PluginResult {
   name: string

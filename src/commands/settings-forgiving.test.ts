@@ -123,18 +123,16 @@ describe("settings outside agent environments", () => {
     await expectNoWrites(context)
   })
 
-  test.each([
-    "--global",
-    "-g",
-    "--user",
-    "-u",
-  ])("%s overrides inferred project scope", async (flag) => {
-    const context = await fixture()
-    const result = await runSettings(["set", "collab-mode", "solo", flag], context)
-    expect(result.exitCode).toBe(0)
-    expect(result.stdout).toContain("(global)")
-    expect(await Bun.file(join(context.cwd, ".swiz/config.json")).exists()).toBe(false)
-  })
+  test.each(["--global", "-g", "--user", "-u"])(
+    "%s overrides inferred project scope",
+    async (flag) => {
+      const context = await fixture()
+      const result = await runSettings(["set", "collab-mode", "solo", flag], context)
+      expect(result.exitCode).toBe(0)
+      expect(result.stdout).toContain("(global)")
+      expect(await Bun.file(join(context.cwd, ".swiz/config.json")).exists()).toBe(false)
+    }
+  )
 
   test.each(["--project", "-p"])("%s overrides inferred global scope", async (flag) => {
     const context = await fixture(false)
@@ -202,27 +200,19 @@ describe("settings outside agent environments", () => {
     })
   })
 
-  test.each([
-    "true",
-    " ON ",
-    "yes",
-    "1",
-    "enabled",
-    "false",
-    "OFF",
-    "no",
-    "0",
-    "disabled",
-  ])("set accepts boolean value %s", async (value) => {
-    const context = await fixture()
-    const expected = ["true", "on", "yes", "1", "enabled"].includes(value.trim().toLowerCase())
-    const result = await runSettings(["set", "auto-continue", value, "--json"], context)
-    expect(result.exitCode).toBe(0)
-    expect(JSON.parse(result.stdout)).toMatchObject({ value: expected, scope: "project" })
-    expect(await Bun.file(join(context.cwd, ".swiz/config.json")).json()).toMatchObject({
-      autoContinue: expected,
-    })
-  })
+  test.each(["true", " ON ", "yes", "1", "enabled", "false", "OFF", "no", "0", "disabled"])(
+    "set accepts boolean value %s",
+    async (value) => {
+      const context = await fixture()
+      const expected = ["true", "on", "yes", "1", "enabled"].includes(value.trim().toLowerCase())
+      const result = await runSettings(["set", "auto-continue", value, "--json"], context)
+      expect(result.exitCode).toBe(0)
+      expect(JSON.parse(result.stdout)).toMatchObject({ value: expected, scope: "project" })
+      expect(await Bun.file(join(context.cwd, ".swiz/config.json")).json()).toMatchObject({
+        autoContinue: expected,
+      })
+    }
+  )
 
   test("boolean set still enforces conflicts", async () => {
     const context = await fixture()

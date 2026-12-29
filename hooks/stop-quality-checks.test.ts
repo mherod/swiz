@@ -255,23 +255,23 @@ clearTimeout(deadline)
     expect(await Bun.file(join(cwd, ".swiz", "lint-execution-stats.json")).exists()).toBe(false)
   })
 
-  test.each([
-    "passed",
-    "failed",
-  ] as const)("preserves a %s verification result when timing cannot be written", async (status) => {
-    const cwd = await qualityFixture(
-      `process.stdout.write("verification output"); process.exitCode = ${status === "passed" ? 0 : 1}`
-    )
-    await Bun.write(join(cwd, ".swiz"), "a file prevents telemetry directory creation")
+  test.each(["passed", "failed"] as const)(
+    "preserves a %s verification result when timing cannot be written",
+    async (status) => {
+      const cwd = await qualityFixture(
+        `process.stdout.write("verification output"); process.exitCode = ${status === "passed" ? 0 : 1}`
+      )
+      await Bun.write(join(cwd, ".swiz"), "a file prevents telemetry directory creation")
 
-    const result = await runQualityScript(process.execPath, "lint", cwd)
+      const result = await runQualityScript(process.execPath, "lint", cwd)
 
-    expect(result.status).toBe(status)
-    expect(result.output).toContain("verification output")
-    expect(await Bun.file(join(cwd, ".swiz")).text()).toBe(
-      "a file prevents telemetry directory creation"
-    )
-  })
+      expect(result.status).toBe(status)
+      expect(result.output).toContain("verification output")
+      expect(await Bun.file(join(cwd, ".swiz")).text()).toBe(
+        "a file prevents telemetry directory creation"
+      )
+    }
+  )
 
   test.each([
     ["lint", "typecheck"],

@@ -1,9 +1,10 @@
 ---
+
 name: swiz-configure
 description: "Configure swiz settings with presets or individual changes. Supports workflow presets (backlog, creative, quiet), collaboration modes (solo, team), and safety presets (lockdown, relaxed). Use when changing agent behavior, switching workflow modes, or adjusting safety gates."
 category: configuration
 metadata:
-  argument-hint: "<preset | setting-change> [--global | --project | --session [id]]"
+argument-hint: "<preset | setting-change> [--global | --project | --session [id]]"
 ---
 
 Use the current host's available shell tool. Arguments are the options requested by the user; substitute them for `<arguments>` in examples, never pass the placeholder literally. Respect explicit user instructions over this workflow. If `swiz` is missing, explain the Bun and linked CLI prerequisites in the plugin README.
@@ -21,31 +22,31 @@ Configure swiz settings using presets or individual changes. Parses the requeste
 
 ### Workflow presets
 
-| Preset | Commands | Description |
-|--------|----------|-------------|
-| `backlog` | `enable auto-continue` + `set ambition-mode aggressive` + `set collaboration-mode solo` + `enable personal-repo-issues-gate` + `enable git-status-gate` + `enable ci` | Autonomous backlog worker — picks up issues, implements, commits, pushes, and moves to the next one |
-| `creative` | `enable auto-continue` + `set ambition-mode creative` | Auto-continue with creative issue drafting |
-| `aggressive` | `enable auto-continue` + `set ambition-mode aggressive` | Auto-continue focused on biggest missing capability |
-| `reflective` | `enable auto-continue` + `set ambition-mode reflective` | Auto-continue driven by session reflections |
-| `standard` | `enable auto-continue` + `set ambition-mode standard` | Auto-continue with balanced suggestions |
-| `quiet` | `disable auto-continue` + `disable critiques-enabled` | No auto-continue, no critiques |
-| `loud` | `enable auto-continue` + `enable critiques-enabled` + `enable speak` | Full auto-continue with critiques and TTS |
-| `interactive` | `disable auto-continue` + `enable critiques-enabled` | Manual mode with quality feedback |
+| Preset        | Commands                                                                                                                                                              | Description                                                                                         |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `backlog`     | `enable auto-continue` + `set ambition-mode aggressive` + `set collaboration-mode solo` + `enable personal-repo-issues-gate` + `enable git-status-gate` + `enable ci` | Autonomous backlog worker — picks up issues, implements, commits, pushes, and moves to the next one |
+| `creative`    | `enable auto-continue` + `set ambition-mode creative`                                                                                                                 | Auto-continue with creative issue drafting                                                          |
+| `aggressive`  | `enable auto-continue` + `set ambition-mode aggressive`                                                                                                               | Auto-continue focused on biggest missing capability                                                 |
+| `reflective`  | `enable auto-continue` + `set ambition-mode reflective`                                                                                                               | Auto-continue driven by session reflections                                                         |
+| `standard`    | `enable auto-continue` + `set ambition-mode standard`                                                                                                                 | Auto-continue with balanced suggestions                                                             |
+| `quiet`       | `disable auto-continue` + `disable critiques-enabled`                                                                                                                 | No auto-continue, no critiques                                                                      |
+| `loud`        | `enable auto-continue` + `enable critiques-enabled` + `enable speak`                                                                                                  | Full auto-continue with critiques and TTS                                                           |
+| `interactive` | `disable auto-continue` + `enable critiques-enabled`                                                                                                                  | Manual mode with quality feedback                                                                   |
 
 ### Collaboration presets
 
-| Preset | Commands | Description |
-|--------|----------|-------------|
-| `solo` | `set collaboration-mode solo` | Direct push to main, no PRs |
-| `team` | `set collaboration-mode team` | Require PRs + peer review for all changes |
+| Preset           | Commands                                | Description                                       |
+| ---------------- | --------------------------------------- | ------------------------------------------------- |
+| `solo`           | `set collaboration-mode solo`           | Direct push to main, no PRs                       |
+| `team`           | `set collaboration-mode team`           | Require PRs + peer review for all changes         |
 | `relaxed-collab` | `set collaboration-mode relaxed-collab` | Feature branches + PRs, self-review is sufficient |
 
 ### Safety presets
 
-| Preset | Commands | Description |
-|--------|----------|-------------|
+| Preset     | Commands                                                                                                                                                    | Description                                   |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
 | `lockdown` | `enable sandboxed-edits` + `enable push-gate` + `enable git-status-gate` + `enable ci` + `enable changes-requested-gate` + `enable non-default-branch-gate` | All safety gates enabled — maximum guardrails |
-| `relaxed` | `disable push-gate` + `disable non-default-branch-gate` + `disable changes-requested-gate` | Fewer gates — trust the developer |
+| `relaxed`  | `disable push-gate` + `disable non-default-branch-gate` + `disable changes-requested-gate`                                                                  | Fewer gates — trust the developer             |
 
 ## Step 1: Parse Arguments
 

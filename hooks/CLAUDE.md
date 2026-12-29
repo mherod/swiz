@@ -1,4 +1,5 @@
 ## Hook System
+
 - Hooks live in `hooks/`; `manifest` lives in `src/manifest.ts`.
 - CamelCase events: `stop`, `preToolUse`, `postToolUse`, `sessionStart`, `userPromptSubmit`, `preCommit`.
 - `EVENT_MAP` maps events; `TOOL_ALIASES` maps agent tools. Claude uses nested `settings.json` matchers; Cursor uses flat `hooks.json` lists.
@@ -32,6 +33,7 @@
 - **Inline SwizHook import.meta.main**: Use `if (import.meta.main) await runSwizHookAsMain(hook)`. DON'T keep a `Bun.stdin.json()` read alongside it — `runSwizHookAsMain` owns stdin; double-read causes null input, silent exit 0, empty subprocess stdout (`JSON.parse(stdout)` throws `Unexpected EOF`).
 - **Debt marker self-detection**: Hook files containing keywords in `//` comments trigger `pretooluse-todo-tracker`. Use JSDoc `/** */` format for headers or dynamic regex construction (`"TO" + "DO"`) to avoid self-detection.
 ## Writing Hooks
+
 - Update `README.md` whenever `src/manifest.ts` changes.
 - `src/readme-hook-counts.test.ts` invariants:
   1. `### <EventName> (N)` heading count matches section rows.

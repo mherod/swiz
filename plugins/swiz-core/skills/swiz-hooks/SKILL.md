@@ -1,4 +1,5 @@
 ---
+
 name: swiz-hooks
 description: Run `swiz hooks` in Claude Code or Codex
 argument-hint: "[arguments]"
@@ -9,6 +10,7 @@ Use the current host's available shell tool. Arguments are the options requested
 Run the swiz `hooks` command.
 
 Rules:
+
 - If no arguments were requested, run `swiz hooks`.
 - If arguments were requested, run `swiz hooks <arguments>`.
 - Summarize key output and report any errors clearly.

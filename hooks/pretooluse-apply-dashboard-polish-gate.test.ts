@@ -58,26 +58,22 @@ describe("isDashboardPolishGatedFile", () => {
 })
 
 describe("dashboard polish skill gate", () => {
-  test.each([
-    "Edit",
-    "Write",
-    "MultiEdit",
-    "StrReplace",
-    "replace",
-    "write_file",
-  ])("blocks %s without the required skill", async (tool_name) => {
-    const result = await evaluateApplyDashboardPolishGate(
-      { ...editPayload(), tool_name },
-      () => true
-    )
-    expect(permissionDecisionOf(result)).toBe("deny")
-    const reason =
-      "hookSpecificOutput" in result
-        ? result.hookSpecificOutput?.permissionDecisionReason
-        : undefined
-    expect(reason).toContain(SKILL)
-    expect(reason).toContain(EXAMPLE_PATH)
-  })
+  test.each(["Edit", "Write", "MultiEdit", "StrReplace", "replace", "write_file"])(
+    "blocks %s without the required skill",
+    async (tool_name) => {
+      const result = await evaluateApplyDashboardPolishGate(
+        { ...editPayload(), tool_name },
+        () => true
+      )
+      expect(permissionDecisionOf(result)).toBe("deny")
+      const reason =
+        "hookSpecificOutput" in result
+          ? result.hookSpecificOutput?.permissionDecisionReason
+          : undefined
+      expect(reason).toContain(SKILL)
+      expect(reason).toContain(EXAMPLE_PATH)
+    }
+  )
 
   test("allows a recent native Skill invocation", async () => {
     const result = await evaluateApplyDashboardPolishGate(
@@ -87,13 +83,13 @@ describe("dashboard polish skill gate", () => {
     expect(permissionDecisionOf(result)).toBe("allow")
   })
 
-  test.each([
-    skillInvocationLine("apply-rsc"),
-    skillInvocationLine(SKILL, 86_400_000),
-  ])("rejects unrelated or expired skill evidence", async (line) => {
-    const result = await evaluateApplyDashboardPolishGate(editPayload([line]), () => true)
-    expect(permissionDecisionOf(result)).toBe("deny")
-  })
+  test.each([skillInvocationLine("apply-rsc"), skillInvocationLine(SKILL, 86_400_000)])(
+    "rejects unrelated or expired skill evidence",
+    async (line) => {
+      const result = await evaluateApplyDashboardPolishGate(editPayload([line]), () => true)
+      expect(permissionDecisionOf(result)).toBe("deny")
+    }
+  )
 
   test("allows a recent Codex SKILL.md read", async () => {
     const line = JSON.stringify({
@@ -112,26 +108,26 @@ describe("dashboard polish skill gate", () => {
     expect(permissionDecisionOf(result)).toBe("allow")
   })
 
-  test.each([
-    "apply_patch",
-    "functions.apply_patch",
-  ])("checks every target in a %s patch", async (tool_name) => {
-    const patch = [
-      "*** Begin Patch",
-      "*** Update File: src/components/public/card.tsx",
-      "@@",
-      "-old",
-      "+new",
-      "*** Add File: src/dashboard/reports/chart.tsx",
-      "+export const chart = null",
-      "*** End Patch",
-    ].join("\n")
-    const result = await evaluateApplyDashboardPolishGate(
-      { ...editPayload(), tool_name, tool_input: { input: patch } },
-      () => true
-    )
-    expect(permissionDecisionOf(result)).toBe("deny")
-  })
+  test.each(["apply_patch", "functions.apply_patch"])(
+    "checks every target in a %s patch",
+    async (tool_name) => {
+      const patch = [
+        "*** Begin Patch",
+        "*** Update File: src/components/public/card.tsx",
+        "@@",
+        "-old",
+        "+new",
+        "*** Add File: src/dashboard/reports/chart.tsx",
+        "+export const chart = null",
+        "*** End Patch",
+      ].join("\n")
+      const result = await evaluateApplyDashboardPolishGate(
+        { ...editPayload(), tool_name, tool_input: { input: patch } },
+        () => true
+      )
+      expect(permissionDecisionOf(result)).toBe("deny")
+    }
+  )
 
   test("handles a raw patch input", async () => {
     const result = await evaluateApplyDashboardPolishGate(
@@ -146,17 +142,14 @@ describe("dashboard polish skill gate", () => {
     expect(permissionDecisionOf(result)).toBe("deny")
   })
 
-  test.each([
-    "Read",
-    "TaskCreate",
-    "TaskUpdate",
-    "Skill",
-    "Bash",
-  ])("keeps %s reachable without invoking the skill", async (tool_name) => {
-    expect(
-      await evaluateApplyDashboardPolishGate({ ...editPayload(), tool_name }, () => true)
-    ).toEqual({})
-  })
+  test.each(["Read", "TaskCreate", "TaskUpdate", "Skill", "Bash"])(
+    "keeps %s reachable without invoking the skill",
+    async (tool_name) => {
+      expect(
+        await evaluateApplyDashboardPolishGate({ ...editPayload(), tool_name }, () => true)
+      ).toEqual({})
+    }
+  )
 
   test("ignores files outside admin and dashboard directories", async () => {
     expect(

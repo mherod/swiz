@@ -144,33 +144,33 @@ describe("hook context humanising", () => {
     expect(response.systemMessage).toBe("Original")
   })
 
-  test.each([
-    "timeout",
-    "caller",
-  ])("%s aborts hung providers without late mutation", async (kind) => {
-    const controller = new AbortController()
-    let finish: (text: string) => void = () => {}
-    let providerSignal: AbortSignal | undefined
-    const response = { systemMessage: "  Original\n", reason: "Other message" }
-    const before = structuredClone(response)
-    const pending = humaniseHookContext(response, {
-      enabled: true,
-      signal: controller.signal,
-      timeoutMs: 20,
-      rewrite: async (text, signal) => {
-        providerSignal = signal
-        if (text === "Other message") return "Finished rewrite"
-        return new Promise<string>((resolve) => {
-          finish = resolve
-        })
-      },
-    })
-    if (kind === "caller") controller.abort()
-    await pending
-    expect(providerSignal?.aborted).toBe(true)
-    expect(response).toEqual(before)
-    finish("Late rewrite")
-    await Promise.resolve()
-    expect(response).toEqual(before)
-  })
+  test.each(["timeout", "caller"])(
+    "%s aborts hung providers without late mutation",
+    async (kind) => {
+      const controller = new AbortController()
+      let finish: (text: string) => void = () => {}
+      let providerSignal: AbortSignal | undefined
+      const response = { systemMessage: "  Original\n", reason: "Other message" }
+      const before = structuredClone(response)
+      const pending = humaniseHookContext(response, {
+        enabled: true,
+        signal: controller.signal,
+        timeoutMs: 20,
+        rewrite: async (text, signal) => {
+          providerSignal = signal
+          if (text === "Other message") return "Finished rewrite"
+          return new Promise<string>((resolve) => {
+            finish = resolve
+          })
+        },
+      })
+      if (kind === "caller") controller.abort()
+      await pending
+      expect(providerSignal?.aborted).toBe(true)
+      expect(response).toEqual(before)
+      finish("Late rewrite")
+      await Promise.resolve()
+      expect(response).toEqual(before)
+    }
+  )
 })

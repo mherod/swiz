@@ -377,22 +377,25 @@ describe("evaluatePretooluseMainBranchScopeGate (Pull Request merge state transi
     ["checks failing after approval", "APPROVED", "UNSTABLE", "MERGEABLE", "deny"],
     ["conflicts without reviews", "", "DIRTY", "CONFLICTING", "deny"],
     ["unknown mergeability", "", "UNKNOWN", "UNKNOWN", "deny"],
-  ] as const)("uses repository requirements: %s", async (_, reviewDecision, mergeStateStatus, mergeable, decision) => {
-    const deps = testDeps()
-    deps.ghJsonViaDaemon = async <T>(args: string[]): Promise<T | null> => {
-      if (args[0] === "api") return { base: { ref: "main" } } as T
-      return { reviewDecision, mergeStateStatus, mergeable } as T
+  ] as const)(
+    "uses repository requirements: %s",
+    async (_, reviewDecision, mergeStateStatus, mergeable, decision) => {
+      const deps = testDeps()
+      deps.ghJsonViaDaemon = async <T>(args: string[]): Promise<T | null> => {
+        if (args[0] === "api") return { base: { ref: "main" } } as T
+        return { reviewDecision, mergeStateStatus, mergeable } as T
+      }
+      const result = await evaluatePretooluseMainBranchScopeGate(
+        {
+          tool_name: "Bash",
+          tool_input: { command: "gh pr merge 902 --squash" },
+          cwd: process.cwd(),
+        },
+        deps
+      )
+      expect(hookOutputSchema.parse(result).hookSpecificOutput?.permissionDecision).toBe(decision)
     }
-    const result = await evaluatePretooluseMainBranchScopeGate(
-      {
-        tool_name: "Bash",
-        tool_input: { command: "gh pr merge 902 --squash" },
-        cwd: process.cwd(),
-      },
-      deps
-    )
-    expect(hookOutputSchema.parse(result).hookSpecificOutput?.permissionDecision).toBe(decision)
-  })
+  )
 
   test("denies when live GitHub status is unavailable", async () => {
     const deps = testDeps()

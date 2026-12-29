@@ -34,36 +34,36 @@ describe("posttooluse-git-context repository capability", () => {
     ).toBe("Branch protection requires 1 approval, 1200 status checks, linear history.")
     expect(codexProtectionSummary(null)).toBe("")
   })
-  test.each([
-    false,
-    true,
-  ])("Codex reports only relevant facts after git status (dirty=%s)", async (dirty) => {
-    const git = new MockGitClient((args) => {
-      if (args.includes("status") && args.includes("--porcelain=v2")) {
-        return CLEAN_MAIN_STATUS + (dirty ? "\n? output.txt" : "")
-      }
-      return { exitCode: 1 }
-    })
-    const output = await withGitClient(git, () =>
-      posttooluseGitContext.run({
-        cwd: "/repo",
-        _agent: "codex",
-        tool_name: "Bash",
-        tool_input: { command: "git status" },
-        _repositoryCapability: repositoryCapability(true),
-        _effectiveSettings: {
-          collaborationMode: "solo",
-          trunkMode: true,
-          strictNoDirectMain: false,
-        },
+  test.each([false, true])(
+    "Codex reports only relevant facts after git status (dirty=%s)",
+    async (dirty) => {
+      const git = new MockGitClient((args) => {
+        if (args.includes("status") && args.includes("--porcelain=v2")) {
+          return CLEAN_MAIN_STATUS + (dirty ? "\n? output.txt" : "")
+        }
+        return { exitCode: 1 }
       })
-    )
-    if (dirty) {
-      const text = hookOutputSchema.parse(output).hookSpecificOutput?.additionalContext
-      expect(text).toBe("On branch main. 1 uncommitted file. Trunk mode is active.")
-    } else expect(output).toEqual({})
-    expect(git.calls.some((call) => call.args.includes("status"))).toBe(true)
-  })
+      const output = await withGitClient(git, () =>
+        posttooluseGitContext.run({
+          cwd: "/repo",
+          _agent: "codex",
+          tool_name: "Bash",
+          tool_input: { command: "git status" },
+          _repositoryCapability: repositoryCapability(true),
+          _effectiveSettings: {
+            collaborationMode: "solo",
+            trunkMode: true,
+            strictNoDirectMain: false,
+          },
+        })
+      )
+      if (dirty) {
+        const text = hookOutputSchema.parse(output).hookSpecificOutput?.additionalContext
+        expect(text).toBe("On branch main. 1 uncommitted file. Trunk mode is active.")
+      } else expect(output).toEqual({})
+      expect(git.calls.some((call) => call.args.includes("status"))).toBe(true)
+    }
+  )
 
   test("Codex retains a branch policy conflict without a settings manual", async () => {
     const git = new MockGitClient((args) =>

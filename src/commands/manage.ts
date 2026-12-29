@@ -22,15 +22,7 @@ import {
 
 type ManageSubject = "mcp"
 type ManageAction =
-  | "list"
-  | "show"
-  | "add"
-  | "remove"
-  | "validate"
-  | "merge"
-  | "sync"
-  | "install"
-  | "uninstall"
+  "list" | "show" | "add" | "remove" | "validate" | "merge" | "sync" | "install" | "uninstall"
 type AgentId = AgentSettingsId | "claude-desktop" | "junie" | "ai" | "windsurf"
 type AgentScope = "global" | "project"
 

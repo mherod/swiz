@@ -91,45 +91,45 @@ describe("transcript readers reject irrelevant records before decoding", () => {
     expect(extractLastAssistantText([text, ...lines])).toBe("Retained guidance")
   })
 
-  test.each([
-    false,
-    true,
-  ])("preserves Codex call forms and turn counts with escaped types: %s", (escaped) => {
-    const entries = [
-      { type: "event_msg", timestamp, payload: { type: "user_message" } },
-      {
-        type: "response_item",
-        timestamp,
-        payload: {
-          type: "function_call",
-          name: "exec_command",
-          call_id: "one",
-          arguments: JSON.stringify({ cmd: "git status" }),
+  test.each([false, true])(
+    "preserves Codex call forms and turn counts with escaped types: %s",
+    (escaped) => {
+      const entries = [
+        { type: "event_msg", timestamp, payload: { type: "user_message" } },
+        {
+          type: "response_item",
+          timestamp,
+          payload: {
+            type: "function_call",
+            name: "exec_command",
+            call_id: "one",
+            arguments: JSON.stringify({ cmd: "git status" }),
+          },
         },
-      },
-      { type: "event_msg", timestamp, payload: { type: "user_message" } },
-      {
-        type: "response_item",
-        timestamp,
-        payload: {
-          type: "custom_tool_call",
-          name: "functions.exec",
-          call_id: "two",
-          input: "await tools.exec_command({cmd: 'git status'})",
+        { type: "event_msg", timestamp, payload: { type: "user_message" } },
+        {
+          type: "response_item",
+          timestamp,
+          payload: {
+            type: "custom_tool_call",
+            name: "functions.exec",
+            call_id: "two",
+            input: "await tools.exec_command({cmd: 'git status'})",
+          },
         },
-      },
-    ]
-    const lines = entries.map((entry) => {
-      const line = JSON.stringify(entry).replaceAll('"type":', '"type" : ')
-      return escaped ? line.replaceAll('"type"', '"t\\u0079pe"') : line
-    })
-    expect(
-      collectCurrentSessionUsageEvents(lines).filter((event) => event.kind === "tool")
-    ).toEqual([
-      { kind: "tool", value: "exec_command", turnIndex: 1, timestamp },
-      { kind: "tool", value: "functions.exec", turnIndex: 2, timestamp },
-    ])
-  })
+      ]
+      const lines = entries.map((entry) => {
+        const line = JSON.stringify(entry).replaceAll('"type":', '"type" : ')
+        return escaped ? line.replaceAll('"type"', '"t\\u0079pe"') : line
+      })
+      expect(
+        collectCurrentSessionUsageEvents(lines).filter((event) => event.kind === "tool")
+      ).toEqual([
+        { kind: "tool", value: "exec_command", turnIndex: 1, timestamp },
+        { kind: "tool", value: "functions.exec", turnIndex: 2, timestamp },
+      ])
+    }
+  )
 
   test("still recognises direct skill reads through Codex calls", () => {
     const key = "transcript-prefilter-skill-test"

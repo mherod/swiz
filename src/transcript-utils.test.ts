@@ -1433,7 +1433,7 @@ describe("transcript-utils.ts", () => {
     })
   })
 
-  describe("projectKeyFromCwd", () => {
+  describe("projectKeyFromCwd character normalization", () => {
     it("converts slashes to hyphens", () => {
       const cwd = "/Users/dev/project"
       const result = projectKeyFromCwd(cwd)

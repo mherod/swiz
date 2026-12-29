@@ -97,35 +97,34 @@ describe("cross-repository issue sync refusal (#939)", () => {
     for (const fetch of fetches) expect(fetch).not.toHaveBeenCalled()
   })
 
-  test.each([
-    "sync",
-    "list",
-  ])("reuses fresh cached data for %s from another checkout", async (command) => {
-    store.setSyncCursor(targetRepo, "last_synced", new Date().toISOString())
-    const result = await runCommandInProcess(issueCommand, [command, targetRepo])
-    expect(result.exitCode).toBe(0)
-    expect(result.stderr).toBe("")
-    expect(result.stdout).toContain("Cached issue")
-    expect(result.stdout).toContain("Cached PR")
-    for (const fetch of fetches) expect(fetch).not.toHaveBeenCalled()
-  })
+  test.each(["sync", "list"])(
+    "reuses fresh cached data for %s from another checkout",
+    async (command) => {
+      store.setSyncCursor(targetRepo, "last_synced", new Date().toISOString())
+      const result = await runCommandInProcess(issueCommand, [command, targetRepo])
+      expect(result.exitCode).toBe(0)
+      expect(result.stderr).toBe("")
+      expect(result.stdout).toContain("Cached issue")
+      expect(result.stdout).toContain("Cached PR")
+      for (const fetch of fetches) expect(fetch).not.toHaveBeenCalled()
+    }
+  )
 
-  test.each([
-    "matching origin",
-    "targeted client",
-    "unknown origin",
-  ])("preserves successful empty-sync behavior with %s", async (mode) => {
-    if (mode === "matching origin") spyOn(gitHelpers, "getRepoSlug").mockResolvedValue(targetRepo)
-    if (mode === "unknown origin") spyOn(gitHelpers, "getRepoSlug").mockResolvedValue(null)
-    const client = mode === "targeted client" ? new GhCliGitHubClient() : undefined
-    const result = await syncUpstreamState(targetRepo, process.cwd(), { store, client })
-    expect(result.fetchOk).toBe(true)
-    expect(result).not.toHaveProperty("refused")
-    expect(result.issues.removed).toBe(1)
-    expect(result.pullRequests.removed).toBe(1)
-    expect(store.listIssues(targetRepo)).toEqual([])
-    expect(store.listPullRequests(targetRepo)).toEqual([])
-    expect(store.getSyncCursor(targetRepo, "last_synced")).not.toBe(lastSynced)
-    expect(fetches[0]).toHaveBeenCalled()
-  })
+  test.each(["matching origin", "targeted client", "unknown origin"])(
+    "preserves successful empty-sync behavior with %s",
+    async (mode) => {
+      if (mode === "matching origin") spyOn(gitHelpers, "getRepoSlug").mockResolvedValue(targetRepo)
+      if (mode === "unknown origin") spyOn(gitHelpers, "getRepoSlug").mockResolvedValue(null)
+      const client = mode === "targeted client" ? new GhCliGitHubClient() : undefined
+      const result = await syncUpstreamState(targetRepo, process.cwd(), { store, client })
+      expect(result.fetchOk).toBe(true)
+      expect(result).not.toHaveProperty("refused")
+      expect(result.issues.removed).toBe(1)
+      expect(result.pullRequests.removed).toBe(1)
+      expect(store.listIssues(targetRepo)).toEqual([])
+      expect(store.listPullRequests(targetRepo)).toEqual([])
+      expect(store.getSyncCursor(targetRepo, "last_synced")).not.toBe(lastSynced)
+      expect(fetches[0]).toHaveBeenCalled()
+    }
+  )
 })

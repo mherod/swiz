@@ -176,19 +176,17 @@ describe("shared launch thresholds", () => {
     })
   })
 
-  test.each([
-    null,
-    Number.NaN,
-    -1,
-    Number.POSITIVE_INFINITY,
-  ])("refuses unknown or invalid readings (%s)", async (value) => {
-    const read = reading(value)
-    const result = await checkLaunchResources([build], "/app", { disk: read, memory: read })
-    expect(result).toEqual({
-      disk: { command: build.command, dir: "/app", free: null },
-      memory: { available: null },
-    })
-  })
+  test.each([null, Number.NaN, -1, Number.POSITIVE_INFINITY])(
+    "refuses unknown or invalid readings (%s)",
+    async (value) => {
+      const read = reading(value)
+      const result = await checkLaunchResources([build], "/app", { disk: read, memory: read })
+      expect(result).toEqual({
+        disk: { command: build.command, dir: "/app", free: null },
+        memory: { available: null },
+      })
+    }
+  )
 
   test("handles synchronous and asynchronous probe errors without leaking details", async () => {
     const result = await checkLaunchResources([build], "/app", {

@@ -81,18 +81,18 @@ describe("shared shell timing recorder", () => {
     expect(await Bun.file(sentinelPath).exists()).toBe(false)
   })
 
-  test.each(outcomeCases)("records $outcome from structured completion evidence", async ({
-    response,
-    outcome,
-  }) => {
-    const { input, statsPath } = await measurementFixture()
-    await evaluateCompletedMeasurement(
-      { ...input, tool_response: response },
-      { kind: "lint", label: "Lint" }
-    )
-    const stats = await Bun.file(statsPath).json()
-    expect(stats.recentRuns[0].outcome).toBe(outcome)
-  })
+  test.each(outcomeCases)(
+    "records $outcome from structured completion evidence",
+    async ({ response, outcome }) => {
+      const { input, statsPath } = await measurementFixture()
+      await evaluateCompletedMeasurement(
+        { ...input, tool_response: response },
+        { kind: "lint", label: "Lint" }
+      )
+      const stats = await Bun.file(statsPath).json()
+      expect(stats.recentRuns[0].outcome).toBe(outcome)
+    }
+  )
 
   test("ignores a different command finishing after a check that never completed", async () => {
     const { input, sentinelPath, statsPath } = await measurementFixture()

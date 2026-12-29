@@ -1,4 +1,5 @@
 ---
+
 name: swiz-uninstall
 description: Remove the Swiz plugin or standalone hook registrations from the requested Claude Code or Codex host.
 ---

@@ -1,4 +1,5 @@
 ---
+
 name: swiz-plugin-update
 description: Update the installed Swiz plugin or refresh a local Swiz marketplace in Claude Code or Codex, then verify that the host loaded the update.
 ---

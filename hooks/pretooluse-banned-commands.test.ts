@@ -66,17 +66,16 @@ describe("pretooluse-banned-commands", () => {
       expect(result.stdout).toContain("fd")
     })
 
-    test.each([
-      "python script.py",
-      "python3 script.py",
-      'python3 -c "print(1)"',
-    ])("Python gets a tip: %s", async (command) => {
-      const result = await runHook(command)
-      expect(result.decision).toBe("allow")
-      expect(result.reason).toContain("Tip: prefer")
-      expect(result.reason).toContain("System Python versions can vary")
-      expect(result.reason).not.toContain("Do not use")
-    })
+    test.each(["python script.py", "python3 script.py", 'python3 -c "print(1)"'])(
+      "Python gets a tip: %s",
+      async (command) => {
+        const result = await runHook(command)
+        expect(result.decision).toBe("allow")
+        expect(result.reason).toContain("Tip: prefer")
+        expect(result.reason).toContain("System Python versions can vary")
+        expect(result.reason).not.toContain("Do not use")
+      }
+    )
   })
 
   describe("deny severity (blocked)", () => {

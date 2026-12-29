@@ -30,7 +30,7 @@ export function requireTaskListSync(
   if (ctx.allTasks.length === 0) return null
   // Disable the TaskList sync requirement when not running inside Claude
   const agent = detectCurrentAgentFromHookPayload(input)
-  if (!agent || agent.id !== "claude") return null
+  if (agent?.id !== "claude") return null
 
   // Skip if TaskList was called recently in the current session. Observed names come
   // straight off the transcript, so a session whose only task tools are MCP-provided

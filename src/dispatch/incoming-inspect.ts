@@ -377,6 +377,6 @@ export {
   filterByCanonicalEvent,
   filterByHookEventName,
   getParseErrors,
-  loadCapture,
   listCaptureFiles,
+  loadCapture,
 }

@@ -305,34 +305,34 @@ describe("TranscriptIndexCache", () => {
     void rm(path, { force: true }).catch(() => {})
   })
 
-  test.each([
-    "rotation",
-    "identity-loss",
-  ])("rejects a %s hidden by equal size and mtime", async (kind) => {
-    const path = testTranscript("identity-hit")
-    const oldLine = JSON.stringify({
-      type: "user",
-      message: {
-        content: [{ type: "tool_result", tool_use_id: "old", content: "Resolve this block" }],
-      },
-    })
-    const newLine = oldLine.replace('"old"', '"new"')
-    let identity: { dev?: number; ino?: number } = { dev: 1, ino: 1 }
-    const cache = new TranscriptIndexCache({
-      readMetadata: async () => ({ size: oldLine.length + 1, mtimeMs: 1, ...identity }),
-    })
-    try {
-      await Bun.write(path, `${oldLine}\n`)
-      expect((await cache.get(path))?.blockedToolUseIds).toEqual(["old"])
-      await Bun.write(path, `${newLine}\n`)
-      identity = kind === "rotation" ? { dev: 1, ino: 2 } : {}
-      expect((await cache.get(path))?.blockedToolUseIds).toEqual(["new"])
-      expect((await cache.getSummary(path))?.sessionLines).toEqual([newLine])
-      expect(cache.coldRebuilds).toBe(2)
-    } finally {
-      await rm(path, { force: true })
+  test.each(["rotation", "identity-loss"])(
+    "rejects a %s hidden by equal size and mtime",
+    async (kind) => {
+      const path = testTranscript("identity-hit")
+      const oldLine = JSON.stringify({
+        type: "user",
+        message: {
+          content: [{ type: "tool_result", tool_use_id: "old", content: "Resolve this block" }],
+        },
+      })
+      const newLine = oldLine.replace('"old"', '"new"')
+      let identity: { dev?: number; ino?: number } = { dev: 1, ino: 1 }
+      const cache = new TranscriptIndexCache({
+        readMetadata: async () => ({ size: oldLine.length + 1, mtimeMs: 1, ...identity }),
+      })
+      try {
+        await Bun.write(path, `${oldLine}\n`)
+        expect((await cache.get(path))?.blockedToolUseIds).toEqual(["old"])
+        await Bun.write(path, `${newLine}\n`)
+        identity = kind === "rotation" ? { dev: 1, ino: 2 } : {}
+        expect((await cache.get(path))?.blockedToolUseIds).toEqual(["new"])
+        expect((await cache.getSummary(path))?.sessionLines).toEqual([newLine])
+        expect(cache.coldRebuilds).toBe(2)
+      } finally {
+        await rm(path, { force: true })
+      }
     }
-  })
+  )
 
   test("retries a failed build without retaining its in-flight rejection", async () => {
     const path = testTranscript("retry")
@@ -508,55 +508,58 @@ describe("TranscriptIndexCache", () => {
     ["🌍", 1],
     ["🌍", 2],
     ["🌍", 3],
-  ] as const)("cold-seeded %s split after byte %i matches a full parse", async (character, prefixBytes) => {
-    const path = testTranscript("cold-byte-split")
-    const encoder = new TextEncoder()
-    const first = JSON.stringify({ type: "user", message: { content: "Start" } })
-    const record = JSON.stringify({
-      type: "assistant",
-      message: {
-        content: [{ type: "tool_use", name: "Read", input: { file_path: `${character}.ts` } }],
-      },
-    })
-    const blocked = JSON.stringify({
-      type: "user",
-      message: {
-        content: [{ type: "tool_result", tool_use_id: character, content: "Resolve this block" }],
-      },
-    })
-    const encoded = encoder.encode(record)
-    const splitAt = encoded.indexOf(encoder.encode(character)[0]!) + prefixBytes
-    try {
-      await Bun.write(path, `${first}\n`)
-      await appendFile(path, encoded.slice(0, splitAt))
-      const cache = new TranscriptIndexCache()
-      expect((await cache.getSummary(path))?.sessionLines).toEqual([first])
+  ] as const)(
+    "cold-seeded %s split after byte %i matches a full parse",
+    async (character, prefixBytes) => {
+      const path = testTranscript("cold-byte-split")
+      const encoder = new TextEncoder()
+      const first = JSON.stringify({ type: "user", message: { content: "Start" } })
+      const record = JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [{ type: "tool_use", name: "Read", input: { file_path: `${character}.ts` } }],
+        },
+      })
+      const blocked = JSON.stringify({
+        type: "user",
+        message: {
+          content: [{ type: "tool_result", tool_use_id: character, content: "Resolve this block" }],
+        },
+      })
+      const encoded = encoder.encode(record)
+      const splitAt = encoded.indexOf(encoder.encode(character)[0]!) + prefixBytes
+      try {
+        await Bun.write(path, `${first}\n`)
+        await appendFile(path, encoded.slice(0, splitAt))
+        const cache = new TranscriptIndexCache()
+        expect((await cache.getSummary(path))?.sessionLines).toEqual([first])
 
-      await appendFile(path, encoded.slice(splitAt))
-      const provisional = await cache.getSummary(path)
-      expect(provisional?.sessionLines).toEqual([first, record])
-      expect(provisional?.readFiles).toEqual([`${character}.ts`])
+        await appendFile(path, encoded.slice(splitAt))
+        const provisional = await cache.getSummary(path)
+        expect(provisional?.sessionLines).toEqual([first, record])
+        expect(provisional?.readFiles).toEqual([`${character}.ts`])
 
-      await appendFile(path, `\n${blocked}\n`)
-      const incremental = await cache.getSummary(path)
-      const incrementalIndex = await cache.get(path)
-      const coldCache = new TranscriptIndexCache()
-      expect(incremental).toEqual(await coldCache.getSummary(path))
-      expect(incremental?.sessionLines).toEqual([first, record, blocked])
-      expect(incremental?.toolCallCount).toBe(1)
-      expect(incrementalIndex?.blockedToolUseIds).toEqual([character])
-      expect(incrementalIndex?.blockedToolUseIds).toEqual(
-        (await coldCache.get(path))?.blockedToolUseIds
-      )
-      expect(await cache.getSummary(path)).toEqual(incremental)
-      expect(cache.coldRebuilds).toBe(1)
-      expect(cache.appendedBytes).toBe(
-        encoded.length - splitAt + encoder.encode(`\n${blocked}\n`).length
-      )
-    } finally {
-      await rm(path, { force: true })
+        await appendFile(path, `\n${blocked}\n`)
+        const incremental = await cache.getSummary(path)
+        const incrementalIndex = await cache.get(path)
+        const coldCache = new TranscriptIndexCache()
+        expect(incremental).toEqual(await coldCache.getSummary(path))
+        expect(incremental?.sessionLines).toEqual([first, record, blocked])
+        expect(incremental?.toolCallCount).toBe(1)
+        expect(incrementalIndex?.blockedToolUseIds).toEqual([character])
+        expect(incrementalIndex?.blockedToolUseIds).toEqual(
+          (await coldCache.get(path))?.blockedToolUseIds
+        )
+        expect(await cache.getSummary(path)).toEqual(incremental)
+        expect(cache.coldRebuilds).toBe(1)
+        expect(cache.appendedBytes).toBe(
+          encoded.length - splitAt + encoder.encode(`\n${blocked}\n`).length
+        )
+      } finally {
+        await rm(path, { force: true })
+      }
     }
-  })
+  )
 
   test("does not retain a full summary larger than the character budget", async () => {
     const oversizedLine = "x".repeat(17 * 1024 * 1024)

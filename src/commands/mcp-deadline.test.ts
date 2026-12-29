@@ -260,87 +260,87 @@ test("deadline metadata accommodates long task text without truncating the task"
   ).toBe(false)
 })
 
-test.each([
-  "cancelled",
-  "completed",
-] as const)("replaces a %s task clock without reopening its history", async (closedStatus) => {
-  const delivery = await runMcpTool("Deadline", create, cwd)
-  const parentDeadlineId = delivery.structuredContent!.deadlines![0]!.id
-  await runMcpTool(
-    "TaskCreate",
-    {
-      subject: "Validate replacement clock",
-      description: "file: replacement.patch",
-    },
-    cwd
-  )
-  const task = (await readTaskStore(projectStoreKey(cwd)))[0]!
-  const initial = {
-    taskId: task.id,
-    deadline: { sessionId: "agent", requestId: "initial", durationMinutes: 5, parentDeadlineId },
-  }
-  expect((await runMcpTool("TaskUpdate", initial, cwd)).isError).toBeUndefined()
-  const oldId = (await readTaskStore(projectStoreKey(cwd)))[0]!.deadlineId!
-  if (closedStatus === "cancelled") {
+test.each(["cancelled", "completed"] as const)(
+  "replaces a %s task clock without reopening its history",
+  async (closedStatus) => {
+    const delivery = await runMcpTool("Deadline", create, cwd)
+    const parentDeadlineId = delivery.structuredContent!.deadlines![0]!.id
+    await runMcpTool(
+      "TaskCreate",
+      {
+        subject: "Validate replacement clock",
+        description: "file: replacement.patch",
+      },
+      cwd
+    )
+    const task = (await readTaskStore(projectStoreKey(cwd)))[0]!
+    const initial = {
+      taskId: task.id,
+      deadline: { sessionId: "agent", requestId: "initial", durationMinutes: 5, parentDeadlineId },
+    }
+    expect((await runMcpTool("TaskUpdate", initial, cwd)).isError).toBeUndefined()
+    const oldId = (await readTaskStore(projectStoreKey(cwd)))[0]!.deadlineId!
+    if (closedStatus === "cancelled") {
+      expect(
+        (
+          await runMcpTool(
+            "Deadline",
+            {
+              action: "cancel",
+              sessionId: "agent",
+              requestId: "cancel",
+              deadlineId: oldId,
+              expectedRevision: 1,
+              reason: "Reschedule",
+            },
+            cwd
+          )
+        ).isError
+      ).toBeUndefined()
+    } else {
+      expect(
+        (
+          await runMcpTool(
+            "TaskUpdate",
+            { taskId: task.id, status: "completed", description: "file: replacement.patch" },
+            cwd
+          )
+        ).isError
+      ).toBeUndefined()
+      expect(
+        (await runMcpTool("TaskUpdate", { taskId: task.id, status: "in_progress" }, cwd)).isError
+      ).toBeUndefined()
+    }
+    const replacement = {
+      taskId: task.id,
+      deadline: { sessionId: "agent", requestId: "replacement", durationMinutes: 8 },
+    }
     expect(
-      (
-        await runMcpTool(
-          "Deadline",
-          {
-            action: "cancel",
-            sessionId: "agent",
-            requestId: "cancel",
-            deadlineId: oldId,
-            expectedRevision: 1,
-            reason: "Reschedule",
-          },
-          cwd
-        )
-      ).isError
-    ).toBeUndefined()
-  } else {
+      (await runMcpTool("TaskUpdate", replacement, cwd)).structuredContent?.taskMutation?.changed
+    ).toBe(true)
+    const newId = (await readTaskStore(projectStoreKey(cwd)))[0]!.deadlineId!
+    expect(newId).not.toBe(oldId)
     expect(
-      (
-        await runMcpTool(
-          "TaskUpdate",
-          { taskId: task.id, status: "completed", description: "file: replacement.patch" },
-          cwd
-        )
-      ).isError
-    ).toBeUndefined()
-    expect(
-      (await runMcpTool("TaskUpdate", { taskId: task.id, status: "in_progress" }, cwd)).isError
-    ).toBeUndefined()
+      (await runMcpTool("TaskUpdate", replacement, cwd)).structuredContent?.taskMutation?.changed
+    ).toBe(false)
+    expect((await runMcpTool("TaskUpdate", initial, cwd)).isError).toBe(true)
+    expect((await readTaskStore(projectStoreKey(cwd)))[0]!.deadlineId).toBe(newId)
+    const store = (await DeadlineStore.open())!
+    try {
+      expect(store.get(oldId).status).toBe(closedStatus)
+      expect(store.history(oldId)).toHaveLength(2)
+      expect(store.get(newId)).toMatchObject({
+        status: "active",
+        revision: 1,
+        parentDeadlineId,
+        task: { taskId: task.id },
+      })
+      expect(store.get(parentDeadlineId).status).toBe("active")
+    } finally {
+      store.close()
+    }
   }
-  const replacement = {
-    taskId: task.id,
-    deadline: { sessionId: "agent", requestId: "replacement", durationMinutes: 8 },
-  }
-  expect(
-    (await runMcpTool("TaskUpdate", replacement, cwd)).structuredContent?.taskMutation?.changed
-  ).toBe(true)
-  const newId = (await readTaskStore(projectStoreKey(cwd)))[0]!.deadlineId!
-  expect(newId).not.toBe(oldId)
-  expect(
-    (await runMcpTool("TaskUpdate", replacement, cwd)).structuredContent?.taskMutation?.changed
-  ).toBe(false)
-  expect((await runMcpTool("TaskUpdate", initial, cwd)).isError).toBe(true)
-  expect((await readTaskStore(projectStoreKey(cwd)))[0]!.deadlineId).toBe(newId)
-  const store = (await DeadlineStore.open())!
-  try {
-    expect(store.get(oldId).status).toBe(closedStatus)
-    expect(store.history(oldId)).toHaveLength(2)
-    expect(store.get(newId)).toMatchObject({
-      status: "active",
-      revision: 1,
-      parentDeadlineId,
-      task: { taskId: task.id },
-    })
-    expect(store.get(parentDeadlineId).status).toBe("active")
-  } finally {
-    store.close()
-  }
-})
+)
 
 test("invalid task subjects do not create clocks and retries do not recreate pruned tasks", async () => {
   const input = {
@@ -368,57 +368,56 @@ test("invalid task subjects do not create clocks and retries do not recreate pru
   expect(await readTaskStore(projectStoreKey(cwd))).toHaveLength(0)
 })
 
-test.each([
-  "preToolUse",
-  "postToolUse",
-  "postToolUseFailure",
-])("silent dispatch emits clock context only for native tools for %s", async (event) => {
-  await runMcpTool("Deadline", create, cwd)
-  const request = {
-    canonicalEvent: event,
-    hookEventName: event[0]!.toUpperCase() + event.slice(1),
-    daemonContext: true,
-    payloadStr: JSON.stringify({
-      cwd,
-      session_id: "agent",
-      tool_name: "Read",
-      tool_input: {},
-      tool_response: {},
-      _agent: "claude",
-    }),
-    manifestProvider: async () => [],
-    replayPendingMutations: async () => {},
-    repositoryCapabilityProvider: async () => ({
-      canonicalRoot: cwd,
-      repoKey: "test",
-      isRepo: true,
-      repoSlug: null,
-      hasGhCli: false,
-      resolvedAt: Date.now(),
-    }),
+test.each(["preToolUse", "postToolUse", "postToolUseFailure"])(
+  "silent dispatch emits clock context only for native tools for %s",
+  async (event) => {
+    await runMcpTool("Deadline", create, cwd)
+    const request = {
+      canonicalEvent: event,
+      hookEventName: event[0]!.toUpperCase() + event.slice(1),
+      daemonContext: true,
+      payloadStr: JSON.stringify({
+        cwd,
+        session_id: "agent",
+        tool_name: "Read",
+        tool_input: {},
+        tool_response: {},
+        _agent: "claude",
+      }),
+      manifestProvider: async () => [],
+      replayPendingMutations: async () => {},
+      repositoryCapabilityProvider: async () => ({
+        canonicalRoot: cwd,
+        repoKey: "test",
+        isRepo: true,
+        repoSlug: null,
+        hasGhCli: false,
+        resolvedAt: Date.now(),
+      }),
+    }
+    const { response } = await executeDispatch(request)
+    expect(response.systemMessage).toContain("[Swiz deadline clock]")
+    expect(response.hookSpecificOutput?.permissionDecision).toBeUndefined()
+    const ctx = { recentHookAllowMessages: new CappedMap<string, string>(10) }
+    for (let index = 0; index < 2; index++)
+      maybeSuppressDuplicateAllowMessage(
+        ctx,
+        { cwd, session_id: "agent" },
+        event,
+        request.hookEventName,
+        response
+      )
+    expect(response.systemMessage).toContain("[Swiz deadline clock]")
+    const mcpResult = await executeDispatch({
+      ...request,
+      payloadStr: JSON.stringify({
+        ...JSON.parse(request.payloadStr),
+        tool_name: "mcp__example__query",
+      }),
+    })
+    expect(mcpResult.response).toEqual({})
   }
-  const { response } = await executeDispatch(request)
-  expect(response.systemMessage).toContain("[Swiz deadline clock]")
-  expect(response.hookSpecificOutput?.permissionDecision).toBeUndefined()
-  const ctx = { recentHookAllowMessages: new CappedMap<string, string>(10) }
-  for (let index = 0; index < 2; index++)
-    maybeSuppressDuplicateAllowMessage(
-      ctx,
-      { cwd, session_id: "agent" },
-      event,
-      request.hookEventName,
-      response
-    )
-  expect(response.systemMessage).toContain("[Swiz deadline clock]")
-  const mcpResult = await executeDispatch({
-    ...request,
-    payloadStr: JSON.stringify({
-      ...JSON.parse(request.payloadStr),
-      tool_name: "mcp__example__query",
-    }),
-  })
-  expect(mcpResult.response).toEqual({})
-})
+)
 
 test("bounds hook context to one delivery and one task deadline", async () => {
   for (let index = 0; index < 5; index++)

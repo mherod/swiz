@@ -52,18 +52,12 @@ describe("saving a script", () => {
     expect(message).toContain("Edit tool")
   })
 
-  test.each([
-    "js",
-    "jsx",
-    "mjs",
-    "cjs",
-    "ts",
-    "tsx",
-    "mts",
-    "cts",
-  ])("checks a .%s script", async (extension) => {
-    expect((await save(`/repo/fix.${extension}`, EDITS_SOURCE)).decision).toBe("warn")
-  })
+  test.each(["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"])(
+    "checks a .%s script",
+    async (extension) => {
+      expect((await save(`/repo/fix.${extension}`, EDITS_SOURCE)).decision).toBe("warn")
+    }
+  )
 
   test.each([
     ["a generator of other file types", "/repo/report.ts", MAKES_REPORT],

@@ -65,14 +65,14 @@ describe("parseManageArgs", () => {
     expect(parsed.targetAgents).toEqual(["claude-desktop"])
   })
 
-  it.each([
-    "constructor",
-    "__proto__",
-  ])("treats Object prototype name %s as an MCP server name", (name) => {
-    const parsed = parseManageArgs(["mcp", "show", name, "--cursor"])
-    expect(parsed.name).toBe(name)
-    expect(parsed.targetAgents).toEqual(["cursor"])
-  })
+  it.each(["constructor", "__proto__"])(
+    "treats Object prototype name %s as an MCP server name",
+    (name) => {
+      const parsed = parseManageArgs(["mcp", "show", name, "--cursor"])
+      expect(parsed.name).toBe(name)
+      expect(parsed.targetAgents).toEqual(["cursor"])
+    }
+  )
 
   it("parses merge action with --from flag", () => {
     const parsed = parseManageArgs(["mcp", "merge", "--from", "ai", "--junie"])
@@ -106,48 +106,50 @@ describe("parseManageArgs", () => {
 })
 
 describe("manage mcp command", () => {
-  it.each([
-    false,
-    true,
-  ])("adds and replaces remote JSON/TOML entries (project=%s)", async (project) => {
-    const home = await makeTempHome()
-    const cwd = await makeTempHome()
-    const base = project ? cwd : home
-    const targets = ["--cursor", "--agy", "--codex"]
-    const scope = project ? ["--project"] : []
-    const args = ["mcp", "add", "remote", ...targets, ...scope]
-    expect(
-      (
-        await runManage(
-          [...args, "--command", "bun", "--arg", "old", "--env", "OLD=yes"],
-          home,
-          cwd
-        )
-      ).exitCode
-    ).toBe(0)
-    const url = "https://example.com/mcp?region=eu"
-    expect((await runManage([...args, "--url", url], home, cwd)).exitCode).toBe(0)
-    const paths = [
-      [join(base, ".cursor", "mcp.json"), "url"],
-      [join(base, ".codex", "config.toml"), "url"],
-      [
-        project
-          ? join(base, ".agents", "mcp_config.json")
-          : join(base, ".gemini", "config", "mcp_config.json"),
-        "serverUrl",
-      ],
-    ]
-    for (const [path, key] of paths) {
-      expect((await readMcpFile(path!)).mcpServers?.remote).toEqual({ [key!]: url })
+  it.each([false, true])(
+    "adds and replaces remote JSON/TOML entries (project=%s)",
+    async (project) => {
+      const home = await makeTempHome()
+      const cwd = await makeTempHome()
+      const base = project ? cwd : home
+      const targets = ["--cursor", "--agy", "--codex"]
+      const scope = project ? ["--project"] : []
+      const args = ["mcp", "add", "remote", ...targets, ...scope]
+      expect(
+        (
+          await runManage(
+            [...args, "--command", "bun", "--arg", "old", "--env", "OLD=yes"],
+            home,
+            cwd
+          )
+        ).exitCode
+      ).toBe(0)
+      const url = "https://example.com/mcp?region=eu"
+      expect((await runManage([...args, "--url", url], home, cwd)).exitCode).toBe(0)
+      const paths = [
+        [join(base, ".cursor", "mcp.json"), "url"],
+        [join(base, ".codex", "config.toml"), "url"],
+        [
+          project
+            ? join(base, ".agents", "mcp_config.json")
+            : join(base, ".gemini", "config", "mcp_config.json"),
+          "serverUrl",
+        ],
+      ]
+      for (const [path, key] of paths) {
+        expect((await readMcpFile(path!)).mcpServers?.remote).toEqual({ [key!]: url })
+      }
+      expect((await runManage(["mcp", "validate", ...targets, ...scope], home, cwd)).exitCode).toBe(
+        0
+      )
+      expect((await runManage(["mcp", "list", ...targets, ...scope], home, cwd)).stdout).toContain(
+        url
+      )
+      expect((await runManage([...args, "--command", "bun"], home, cwd)).exitCode).toBe(0)
+      for (const [path] of paths)
+        expect((await readMcpFile(path!)).mcpServers?.remote).toEqual({ command: "bun" })
     }
-    expect((await runManage(["mcp", "validate", ...targets, ...scope], home, cwd)).exitCode).toBe(0)
-    expect((await runManage(["mcp", "list", ...targets, ...scope], home, cwd)).stdout).toContain(
-      url
-    )
-    expect((await runManage([...args, "--command", "bun"], home, cwd)).exitCode).toBe(0)
-    for (const [path] of paths)
-      expect((await readMcpFile(path!)).mcpServers?.remote).toEqual({ command: "bun" })
-  })
+  )
 
   it.each([
     [],

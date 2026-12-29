@@ -31,7 +31,7 @@ export function isValidTransition(oldStatus: string, newStatus: string): boolean
 export function validateTransition(oldStatus: string, newStatus: string): string | null {
   if (oldStatus === newStatus) return null
   const allowed = VALID_TRANSITIONS[oldStatus]
-  if (!allowed || !allowed.has(newStatus)) {
+  if (!allowed?.has(newStatus)) {
     const hint =
       newStatus === "completed"
         ? "Tasks must be in_progress before they can be completed."

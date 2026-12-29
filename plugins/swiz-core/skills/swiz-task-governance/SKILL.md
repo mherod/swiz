@@ -1,4 +1,5 @@
 ---
+
 name: swiz-task-governance
 description: Plan real work with available task tools and recover from Swiz task-governance blocks in Claude Code or Codex.
 ---

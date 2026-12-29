@@ -36,8 +36,7 @@ export interface UnknownOwnership {
 }
 
 export type SessionFileOwnershipResult =
-  | { known: true; ownership: SessionFileOwnership }
-  | UnknownOwnership
+  { known: true; ownership: SessionFileOwnership } | UnknownOwnership
 
 export type PeerHeldFilesResult = { known: true; files: string[] } | UnknownOwnership
 

@@ -38,8 +38,7 @@ import { type GitContextMessageStatus, normalizeCommitSummary } from "./git-cont
 
 // ── Branch utilities ──────────────────────────────────────────────────────────
 
-export { isDefaultBranch }
-export { getRemoteTrackingHead, getUnpushedCommitCount }
+export { getRemoteTrackingHead, getUnpushedCommitCount, isDefaultBranch }
 
 const _defaultBranchCache = new Map<string, string>()
 
@@ -646,12 +645,7 @@ export function collectCheckoutNewBranchNames(command: string): string[] {
 }
 
 export type GitBranchChangeKind =
-  | "create"
-  | "force-create"
-  | "orphan"
-  | "copy"
-  | "rename"
-  | "worktree-add"
+  "create" | "force-create" | "orphan" | "copy" | "rename" | "worktree-add"
 
 export interface GitBranchChange {
   kind: GitBranchChangeKind

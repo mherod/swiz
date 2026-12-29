@@ -53,37 +53,37 @@ describe("Antigravity MCP", () => {
     expect((await run(["validate", "--agy"], home)).exitCode).toBe(0)
     expect((await run(["list", "--agy"], home)).stdout).toContain("https://example.invalid/mcp")
   })
-  test.each([
-    false,
-    true,
-  ])("CRUD and aliases use the correct scoped path: project=%s", async (project) => {
-    const home = await create()
-    const cwd = join(home, "workspace")
-    const path = project
-      ? join(cwd, ".agents", "mcp_config.json")
-      : join(home, ".gemini", "config", "mcp_config.json")
-    const scope = project ? ["--project"] : []
-    const hooks = join(home, ".gemini", "antigravity-cli", "hooks.json")
-    await write(hooks, { custom: true })
-    await write(path, { keep: true, mcpServers: {} })
-    expect(
-      (await run(["add", "demo", "--command", "bun", "--agy", ...scope], home, cwd)).exitCode
-    ).toBe(0)
-    expect((await Bun.file(path).json()).mcpServers.demo).toEqual({ command: "bun" })
-    expect((await Bun.file(`${path}.bak`).json()).keep).toBe(true)
-    for (const action of ["list", "show", "validate"]) {
-      const result = await run(
-        [action, ...(action === "show" ? ["demo"] : []), "--antigravity", ...scope],
-        home,
-        cwd
-      )
-      expect(result.exitCode).toBe(0)
-      expect(result.stdout).toContain(action === "validate" ? "passed" : "demo")
+  test.each([false, true])(
+    "CRUD and aliases use the correct scoped path: project=%s",
+    async (project) => {
+      const home = await create()
+      const cwd = join(home, "workspace")
+      const path = project
+        ? join(cwd, ".agents", "mcp_config.json")
+        : join(home, ".gemini", "config", "mcp_config.json")
+      const scope = project ? ["--project"] : []
+      const hooks = join(home, ".gemini", "antigravity-cli", "hooks.json")
+      await write(hooks, { custom: true })
+      await write(path, { keep: true, mcpServers: {} })
+      expect(
+        (await run(["add", "demo", "--command", "bun", "--agy", ...scope], home, cwd)).exitCode
+      ).toBe(0)
+      expect((await Bun.file(path).json()).mcpServers.demo).toEqual({ command: "bun" })
+      expect((await Bun.file(`${path}.bak`).json()).keep).toBe(true)
+      for (const action of ["list", "show", "validate"]) {
+        const result = await run(
+          [action, ...(action === "show" ? ["demo"] : []), "--antigravity", ...scope],
+          home,
+          cwd
+        )
+        expect(result.exitCode).toBe(0)
+        expect(result.stdout).toContain(action === "validate" ? "passed" : "demo")
+      }
+      expect((await run(["remove", "demo", "--agy", ...scope], home, cwd)).exitCode).toBe(0)
+      expect(await Bun.file(path).json()).toEqual({ keep: true, mcpServers: {} })
+      expect(await Bun.file(hooks).json()).toEqual({ custom: true })
     }
-    expect((await run(["remove", "demo", "--agy", ...scope], home, cwd)).exitCode).toBe(0)
-    expect(await Bun.file(path).json()).toEqual({ keep: true, mcpServers: {} })
-    expect(await Bun.file(hooks).json()).toEqual({ custom: true })
-  })
+  )
 
   test("installation is reversible and dry-run leaves no files", async () => {
     const home = await create()
@@ -220,44 +220,46 @@ describe("cross-agent synchronization", () => {
     expect(await Bun.file(agy).text()).toBe(before)
   })
 
-  test.each([
-    false,
-    true,
-  ])("skip mode preserves custom entries and same-name collisions: project=%s", async (project) => {
-    const home = await create()
-    const cwd = project ? join(home, "workspace") : home
-    const cursor = join(cwd, ".cursor", "mcp.json")
-    const codex = join(cwd, ".codex", "config.toml")
-    const custom = { url: "https://example.invalid/private-value", type: "sse" }
-    await write(cursor, { keep: true, mcpServers: { custom, shared: command } })
-    await write(
-      codex,
-      '[mcp_servers.custom]\ncommand = "local"\n[mcp_servers.extra]\ncommand = "extra"\n'
-    )
-    const before = await Promise.all([cursor, codex].map((path) => Bun.file(path).text()))
-    const args = ["sync", "--cursor", "--codex", ...(project ? ["--project"] : [])]
-    expect((await run(args, home, cwd)).exitCode).toBe(1)
-    const preview = await run([...args, "--skip-non-portable", "--dry-run"], home, cwd)
-    expect(preview.exitCode).toBe(0)
-    expect(preview.stderr).toContain('skipped non-portable MCP server "custom"')
-    expect(preview.stderr).not.toContain("private-value")
-    expect(await Promise.all([cursor, codex].map((path) => Bun.file(path).text()))).toEqual(before)
-    const result = await run([...args, "--skip-non-portable"], home, cwd)
-    expect(result.exitCode).toBe(0)
-    expect((await readMcpFile(cursor)).mcpServers).toEqual({
-      custom,
-      shared: command,
-      extra: { command: "extra" },
-    })
-    expect((await readMcpFile(codex)).mcpServers).toEqual({
-      custom: { command: "local" },
-      shared: command,
-      extra: { command: "extra" },
-    })
-    const after = await Promise.all([cursor, codex].map((path) => Bun.file(path).text()))
-    expect((await run([...args, "--skip-non-portable"], home, cwd)).exitCode).toBe(0)
-    expect(await Promise.all([cursor, codex].map((path) => Bun.file(path).text()))).toEqual(after)
-  })
+  test.each([false, true])(
+    "skip mode preserves custom entries and same-name collisions: project=%s",
+    async (project) => {
+      const home = await create()
+      const cwd = project ? join(home, "workspace") : home
+      const cursor = join(cwd, ".cursor", "mcp.json")
+      const codex = join(cwd, ".codex", "config.toml")
+      const custom = { url: "https://example.invalid/private-value", type: "sse" }
+      await write(cursor, { keep: true, mcpServers: { custom, shared: command } })
+      await write(
+        codex,
+        '[mcp_servers.custom]\ncommand = "local"\n[mcp_servers.extra]\ncommand = "extra"\n'
+      )
+      const before = await Promise.all([cursor, codex].map((path) => Bun.file(path).text()))
+      const args = ["sync", "--cursor", "--codex", ...(project ? ["--project"] : [])]
+      expect((await run(args, home, cwd)).exitCode).toBe(1)
+      const preview = await run([...args, "--skip-non-portable", "--dry-run"], home, cwd)
+      expect(preview.exitCode).toBe(0)
+      expect(preview.stderr).toContain('skipped non-portable MCP server "custom"')
+      expect(preview.stderr).not.toContain("private-value")
+      expect(await Promise.all([cursor, codex].map((path) => Bun.file(path).text()))).toEqual(
+        before
+      )
+      const result = await run([...args, "--skip-non-portable"], home, cwd)
+      expect(result.exitCode).toBe(0)
+      expect((await readMcpFile(cursor)).mcpServers).toEqual({
+        custom,
+        shared: command,
+        extra: { command: "extra" },
+      })
+      expect((await readMcpFile(codex)).mcpServers).toEqual({
+        custom: { command: "local" },
+        shared: command,
+        extra: { command: "extra" },
+      })
+      const after = await Promise.all([cursor, codex].map((path) => Bun.file(path).text()))
+      expect((await run([...args, "--skip-non-portable"], home, cwd)).exitCode).toBe(0)
+      expect(await Promise.all([cursor, codex].map((path) => Bun.file(path).text()))).toEqual(after)
+    }
+  )
 
   test("skip mode retains strict malformed-input and portable-conflict validation", async () => {
     const home = await create()
@@ -279,68 +281,69 @@ describe("cross-agent synchronization", () => {
     expect(() => parseManageArgs(["mcp", "list", "--skip-non-portable"])).toThrow("sync only")
   })
 
-  test.each([
-    false,
-    true,
-  ])("unions configured and detected targets, preserves unrelated settings and converges: project=%s", async (project) => {
-    const home = await create()
-    const cwd = project ? join(home, "workspace") : home
-    const agy = project
-      ? join(cwd, ".agents", "mcp_config.json")
-      : join(home, ".gemini", "config", "mcp_config.json")
-    const codex = join(cwd, ".codex", "config.toml")
-    const claude = join(cwd, project ? ".mcp.json" : ".claude.json")
-    const cursor = join(cwd, ".cursor", "mcp.json")
-    await write(agy, { custom: true, mcpServers: { demo: command } })
-    const original =
-      '# keep this comment\nmodel = "test-model"\n\n[features]\ncustom = true\n\n[mcp_servers.other]\ncommand = "other"\n'
-    await write(codex, original)
-    await write(claude, { mcpServers: { third: { command: "third" } } })
-    const args = ["sync", ...(project ? ["--project"] : [])]
-    expect((await run([...args, "--dry-run"], home, cwd, ["cursor"])).exitCode).toBe(0)
-    expect(await Bun.file(codex).text()).toBe(original)
-    expect(await Bun.file(cursor).exists()).toBe(false)
-    expect((await run(args, home, cwd, ["cursor"])).exitCode).toBe(0)
-    const expected = { demo: command, other: { command: "other" }, third: { command: "third" } }
-    for (const path of [agy, codex, claude, cursor])
-      expect((await readMcpFile(path)).mcpServers).toEqual(expected)
-    const result = await Bun.file(codex).text()
-    expect(result).toContain("# keep this comment")
-    expect((Bun.TOML.parse(result) as Record<string, unknown>).features).toEqual({ custom: true })
-    expect(await Bun.file(`${codex}.bak`).text()).toBe(original)
-    expect((await run(args, home, cwd, ["cursor"])).exitCode).toBe(0)
-    expect(await Bun.file(codex).text()).toBe(result)
-    expect(await Bun.file(`${codex}.bak`).text()).toBe(original)
-    expect(await Bun.file(join(home, ".ai", "mcp", "mcp.json")).exists()).toBe(false)
-  })
+  test.each([false, true])(
+    "unions configured and detected targets, preserves unrelated settings and converges: project=%s",
+    async (project) => {
+      const home = await create()
+      const cwd = project ? join(home, "workspace") : home
+      const agy = project
+        ? join(cwd, ".agents", "mcp_config.json")
+        : join(home, ".gemini", "config", "mcp_config.json")
+      const codex = join(cwd, ".codex", "config.toml")
+      const claude = join(cwd, project ? ".mcp.json" : ".claude.json")
+      const cursor = join(cwd, ".cursor", "mcp.json")
+      await write(agy, { custom: true, mcpServers: { demo: command } })
+      const original =
+        '# keep this comment\nmodel = "test-model"\n\n[features]\ncustom = true\n\n[mcp_servers.other]\ncommand = "other"\n'
+      await write(codex, original)
+      await write(claude, { mcpServers: { third: { command: "third" } } })
+      const args = ["sync", ...(project ? ["--project"] : [])]
+      expect((await run([...args, "--dry-run"], home, cwd, ["cursor"])).exitCode).toBe(0)
+      expect(await Bun.file(codex).text()).toBe(original)
+      expect(await Bun.file(cursor).exists()).toBe(false)
+      expect((await run(args, home, cwd, ["cursor"])).exitCode).toBe(0)
+      const expected = { demo: command, other: { command: "other" }, third: { command: "third" } }
+      for (const path of [agy, codex, claude, cursor])
+        expect((await readMcpFile(path)).mcpServers).toEqual(expected)
+      const result = await Bun.file(codex).text()
+      expect(result).toContain("# keep this comment")
+      expect((Bun.TOML.parse(result) as Record<string, unknown>).features).toEqual({ custom: true })
+      expect(await Bun.file(`${codex}.bak`).text()).toBe(original)
+      expect((await run(args, home, cwd, ["cursor"])).exitCode).toBe(0)
+      expect(await Bun.file(codex).text()).toBe(result)
+      expect(await Bun.file(`${codex}.bak`).text()).toBe(original)
+      expect(await Bun.file(join(home, ".ai", "mcp", "mcp.json")).exists()).toBe(false)
+    }
+  )
 
-  test.each([
-    "conflict",
-    "malformed",
-    "unsupported",
-  ])("preflights %s without any writes or secret output", async (kind) => {
-    const home = await create()
-    const agy = join(home, ".gemini", "config", "mcp_config.json")
-    const codex = join(home, ".codex", "config.toml")
-    const input =
-      kind === "malformed"
-        ? '{secret="private-value"'
-        : JSON.stringify({
-            mcpServers: {
-              demo:
-                kind === "unsupported" ? { url: "https://example.invalid/private-value" } : command,
-            },
-          })
-    await write(agy, input)
-    await write(codex, '[mcp_servers.demo]\ncommand = "different"\n')
-    const before = await Bun.file(codex).text()
-    const result = await run(["sync", "--agy", "--codex"], home)
-    expect(result.exitCode).toBe(1)
-    expect(result.stderr).not.toContain("private-value")
-    expect(await Bun.file(agy).text()).toBe(input)
-    expect(await Bun.file(codex).text()).toBe(before)
-    expect(await Bun.file(`${codex}.bak`).exists()).toBe(false)
-  })
+  test.each(["conflict", "malformed", "unsupported"])(
+    "preflights %s without any writes or secret output",
+    async (kind) => {
+      const home = await create()
+      const agy = join(home, ".gemini", "config", "mcp_config.json")
+      const codex = join(home, ".codex", "config.toml")
+      const input =
+        kind === "malformed"
+          ? '{secret="private-value"'
+          : JSON.stringify({
+              mcpServers: {
+                demo:
+                  kind === "unsupported"
+                    ? { url: "https://example.invalid/private-value" }
+                    : command,
+              },
+            })
+      await write(agy, input)
+      await write(codex, '[mcp_servers.demo]\ncommand = "different"\n')
+      const before = await Bun.file(codex).text()
+      const result = await run(["sync", "--agy", "--codex"], home)
+      expect(result.exitCode).toBe(1)
+      expect(result.stderr).not.toContain("private-value")
+      expect(await Bun.file(agy).text()).toBe(input)
+      expect(await Bun.file(codex).text()).toBe(before)
+      expect(await Bun.file(`${codex}.bak`).exists()).toBe(false)
+    }
+  )
 
   test("directed merge selects a winner and handles quoted server names", async () => {
     const home = await create()

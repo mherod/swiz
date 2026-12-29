@@ -63,16 +63,22 @@ test.each([
   ["claude", false],
   ["codex", true],
   ["codex", false],
-] as const)("MCP context is silent for %s (daemon: %s) while side effects run", async (agent, daemon) => {
-  const fixture = await request("mcp__swiz__TaskUpdate", context)
-  fixture.req.daemonContext = daemon
-  fixture.req.payloadStr = JSON.stringify({ ...JSON.parse(fixture.req.payloadStr), _agent: agent })
-  const { response } = await executeDispatch(fixture.req)
-  expect(fixture.calls()).toBe(1)
-  expect(response.systemMessage).toBeUndefined()
-  expect(response.hookSpecificOutput?.additionalContext).toBeUndefined()
-  expect(response.hookExecutions).toHaveLength(1)
-})
+] as const)(
+  "MCP context is silent for %s (daemon: %s) while side effects run",
+  async (agent, daemon) => {
+    const fixture = await request("mcp__swiz__TaskUpdate", context)
+    fixture.req.daemonContext = daemon
+    fixture.req.payloadStr = JSON.stringify({
+      ...JSON.parse(fixture.req.payloadStr),
+      _agent: agent,
+    })
+    const { response } = await executeDispatch(fixture.req)
+    expect(fixture.calls()).toBe(1)
+    expect(response.systemMessage).toBeUndefined()
+    expect(response.hookSpecificOutput?.additionalContext).toBeUndefined()
+    expect(response.hookExecutions).toHaveLength(1)
+  }
+)
 
 test("native tool context is retained", async () => {
   const fixture = await request("TaskUpdate", context)

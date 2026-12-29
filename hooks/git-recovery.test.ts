@@ -163,34 +163,34 @@ describe("Git recovery workflows", () => {
     expect(hint).not.toMatch(/git switch|--force|--ignore-other-worktrees/)
   })
 
-  test.each([
-    "commit",
-    "delivery",
-  ])("keeps %s advice scoped to owned detached edits", async (mode) => {
-    const { primary } = await fixture()
-    await gitAt(primary, "switch", "--detach", "HEAD")
-    await Bun.write(join(primary, "mine.txt"), "draft")
-    const discovery = spyOn(ownership, "resolveSessionFileOwnershipResult").mockResolvedValue({
-      known: true,
-      ownership: { editedByUs: ["mine.txt"], editedByOthers: [], unattributed: [] },
-    })
-    const create = spyOn(taskIo, "createSessionTask").mockResolvedValue(undefined)
-    try {
-      const result = hookOutputSchema.parse(
-        await evaluateStopGitStatus({
-          cwd: primary,
-          session_id: "self",
-          _stopContinuationMode: mode,
-        })
-      )
-      expect(result.decision).toBe("block")
-      expect(result.reason).toContain("/commit only for your own edits")
-      expect(result.reason).not.toMatch(/git (add \.|push|switch|pull)|set-upstream/)
-    } finally {
-      create.mockRestore()
-      discovery.mockRestore()
+  test.each(["commit", "delivery"])(
+    "keeps %s advice scoped to owned detached edits",
+    async (mode) => {
+      const { primary } = await fixture()
+      await gitAt(primary, "switch", "--detach", "HEAD")
+      await Bun.write(join(primary, "mine.txt"), "draft")
+      const discovery = spyOn(ownership, "resolveSessionFileOwnershipResult").mockResolvedValue({
+        known: true,
+        ownership: { editedByUs: ["mine.txt"], editedByOthers: [], unattributed: [] },
+      })
+      const create = spyOn(taskIo, "createSessionTask").mockResolvedValue(undefined)
+      try {
+        const result = hookOutputSchema.parse(
+          await evaluateStopGitStatus({
+            cwd: primary,
+            session_id: "self",
+            _stopContinuationMode: mode,
+          })
+        )
+        expect(result.decision).toBe("block")
+        expect(result.reason).toContain("/commit only for your own edits")
+        expect(result.reason).not.toMatch(/git (add \.|push|switch|pull)|set-upstream/)
+      } finally {
+        create.mockRestore()
+        discovery.mockRestore()
+      }
     }
-  })
+  )
 
   test("keeps an interrupted cherry-pick in the affected linked checkout", async () => {
     const { primary, linked } = await fixture()
@@ -215,18 +215,18 @@ describe("Git recovery workflows", () => {
     expect(hint).not.toMatch(/git switch|mainline|\/push/)
   })
 
-  test.each([
-    { strictNoDirectMain: true },
-    { collaborationMode: "team" },
-  ])("keeps the review path for %p", async (policy) => {
-    const { primary, linked } = await fixture(policy)
-    await gitAt(primary, "worktree", "add", "--detach", linked, "HEAD")
-    const hint = await next(linked)
-    expect(hint).toContain("feature branch")
-    expect(hint).toContain("PR")
-    expect(hint).not.toContain("mainline")
-    expect(await context(pre, linked, "git add draft.txt")).toContain("PR")
-  })
+  test.each([{ strictNoDirectMain: true }, { collaborationMode: "team" }])(
+    "keeps the review path for %p",
+    async (policy) => {
+      const { primary, linked } = await fixture(policy)
+      await gitAt(primary, "worktree", "add", "--detach", linked, "HEAD")
+      const hint = await next(linked)
+      expect(hint).toContain("feature branch")
+      expect(hint).toContain("PR")
+      expect(hint).not.toContain("mainline")
+      expect(await context(pre, linked, "git add draft.txt")).toContain("PR")
+    }
+  )
 
   test("read-only recovery stays available with an empty task queue, writes still need tasks", async () => {
     const { primary, root } = await fixture()

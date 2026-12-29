@@ -38,15 +38,15 @@ State machine: `pending` → `in_progress` → `completed`, or `deleted` from ei
 
 All consolidated in `hooks/pretooluse-task-governance.ts` (thin wrappers re-export sections):
 
-| Hook | Enforces |
-|---|---|
-| `pretooluse-require-tasks.ts` | Blocks Edit/Write/Bash without a valid task plan. **Strict**: ≥2 incomplete, ≥1 pending, ≥1 in_progress. **Relaxed**: ≥1 incomplete (`GOVERNANCE_THRESHOLDS` in `pretooluse-task-governance.ts`). Edit/Write payloads of ≥10 lines (`isLargeContentPayload` in `pretooluse-task-governance.ts`) pass through with post-tool advisory instead of a hard block, so expensive generated content isn't lost. |
-| `pretooluse-task-subject-validation.ts` | One-verb subjects: rejects compound subjects (coordinators like "and"/"then") unless the pending buffer is healthy; rejects deferral framing ("future work", "carryover"); rejects compliance-gaming meta-subjects about the task tooling; rejects `~`/`$HOME` path references (`detectHomeDirectoryReference` in `src/tasks/task-subject-validation.ts`). |
-| `pretooluse-taskupdate-schema.ts` | Restricts `TaskUpdate` input to allowed fields. |
-| `pretooluse-enforce-taskupdate.ts` | Completion rate limit: max **2 completions per 5-second window** (`MAX_COMPLETIONS_IN_WINDOW = 2`, `WINDOW_MS = 5_000`, in `pretooluse-task-governance.ts`), bypassed when the planning buffer is healthy. Blocks `pending` → `completed` unless the update is evidenced and `taskAutoTransition` is on. Enforces the in-progress cap of 4. Blocks deprecated `swiz tasks` CLI in favour of native task tools. |
-| `pretooluse-no-task-delegation.ts` | Blocks delegating task management to subagents (subagent TaskCreate lands in a different session and deadlocks the parent). |
-| `pretooluse-no-phantom-task-completion.ts` | Blocks completing a task with zero substantive tool calls since it went `in_progress`. |
-| `pretooluse-block-tasks-dir-{read,edit,glob,bash}.ts` | Block direct reads/edits/globs/shell access to `~/.claude/tasks/` — task state must flow through the task tools. |
+| Hook                                                  | Enforces                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pretooluse-require-tasks.ts`                         | Blocks Edit/Write/Bash without a valid task plan. **Strict**: ≥2 incomplete, ≥1 pending, ≥1 in_progress. **Relaxed**: ≥1 incomplete (`GOVERNANCE_THRESHOLDS` in `pretooluse-task-governance.ts`). Edit/Write payloads of ≥10 lines (`isLargeContentPayload` in `pretooluse-task-governance.ts`) pass through with post-tool advisory instead of a hard block, so expensive generated content isn't lost.       |
+| `pretooluse-task-subject-validation.ts`               | One-verb subjects: rejects compound subjects (coordinators like "and"/"then") unless the pending buffer is healthy; rejects deferral framing ("future work", "carryover"); rejects compliance-gaming meta-subjects about the task tooling; rejects `~`/`$HOME` path references (`detectHomeDirectoryReference` in `src/tasks/task-subject-validation.ts`).                                                     |
+| `pretooluse-taskupdate-schema.ts`                     | Restricts `TaskUpdate` input to allowed fields.                                                                                                                                                                                                                                                                                                                                                                |
+| `pretooluse-enforce-taskupdate.ts`                    | Completion rate limit: max **2 completions per 5-second window** (`MAX_COMPLETIONS_IN_WINDOW = 2`, `WINDOW_MS = 5_000`, in `pretooluse-task-governance.ts`), bypassed when the planning buffer is healthy. Blocks `pending` → `completed` unless the update is evidenced and `taskAutoTransition` is on. Enforces the in-progress cap of 4. Blocks deprecated `swiz tasks` CLI in favour of native task tools. |
+| `pretooluse-no-task-delegation.ts`                    | Blocks delegating task management to subagents (subagent TaskCreate lands in a different session and deadlocks the parent).                                                                                                                                                                                                                                                                                    |
+| `pretooluse-no-phantom-task-completion.ts`            | Blocks completing a task with zero substantive tool calls since it went `in_progress`.                                                                                                                                                                                                                                                                                                                         |
+| `pretooluse-block-tasks-dir-{read,edit,glob,bash}.ts` | Block direct reads/edits/globs/shell access to `~/.claude/tasks/` — task state must flow through the task tools.                                                                                                                                                                                                                                                                                               |
 
 Governance is skipped when `AgentDef.tasksEnabled === false` (e.g. Codex), outside git repos,
 or when no `CLAUDE.md` exists in the tree (`isTaskEnforcementProject` in
@@ -60,10 +60,10 @@ condition changing.
 `src/tasks/task-governance-constants.ts` — counts are non-task tool calls since the last
 task-tool interaction:
 
-| Constant | Value | Effect |
-|---|---|---|
-| `TASK_STALENESS_ENFORCEMENT_THRESHOLD` | 60 | **Hard block** tool use until tasks refreshed |
-| `CANONICAL_TASKLIST_SYNC_MAX_AGE_MS` | 20 min | `TaskList` refresh required beyond this age |
+| Constant                               | Value  | Effect                                        |
+| -------------------------------------- | ------ | --------------------------------------------- |
+| `TASK_STALENESS_ENFORCEMENT_THRESHOLD` | 60     | **Hard block** tool use until tasks refreshed |
+| `CANONICAL_TASKLIST_SYNC_MAX_AGE_MS`   | 20 min | `TaskList` refresh required beyond this age   |
 
 Cache tuning (same file): `INCREMENTAL_FILE_LIMIT = 10`, `DEFAULT_STALE_CEILING_MS = 5s`,
 `DEFAULT_MAX_STALE_MS = 60s`, `MAX_CACHED_SESSIONS = 50`,
@@ -139,14 +139,14 @@ telemetry in `b3710af7` on 2026-09-07. The owner recorded the distribution revie
 advice in `d3bc1198` on 2026-09-17. These remain separate rollout stages; retaining
 the 60-call hard staleness gate was an explicit decision.
 
-| Contract | Verification |
-|---|---|
-| Shared 0/1/2 weights, outward writes before shell exemptions, real movement resets | [`divergence.test.ts`](../src/commands/daemon/divergence.test.ts) classification and movement suites; [`dispatch-routes.test.ts`](../src/commands/daemon/dispatch-routes.test.ts) confirmed task outcomes |
-| Drained queues and 40 read-only calls stay silent; mutations advise at 15 and steer at 30 | [`posttooluse-task-advisor.test.ts`](../hooks/posttooluse-task-advisor.test.ts) incidence and threshold cases |
-| Task reads and no-op updates preserve divergence; incomplete evidence stays silent | Advisor cases plus dispatch pending/unknown-outcome cases |
-| Layered settings, recovery parity, capped-history resilience and session separation | [`divergence-settings.test.ts`](../src/commands/daemon/divergence-settings.test.ts) and reducer recovery cases |
-| Factual task counts and existing hard gates remain intact | [`task-governance-rephrasing.test.ts`](../src/tasks/task-governance-rephrasing.test.ts), [`posttooluse-task-count-context.test.ts`](../hooks/posttooluse-task-count-context.test.ts) and [`pretooluse-task-governance-compliance.test.ts`](../hooks/pretooluse-task-governance-compliance.test.ts) |
-| Hook disable path and auto-steer opt-out | Advisor disable/steering cases |
+| Contract                                                                                  | Verification                                                                                                                                                                                                                                                                                       |
+| ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shared 0/1/2 weights, outward writes before shell exemptions, real movement resets        | [`divergence.test.ts`](../src/commands/daemon/divergence.test.ts) classification and movement suites; [`dispatch-routes.test.ts`](../src/commands/daemon/dispatch-routes.test.ts) confirmed task outcomes                                                                                          |
+| Drained queues and 40 read-only calls stay silent; mutations advise at 15 and steer at 30 | [`posttooluse-task-advisor.test.ts`](../hooks/posttooluse-task-advisor.test.ts) incidence and threshold cases                                                                                                                                                                                      |
+| Task reads and no-op updates preserve divergence; incomplete evidence stays silent        | Advisor cases plus dispatch pending/unknown-outcome cases                                                                                                                                                                                                                                          |
+| Layered settings, recovery parity, capped-history resilience and session separation       | [`divergence-settings.test.ts`](../src/commands/daemon/divergence-settings.test.ts) and reducer recovery cases                                                                                                                                                                                     |
+| Factual task counts and existing hard gates remain intact                                 | [`task-governance-rephrasing.test.ts`](../src/tasks/task-governance-rephrasing.test.ts), [`posttooluse-task-count-context.test.ts`](../hooks/posttooluse-task-count-context.test.ts) and [`pretooluse-task-governance-compliance.test.ts`](../hooks/pretooluse-task-governance-compliance.test.ts) |
+| Hook disable path and auto-steer opt-out                                                  | Advisor disable/steering cases                                                                                                                                                                                                                                                                     |
 
 ## PostToolUse hooks
 

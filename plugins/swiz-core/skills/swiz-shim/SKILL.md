@@ -1,4 +1,5 @@
 ---
+
 name: swiz-shim
 description: Run `swiz shim` in Claude Code or Codex
 argument-hint: "[arguments]"
@@ -9,6 +10,7 @@ Use the current host's available shell tool. Arguments are the options requested
 Run the swiz `shim` command.
 
 Rules:
+
 - If no arguments were requested, run `swiz shim`.
 - If arguments were requested, run `swiz shim <arguments>`.
 - Summarize key output and report any errors clearly.

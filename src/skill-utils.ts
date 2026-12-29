@@ -264,9 +264,7 @@ export function skillAdvice(skill: string, withSkill: string, withoutSkill: stri
 
 type FrontmatterScalarValue = string | number | boolean | null
 type FrontmatterValue =
-  | FrontmatterScalarValue
-  | FrontmatterValue[]
-  | { [key: string]: FrontmatterValue }
+  FrontmatterScalarValue | FrontmatterValue[] | { [key: string]: FrontmatterValue }
 type FrontmatterMap = { [key: string]: FrontmatterValue }
 
 // eslint-disable-next-line complexity -- intentional fallback branches preserve legacy frontmatter edge-cases.
@@ -565,9 +563,9 @@ export function formatSkillFileReadFallback(skillFiles: readonly ResolvedSkillFi
 }
 
 export {
+  type CurrentSessionUsageRecencyOptions,
   formatCurrentSessionUsageWindow,
   hasAgentDirectlyReadOrInvokedSkill,
-  type CurrentSessionUsageRecencyOptions,
 }
 
 interface RecencyOptionsMemoEntry {

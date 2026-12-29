@@ -67,13 +67,11 @@ test("the worker, pre-parsed spawn and inline dispatch use process-owned network
   for (const [key, value] of before) expect(process.env[key] === value).toBe(true)
 })
 
-test.each([
-  "{",
-  "null",
-  "{}",
-  '{"_env":[]}',
-])("malformed caller context is ignored (%s)", (input) => {
-  expect(extractCallerEnv(input)).toBeNull()
-  expect(buildSpawnContext(input).spawnEnv).toBeUndefined()
-  applyDispatchEnv(input)()
-})
+test.each(["{", "null", "{}", '{"_env":[]}'])(
+  "malformed caller context is ignored (%s)",
+  (input) => {
+    expect(extractCallerEnv(input)).toBeNull()
+    expect(buildSpawnContext(input).spawnEnv).toBeUndefined()
+    applyDispatchEnv(input)()
+  }
+)

@@ -86,96 +86,95 @@ describe("edit observation database contention", () => {
     }
   }, 10_000)
 
-  test.each([
-    "timeout",
-    "abort",
-    "non-busy",
-  ] as const)("%s restores the connection timeout and leaves no baseline", async (failure) => {
-    const { dbPath } = await fixture()
-    const db = new Database(dbPath)
-    const writer = new Database(dbPath)
-    const observations = new SessionEditObservationStore(db)
-    db.exec("PRAGMA busy_timeout = 1234")
-    const release = lockWriter(writer)
-    const controller = new AbortController()
-    let attempts = 0
-    const timer =
-      failure === "abort"
-        ? setTimeout(() => controller.abort(new Error("caller cancelled")), 10)
-        : undefined
-    try {
-      await expect(
-        observations.retryBusy(
-          () => {
-            attempts++
-            if (failure === "non-busy") throw new Error("not a database lock")
-            return observations.begin("project", "owner", "call")
-          },
-          { signal: controller.signal, timeoutMs: failure === "abort" ? 1000 : 50 }
-        )
-      ).rejects.toThrow(
+  test.each(["timeout", "abort", "non-busy"] as const)(
+    "%s restores the connection timeout and leaves no baseline",
+    async (failure) => {
+      const { dbPath } = await fixture()
+      const db = new Database(dbPath)
+      const writer = new Database(dbPath)
+      const observations = new SessionEditObservationStore(db)
+      db.exec("PRAGMA busy_timeout = 1234")
+      const release = lockWriter(writer)
+      const controller = new AbortController()
+      let attempts = 0
+      const timer =
         failure === "abort"
-          ? "cancelled"
-          : failure === "non-busy"
-            ? "not a database lock"
-            : /busy|database is locked/
-      )
-      expect(db.query<{ timeout: number }, []>("PRAGMA busy_timeout").get()?.timeout).toBe(1234)
-      expect(observations.get("project", "owner", "call")).toBeNull()
-      if (failure === "non-busy") expect(attempts).toBe(1)
-    } finally {
-      clearTimeout(timer)
-      release()
-      writer.close()
-      db.close()
+          ? setTimeout(() => controller.abort(new Error("caller cancelled")), 10)
+          : undefined
+      try {
+        await expect(
+          observations.retryBusy(
+            () => {
+              attempts++
+              if (failure === "non-busy") throw new Error("not a database lock")
+              return observations.begin("project", "owner", "call")
+            },
+            { signal: controller.signal, timeoutMs: failure === "abort" ? 1000 : 50 }
+          )
+        ).rejects.toThrow(
+          failure === "abort"
+            ? "cancelled"
+            : failure === "non-busy"
+              ? "not a database lock"
+              : /busy|database is locked/
+        )
+        expect(db.query<{ timeout: number }, []>("PRAGMA busy_timeout").get()?.timeout).toBe(1234)
+        expect(observations.get("project", "owner", "call")).toBeNull()
+        if (failure === "non-busy") expect(attempts).toBe(1)
+      } finally {
+        clearTimeout(timer)
+        release()
+        writer.close()
+        db.close()
+      }
     }
-  })
+  )
 
-  test.each([
-    "begin",
-    "saveWithRetry",
-  ] as const)("cancellation during %s does not leave an unfinished observation", async (method) => {
-    const { store, input, project, dbPath } = await fixture()
-    const writer = new Database(dbPath)
-    const controller = new AbortController()
-    let release = () => {}
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let abortTimer: ReturnType<typeof setTimeout> | undefined
-    let started = false
-    const startLock = () => {
-      if (started) return
-      started = true
-      release = lockWriter(writer)
-      abortTimer = setTimeout(() => controller.abort(), 10)
-      timer = setTimeout(release, 30)
+  test.each(["begin", "saveWithRetry"] as const)(
+    "cancellation during %s does not leave an unfinished observation",
+    async (method) => {
+      const { store, input, project, dbPath } = await fixture()
+      const writer = new Database(dbPath)
+      const controller = new AbortController()
+      let release = () => {}
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let abortTimer: ReturnType<typeof setTimeout> | undefined
+      let started = false
+      const startLock = () => {
+        if (started) return
+        started = true
+        release = lockWriter(writer)
+        abortTimer = setTimeout(() => controller.abort(), 10)
+        timer = setTimeout(release, 30)
+      }
+      const begin = store.editObservations.begin.bind(store.editObservations)
+      const save = store.editObservations.saveWithRetry.bind(store.editObservations)
+      const observed =
+        method === "begin"
+          ? spyOn(store.editObservations, "begin").mockImplementation((...args) => {
+              startLock()
+              return begin(...args)
+            })
+          : spyOn(store.editObservations, "saveWithRetry").mockImplementation((...args) => {
+              startLock()
+              return save(...args)
+            })
+      try {
+        expect(
+          JSON.stringify(await evaluatePretooluseSessionEdits(input, { signal: controller.signal }))
+        ).toContain("incomplete")
+        expect(started).toBe(true)
+        expect(store.editObservations.get(project, input.session_id, input.tool_use_id)).toBeNull()
+        expect(store.listSessionEdits(project, input.session_id)).toEqual([])
+      } finally {
+        clearTimeout(timer)
+        clearTimeout(abortTimer)
+        release()
+        observed.mockRestore()
+        writer.close()
+      }
     }
-    const begin = store.editObservations.begin.bind(store.editObservations)
-    const save = store.editObservations.saveWithRetry.bind(store.editObservations)
-    const observed =
-      method === "begin"
-        ? spyOn(store.editObservations, "begin").mockImplementation((...args) => {
-            startLock()
-            return begin(...args)
-          })
-        : spyOn(store.editObservations, "saveWithRetry").mockImplementation((...args) => {
-            startLock()
-            return save(...args)
-          })
-    try {
-      expect(
-        JSON.stringify(await evaluatePretooluseSessionEdits(input, { signal: controller.signal }))
-      ).toContain("incomplete")
-      expect(started).toBe(true)
-      expect(store.editObservations.get(project, input.session_id, input.tool_use_id)).toBeNull()
-      expect(store.listSessionEdits(project, input.session_id)).toEqual([])
-    } finally {
-      clearTimeout(timer)
-      clearTimeout(abortTimer)
-      release()
-      observed.mockRestore()
-      writer.close()
-    }
-  })
+  )
 
   test("late sibling cancellation yields until cleanup can delete the baseline", async () => {
     const { store, input, project, dbPath } = await fixture()
@@ -246,47 +245,47 @@ describe("edit observation database contention", () => {
     expect(store.editObservations.get(project, input.session_id, input.tool_use_id)).toBeNull()
   })
 
-  test.each([
-    false,
-    true,
-  ])("a contended finish preserves attribution with overlap=%s", async (overlap) => {
-    const { store, input, project, dbPath, cwd } = await fixture()
-    const peer = { ...input, session_id: "peer", tool_use_id: "peer-call" }
-    await evaluatePretooluseSessionEdits(input)
-    if (overlap) await evaluatePretooluseSessionEdits(peer)
-    await Bun.write(join(cwd, "shared.ts"), "unknown writer")
-    const writer = new Database(dbPath)
-    const finish = store.editObservations.finish.bind(store.editObservations)
-    let release = () => {}
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let started = false
-    const observed = spyOn(store.editObservations, "finish").mockImplementation((...args) => {
-      if (!started) {
-        started = true
-        release = lockWriter(writer)
-        timer = setTimeout(release, 25)
+  test.each([false, true])(
+    "a contended finish preserves attribution with overlap=%s",
+    async (overlap) => {
+      const { store, input, project, dbPath, cwd } = await fixture()
+      const peer = { ...input, session_id: "peer", tool_use_id: "peer-call" }
+      await evaluatePretooluseSessionEdits(input)
+      if (overlap) await evaluatePretooluseSessionEdits(peer)
+      await Bun.write(join(cwd, "shared.ts"), "unknown writer")
+      const writer = new Database(dbPath)
+      const finish = store.editObservations.finish.bind(store.editObservations)
+      let release = () => {}
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let started = false
+      const observed = spyOn(store.editObservations, "finish").mockImplementation((...args) => {
+        if (!started) {
+          started = true
+          release = lockWriter(writer)
+          timer = setTimeout(release, 25)
+        }
+        return finish(...args)
+      })
+      try {
+        const result = await evaluatePosttooluseSessionEdits(input)
+        if (overlap) expect(JSON.stringify(result)).toContain("uncertain")
+        else expect(result).toEqual({})
+        expect(started).toBe(true)
+        expect(
+          store.listSessionEdits(project, input.session_id).map((row) => row.file_path)
+        ).toEqual(overlap ? [] : [join(cwd, "shared.ts")])
+        expect(store.listSessionEdits(project, peer.session_id)).toEqual([])
+        expect(
+          store.editObservations.get(project, input.session_id, input.tool_use_id)?.finished_at
+        ).toBeNumber()
+      } finally {
+        clearTimeout(timer)
+        release()
+        observed.mockRestore()
+        writer.close()
       }
-      return finish(...args)
-    })
-    try {
-      const result = await evaluatePosttooluseSessionEdits(input)
-      if (overlap) expect(JSON.stringify(result)).toContain("uncertain")
-      else expect(result).toEqual({})
-      expect(started).toBe(true)
-      expect(store.listSessionEdits(project, input.session_id).map((row) => row.file_path)).toEqual(
-        overlap ? [] : [join(cwd, "shared.ts")]
-      )
-      expect(store.listSessionEdits(project, peer.session_id)).toEqual([])
-      expect(
-        store.editObservations.get(project, input.session_id, input.tool_use_id)?.finished_at
-      ).toBeNumber()
-    } finally {
-      clearTimeout(timer)
-      release()
-      observed.mockRestore()
-      writer.close()
     }
-  })
+  )
 
   test("a failed finish rolls back attribution and completion together", async () => {
     const { dbPath, store } = await fixture()

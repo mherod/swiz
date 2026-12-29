@@ -116,26 +116,25 @@ describe("GitHub signing identity selection", () => {
   const timeout = { ...success(""), exitCode: null, timedOut: true }
   const unavailable = /GitHub identity verification is unavailable.*timed out/i
 
-  test.each([
-    "user",
-    "user/emails",
-    "gpg_keys",
-  ])("counts a timed-out %s lookup once across parallel candidate accounts", async (endpoint) => {
-    const { run } = fixture({ emailFailure: endpoint === "gpg_keys" })
-    let timeouts = 0
-    const resolver = new GithubIdentityResolver((args, options) => {
-      if (args[1] === "api" && (args[4] === endpoint || args[4]?.includes(`${endpoint}?`))) {
-        timeouts++
-        return Promise.resolve(timeout)
-      }
-      return run(args, options)
-    })
-    await expect(resolver.resolve([], lookup)).rejects.toThrow(unavailable)
-    expect(timeouts).toBe(2)
-    expect(getGhCallWindowStats().incident).toBeUndefined()
-    await expect(resolver.resolve([], lookup)).rejects.toThrow(GhCallLimitReached)
-    expect(reserveGhCall).toThrow(GhCallLimitReached)
-  })
+  test.each(["user", "user/emails", "gpg_keys"])(
+    "counts a timed-out %s lookup once across parallel candidate accounts",
+    async (endpoint) => {
+      const { run } = fixture({ emailFailure: endpoint === "gpg_keys" })
+      let timeouts = 0
+      const resolver = new GithubIdentityResolver((args, options) => {
+        if (args[1] === "api" && (args[4] === endpoint || args[4]?.includes(`${endpoint}?`))) {
+          timeouts++
+          return Promise.resolve(timeout)
+        }
+        return run(args, options)
+      })
+      await expect(resolver.resolve([], lookup)).rejects.toThrow(unavailable)
+      expect(timeouts).toBe(2)
+      expect(getGhCallWindowStats().incident).toBeUndefined()
+      await expect(resolver.resolve([], lookup)).rejects.toThrow(GhCallLimitReached)
+      expect(reserveGhCall).toThrow(GhCallLimitReached)
+    }
+  )
 
   test("an in-flight hook deadline contributes to the same cooldown as a server failure", async () => {
     const { run } = fixture()
@@ -166,28 +165,28 @@ describe("GitHub signing identity selection", () => {
     expect((await resolver.resolve([], lookup)).login).toBe("work")
   })
 
-  test.each([
-    "uploaded keys",
-    "plain gh account",
-  ])("an independent %s verification reports gh's own request timeout", async (step) => {
-    const { run } = fixture()
-    let delayed = false
-    const probe: IdentityRunner = (args, options) =>
-      delayed && args[1] === "api"
-        ? Promise.resolve({
-            ...success("", 1),
-            stderr: 'Get "https://api.github.com/user": context deadline exceeded',
-          })
-        : run(args, options)
-    const account = await new GithubIdentityResolver(probe).resolve([], lookup)
-    delayed = true
-    const check = () =>
-      step === "uploaded keys"
-        ? account.api("users/work/gpg_keys?per_page=100")
-        : verifyDirectGithubAccount(account, lookup, probe)
-    await expect(check()).rejects.toThrow(unavailable)
-    await expect(check()).rejects.toThrow(GhCallLimitReached)
-  })
+  test.each(["uploaded keys", "plain gh account"])(
+    "an independent %s verification reports gh's own request timeout",
+    async (step) => {
+      const { run } = fixture()
+      let delayed = false
+      const probe: IdentityRunner = (args, options) =>
+        delayed && args[1] === "api"
+          ? Promise.resolve({
+              ...success("", 1),
+              stderr: 'Get "https://api.github.com/user": context deadline exceeded',
+            })
+          : run(args, options)
+      const account = await new GithubIdentityResolver(probe).resolve([], lookup)
+      delayed = true
+      const check = () =>
+        step === "uploaded keys"
+          ? account.api("users/work/gpg_keys?per_page=100")
+          : verifyDirectGithubAccount(account, lookup, probe)
+      await expect(check()).rejects.toThrow(unavailable)
+      await expect(check()).rejects.toThrow(GhCallLimitReached)
+    }
+  )
 
   test("caller cancellation, local credential timeouts and mismatches leave GitHub available", async () => {
     const { run } = fixture()

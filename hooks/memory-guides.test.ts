@@ -89,43 +89,45 @@ test("an independent CLAUDE.md is neither policy nor evidence of a recent update
   expect(await evaluateStopMemorySize(stop)).toEqual({})
 })
 
-test.each([
-  "AGENTS.md",
-  "CLAUDE.md",
-])("counts only the physical %s for a linked pair", async (name) => {
-  const { cwd, scope, stop, push } = await fixture()
-  const other = name === "AGENTS.md" ? "CLAUDE.md" : "AGENTS.md"
-  const guide = join(scope, name)
-  const alias = join(scope, other)
-  await oldGuide(guide)
-  await symlink(`./${name}`, alias)
-  const memory = (await resolveProjectMemory(cwd))!
-  expect(memory.rules).toBe(guide)
-  expect(isProjectMemoryPath(alias, memory)).toBe(true)
-  for (const provider of ["codex", "claude"]) {
-    const sources = await getProviderAdapter(provider)!.getMemorySources(scope)
-    expect(sources.filter((s) => s.label === "Project rules").map((s) => s.path)).toEqual([guide])
+test.each(["AGENTS.md", "CLAUDE.md"])(
+  "counts only the physical %s for a linked pair",
+  async (name) => {
+    const { cwd, scope, stop, push } = await fixture()
+    const other = name === "AGENTS.md" ? "CLAUDE.md" : "AGENTS.md"
+    const guide = join(scope, name)
+    const alias = join(scope, other)
+    await oldGuide(guide)
+    await symlink(`./${name}`, alias)
+    const memory = (await resolveProjectMemory(cwd))!
+    expect(memory.rules).toBe(guide)
+    expect(isProjectMemoryPath(alias, memory)).toBe(true)
+    for (const provider of ["codex", "claude"]) {
+      const sources = await getProviderAdapter(provider)!.getMemorySources(scope)
+      expect(sources.filter((s) => s.label === "Project rules").map((s) => s.path)).toEqual([guide])
+    }
+    expect((await push())?.permissionDecisionReason).toContain(guide)
+    for (let i = 0; i < 2; i++) {
+      const { reason } = stopHookOutputSchema.parse(await evaluateStopMemorySize(stop))
+      expect(reason?.split(guide)).toHaveLength(2)
+      expect(reason).not.toContain(alias)
+      expect(reason).toContain("3 lines (threshold: 2), 4 words (threshold: 3)")
+      expect(Object.keys(await loadIndex(cwd))).toEqual([guide])
+    }
+    const input = {
+      cwd,
+      tool_name: "Edit",
+      tool_input: { file_path: `../${other}`, old_string: "one", new_string: "one more" },
+    }
+    const pre = hookOutputSchema.parse(await editGate.run(input)).hookSpecificOutput
+    expect(pre?.permissionDecision).toBe("deny")
+    expect(pre?.permissionDecisionReason).toContain(guide)
+    const post = hookOutputSchema.parse(
+      await evaluatePosttooluseMemorySize(input)
+    ).hookSpecificOutput
+    expect(post?.additionalContext).toContain(guide)
+    expect(post?.additionalContext).not.toContain(alias)
   }
-  expect((await push())?.permissionDecisionReason).toContain(guide)
-  for (let i = 0; i < 2; i++) {
-    const { reason } = stopHookOutputSchema.parse(await evaluateStopMemorySize(stop))
-    expect(reason?.split(guide)).toHaveLength(2)
-    expect(reason).not.toContain(alias)
-    expect(reason).toContain("3 lines (threshold: 2), 4 words (threshold: 3)")
-    expect(Object.keys(await loadIndex(cwd))).toEqual([guide])
-  }
-  const input = {
-    cwd,
-    tool_name: "Edit",
-    tool_input: { file_path: `../${other}`, old_string: "one", new_string: "one more" },
-  }
-  const pre = hookOutputSchema.parse(await editGate.run(input)).hookSpecificOutput
-  expect(pre?.permissionDecision).toBe("deny")
-  expect(pre?.permissionDecisionReason).toContain(guide)
-  const post = hookOutputSchema.parse(await evaluatePosttooluseMemorySize(input)).hookSpecificOutput
-  expect(post?.additionalContext).toContain(guide)
-  expect(post?.additionalContext).not.toContain(alias)
-})
+)
 
 test("a fresh guide cannot hide oversized project notes", async () => {
   const { root, scope, stop } = await fixture()

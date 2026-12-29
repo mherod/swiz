@@ -12,15 +12,12 @@ export function testProviderArgs(
   const args = options.args ?? []
   describe("provider option", () => {
     for (const flag of ["--provider", ...(options.aliases ?? [])]) {
-      test.each([
-        "gemini",
-        "claude",
-        "openrouter",
-        "codex",
-        "agy",
-      ])(`${flag} accepts %s`, (provider) => {
-        expect(parse([flag, provider, ...args]).provider).toBe(provider)
-      })
+      test.each(["gemini", "claude", "openrouter", "codex", "agy"])(
+        `${flag} accepts %s`,
+        (provider) => {
+          expect(parse([flag, provider, ...args]).provider).toBe(provider)
+        }
+      )
     }
 
     test("leaves the provider unset when omitted", () => {

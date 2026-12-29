@@ -69,90 +69,91 @@ test("linked worktrees use the shared exclude file", async () => {
   expect(runGit(worktree, "check-ignore", ".swiz/config.json")).toBe(".swiz/config.json")
 })
 
-test.each([
-  false,
-  true,
-])("ignored settings preserve a locked index (linked: %p)", async (linked) => {
-  const root = await temporary.create()
-  runGit(root, "init")
-  let cwd = root
-  if (linked) {
-    runGit(
-      root,
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "init"
-    )
-    cwd = join(root, "linked")
-    runGit(root, "worktree", "add", "-b", "linked", cwd)
+test.each([false, true])(
+  "ignored settings preserve a locked index (linked: %p)",
+  async (linked) => {
+    const root = await temporary.create()
+    runGit(root, "init")
+    let cwd = root
+    if (linked) {
+      runGit(
+        root,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "init"
+      )
+      cwd = join(root, "linked")
+      runGit(root, "worktree", "add", "-b", "linked", cwd)
+    }
+    await writeProjectSettings(cwd, { autoContinue: true })
+    await Bun.write(join(cwd, "unrelated.txt"), "staged work\n")
+    runGit(cwd, "add", "unrelated.txt")
+    const index = resolve(cwd, runGit(cwd, "rev-parse", "--git-path", "index"))
+    const lock = `${index}.lock`
+    await Bun.write(lock, "fixture-owned lock\n")
+    const paths = [
+      index,
+      lock,
+      join(cwd, ".gitignore"),
+      resolve(cwd, runGit(cwd, "rev-parse", "--git-path", "info/exclude")),
+    ]
+    const before = await Promise.all(paths.map((path) => Bun.file(path).bytes()))
+
+    await writeProjectSettings(cwd, { autoContinue: false })
+
+    expect(await Promise.all(paths.map((path) => Bun.file(path).bytes()))).toEqual(before)
+    expect(await Bun.file(join(cwd, ".swiz/config.json")).json()).toEqual({ autoContinue: false })
+    expect(await Bun.file(join(cwd, ".swiz/config.json.bak")).json()).toEqual({
+      autoContinue: true,
+    })
   }
-  await writeProjectSettings(cwd, { autoContinue: true })
-  await Bun.write(join(cwd, "unrelated.txt"), "staged work\n")
-  runGit(cwd, "add", "unrelated.txt")
-  const index = resolve(cwd, runGit(cwd, "rev-parse", "--git-path", "index"))
-  const lock = `${index}.lock`
-  await Bun.write(lock, "fixture-owned lock\n")
-  const paths = [
-    index,
-    lock,
-    join(cwd, ".gitignore"),
-    resolve(cwd, runGit(cwd, "rev-parse", "--git-path", "info/exclude")),
-  ]
-  const before = await Promise.all(paths.map((path) => Bun.file(path).bytes()))
+)
 
-  await writeProjectSettings(cwd, { autoContinue: false })
+test.each(["config.json", "config.json.bak", "both"])(
+  "safely untracks %s without changing local contents",
+  async (tracked) => {
+    const cwd = await temporary.create()
+    runGit(cwd, "init")
+    const names = tracked === "both" ? ["config.json", "config.json.bak"] : [tracked]
+    const paths = names.map((name) => `.swiz/${name}`)
+    for (const path of paths) await Bun.write(join(cwd, path), `local value for ${path}\n`)
+    await Bun.write(join(cwd, "unrelated.txt"), "keep staged\n")
+    runGit(cwd, "add", ...paths, "unrelated.txt")
+    await ensureProjectSettingsIgnored(cwd)
+    expect(runGit(cwd, "ls-files")).toBe("unrelated.txt")
+    for (const path of paths)
+      expect(await Bun.file(join(cwd, path)).text()).toBe(`local value for ${path}\n`)
+  }
+)
 
-  expect(await Promise.all(paths.map((path) => Bun.file(path).bytes()))).toEqual(before)
-  expect(await Bun.file(join(cwd, ".swiz/config.json")).json()).toEqual({ autoContinue: false })
-  expect(await Bun.file(join(cwd, ".swiz/config.json.bak")).json()).toEqual({ autoContinue: true })
-})
-
-test.each([
-  "config.json",
-  "config.json.bak",
-  "both",
-])("safely untracks %s without changing local contents", async (tracked) => {
-  const cwd = await temporary.create()
-  runGit(cwd, "init")
-  const names = tracked === "both" ? ["config.json", "config.json.bak"] : [tracked]
-  const paths = names.map((name) => `.swiz/${name}`)
-  for (const path of paths) await Bun.write(join(cwd, path), `local value for ${path}\n`)
-  await Bun.write(join(cwd, "unrelated.txt"), "keep staged\n")
-  runGit(cwd, "add", ...paths, "unrelated.txt")
-  await ensureProjectSettingsIgnored(cwd)
-  expect(runGit(cwd, "ls-files")).toBe("unrelated.txt")
-  for (const path of paths)
-    expect(await Bun.file(join(cwd, path)).text()).toBe(`local value for ${path}\n`)
-})
-
-test.each([
-  "lock",
-  "staged",
-])("reports the actual %s conflict without changing config or index", async (conflict) => {
-  const cwd = await temporary.create()
-  runGit(cwd, "init")
-  const config = join(cwd, ".swiz/config.json")
-  await Bun.write(config, '{"autoContinue":true}')
-  runGit(cwd, "add", ".swiz/config.json")
-  const lock = join(cwd, ".git/index.lock")
-  if (conflict === "lock") await Bun.write(lock, "fixture-owned lock\n")
-  else await Bun.write(config, '{"autoContinue":false}')
-  const paths = [config, join(cwd, ".git/index"), ...(conflict === "lock" ? [lock] : [])]
-  const before = await Promise.all(paths.map((path) => Bun.file(path).bytes()))
-  const error = await writeProjectSettings(cwd, { autoContinue: true }).catch(
-    (error: Error) => error
-  )
-  expect(error).toBeInstanceOf(Error)
-  expect(String(error)).toContain(conflict === "lock" ? "index.lock" : "staged content")
-  expect(String(error)).toContain(conflict === "lock" ? "Wait for" : "Review")
-  expect(String(error)).not.toContain("use -f")
-  expect(await Promise.all(paths.map((path) => Bun.file(path).bytes()))).toEqual(before)
-})
+test.each(["lock", "staged"])(
+  "reports the actual %s conflict without changing config or index",
+  async (conflict) => {
+    const cwd = await temporary.create()
+    runGit(cwd, "init")
+    const config = join(cwd, ".swiz/config.json")
+    await Bun.write(config, '{"autoContinue":true}')
+    runGit(cwd, "add", ".swiz/config.json")
+    const lock = join(cwd, ".git/index.lock")
+    if (conflict === "lock") await Bun.write(lock, "fixture-owned lock\n")
+    else await Bun.write(config, '{"autoContinue":false}')
+    const paths = [config, join(cwd, ".git/index"), ...(conflict === "lock" ? [lock] : [])]
+    const before = await Promise.all(paths.map((path) => Bun.file(path).bytes()))
+    const error = await writeProjectSettings(cwd, { autoContinue: true }).catch(
+      (error: Error) => error
+    )
+    expect(error).toBeInstanceOf(Error)
+    expect(String(error)).toContain(conflict === "lock" ? "index.lock" : "staged content")
+    expect(String(error)).toContain(conflict === "lock" ? "Wait for" : "Review")
+    expect(String(error)).not.toContain("use -f")
+    expect(await Promise.all(paths.map((path) => Bun.file(path).bytes()))).toEqual(before)
+  }
+)
 
 test("corrupt index queries fail before ignore rules or settings change", async () => {
   const cwd = await temporary.create()
@@ -168,35 +169,32 @@ test("corrupt index queries fail before ignore rules or settings change", async 
   expect(await Bun.file(join(cwd, ".swiz/config.json")).exists()).toBe(false)
 })
 
-test.each([
-  "--show-toplevel",
-  "--git-path",
-  "ls-files",
-  "rm",
-  "spawn",
-])("preserves permission errors from %s", async (failure) => {
-  const cwd = await temporary.create()
-  runGit(cwd, "init")
-  await Bun.write(join(cwd, ".swiz/config.json"), '{"autoContinue":true}')
-  runGit(cwd, "add", ".swiz/config.json")
-  const real = new BunGitClient()
-  const client = new MockGitClient((args, options) => {
-    if (failure === "spawn") throw new Error("spawn git: EACCES permission denied")
-    if (args.includes(failure))
-      return { exitCode: 128, stderr: "fatal: Permission denied opening Git metadata" }
-    return real.runSync(args, options)
-  })
-  const error = await withGitClient(client, () =>
-    writeProjectSettings(cwd, { autoContinue: false })
-  ).catch((error: Error) => error)
-  expect(error).toBeInstanceOf(Error)
-  expect(String(error)).toMatch(/permission denied/i)
-  expect(String(error)).toContain("permissions")
-  expect(String(error)).not.toContain("resolve staged changes")
-  expect(await Bun.file(join(cwd, ".swiz/config.json")).json()).toEqual({ autoContinue: true })
-  expect(runGit(cwd, "ls-files")).toBe(".swiz/config.json")
-  if (failure !== "rm") expect(client.calls.some((call) => call.args[0] === "rm")).toBe(false)
-})
+test.each(["--show-toplevel", "--git-path", "ls-files", "rm", "spawn"])(
+  "preserves permission errors from %s",
+  async (failure) => {
+    const cwd = await temporary.create()
+    runGit(cwd, "init")
+    await Bun.write(join(cwd, ".swiz/config.json"), '{"autoContinue":true}')
+    runGit(cwd, "add", ".swiz/config.json")
+    const real = new BunGitClient()
+    const client = new MockGitClient((args, options) => {
+      if (failure === "spawn") throw new Error("spawn git: EACCES permission denied")
+      if (args.includes(failure))
+        return { exitCode: 128, stderr: "fatal: Permission denied opening Git metadata" }
+      return real.runSync(args, options)
+    })
+    const error = await withGitClient(client, () =>
+      writeProjectSettings(cwd, { autoContinue: false })
+    ).catch((error: Error) => error)
+    expect(error).toBeInstanceOf(Error)
+    expect(String(error)).toMatch(/permission denied/i)
+    expect(String(error)).toContain("permissions")
+    expect(String(error)).not.toContain("resolve staged changes")
+    expect(await Bun.file(join(cwd, ".swiz/config.json")).json()).toEqual({ autoContinue: true })
+    expect(runGit(cwd, "ls-files")).toBe(".swiz/config.json")
+    if (failure !== "rm") expect(client.calls.some((call) => call.args[0] === "rm")).toBe(false)
+  }
+)
 
 test("exit one from a tracked-path query is not an empty successful result", async () => {
   const cwd = await temporary.create()

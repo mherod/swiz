@@ -105,17 +105,14 @@ describe("Codex sessionStart dispatch payload", () => {
     hook_event_name: "SessionStart",
   }
 
-  test.each([
-    "startup",
-    "resume",
-    "clear",
-    "compact",
-    "fork",
-  ])("accepts %s before a transcript exists", (source) => {
-    const payload = { ...base, source }
-    expect(envelopes.codexSessionStartInputSchema.parse(payload).source).toBe(source)
-    expect(assertNormalizedDispatchPayload("sessionStart", payload)).toMatchObject(payload)
-  })
+  test.each(["startup", "resume", "clear", "compact", "fork"])(
+    "accepts %s before a transcript exists",
+    (source) => {
+      const payload = { ...base, source }
+      expect(envelopes.codexSessionStartInputSchema.parse(payload).source).toBe(source)
+      expect(assertNormalizedDispatchPayload("sessionStart", payload)).toMatchObject(payload)
+    }
+  )
 
   test.each(["unknown-source", 42, null])("rejects an invalid source %p", (source) => {
     expect(() => assertNormalizedDispatchPayload("sessionStart", { ...base, source })).toThrow(

@@ -77,29 +77,29 @@ test("distinct owners with the same bare ID all occupy capacity", async () => {
   )
 })
 
-test.each([
-  "status",
-  "combined",
-])("cross-project %s uses target ownership without filterCwd", async (mode) => {
-  const f = await fixture()
-  for (let i = 0; i < 4; i++) await f.seed(f.project, `active-${i}`, "in_progress", f.cwd)
-  const target = sessionStoreKey("remote-session")
-  const pending = await f.seed(target, "next", "pending", f.cwd)
-  const path = join(sessionDirPath(target, f.tasksDir), "next.json")
-  const before = await Bun.file(path).text()
-  const mutation =
-    mode === "status"
-      ? updateStatus(target, "next", "in_progress", { tasksDir: f.tasksDir })
-      : writeTaskUpdate(
-          target,
-          "next",
-          { ...pending, description: "must not persist" },
-          "in_progress",
-          { tasksDir: f.tasksDir }
-        )
-  await expect(mutation).rejects.toThrow("already has 4")
-  expect(await Bun.file(path).text()).toBe(before)
-})
+test.each(["status", "combined"])(
+  "cross-project %s uses target ownership without filterCwd",
+  async (mode) => {
+    const f = await fixture()
+    for (let i = 0; i < 4; i++) await f.seed(f.project, `active-${i}`, "in_progress", f.cwd)
+    const target = sessionStoreKey("remote-session")
+    const pending = await f.seed(target, "next", "pending", f.cwd)
+    const path = join(sessionDirPath(target, f.tasksDir), "next.json")
+    const before = await Bun.file(path).text()
+    const mutation =
+      mode === "status"
+        ? updateStatus(target, "next", "in_progress", { tasksDir: f.tasksDir })
+        : writeTaskUpdate(
+            target,
+            "next",
+            { ...pending, description: "must not persist" },
+            "in_progress",
+            { tasksDir: f.tasksDir }
+          )
+    await expect(mutation).rejects.toThrow("already has 4")
+    expect(await Bun.file(path).text()).toBe(before)
+  }
+)
 
 test("cross-project start ignores capacity in the ambient repository", async () => {
   const f = await fixture()

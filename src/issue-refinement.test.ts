@@ -8,16 +8,13 @@ const issue = (states: string[]) => ({
 })
 
 describe("canonical readiness", () => {
-  test.each([
-    "ready",
-    "backlog",
-    "blocked",
-    "waiting",
-    "needs-breakdown",
-  ])("%s satisfies readiness without becoming another state", (state) => {
-    expect(missingRefinementCategories(issue([state]))).toEqual([])
-    expect(needsRefinement(issue([state]))).toBe(false)
-  })
+  test.each(["ready", "backlog", "blocked", "waiting", "needs-breakdown"])(
+    "%s satisfies readiness without becoming another state",
+    (state) => {
+      expect(missingRefinementCategories(issue([state]))).toEqual([])
+      expect(needsRefinement(issue([state]))).toBe(false)
+    }
+  )
 
   test("conflicting states need refinement without being missing", () => {
     expect(missingRefinementCategories(issue(["ready", "waiting"]))).toEqual([])

@@ -13,6 +13,7 @@ Successfully extracted GitHub pull request review feedback logic from the monoli
 ### 1. stop-pr-feedback Hook (Commit 4215d37)
 
 **Module Structure:**
+
 ```
 hooks/
 ├── stop-pr-feedback.ts          # Main hook entry (SwizStopHook registration)
@@ -25,11 +26,13 @@ hooks/
 ```
 
 **Blocking Conditions:**
+
 - CHANGES_REQUESTED review decision
-- REVIEW_REQUIRED review decision  
+- REVIEW_REQUIRED review decision
 - CONFLICTING merge status
 
 **Key Characteristics:**
+
 - Store-first caching via IssueStore
 - Parallel GitHub API queries (author + reviewer)
 - Fail-open error handling
@@ -39,17 +42,20 @@ hooks/
 ### 2. Test Coverage: 191+ Tests
 
 **Unit Tests** (8 tests: stop-pr-feedback.test.ts)
+
 - PR filtering and partitioning logic
 - Merge conflict detection
 - Creation date ordering
 - Rebase suggestion selection
 
 **Integration Tests** (5 tests: stop-pr-feedback-integration.test.ts)
+
 - Both hooks work together (issues + PR feedback)
 - Separation of concerns verification
 - Manifest ordering validation
 
 **Production Scenarios** (5 tests: stop-pr-feedback-production-scenarios.test.ts)
+
 - CHANGES_REQUESTED blocking
 - Merge conflict blocking
 - Approved PR non-blocking
@@ -61,6 +67,7 @@ hooks/
 ### 3. CI Validation (Commit 4215d37)
 
 **CI Status:** ✅ Success (Run ID: 23990008434)
+
 - Lint: ✅ Pass
 - Typecheck: ✅ Pass
 - Test: ✅ Pass (5/5 targeted, all pass)
@@ -70,6 +77,7 @@ hooks/
 **File:** `docs/hook-extraction-pattern.md`
 
 **Sections:**
+
 1. Overview and motivation
 2. Directory structure and conventions
 3. Core components (types, context, data-fetch, action-plan, evaluate)
@@ -85,6 +93,7 @@ hooks/
 ### 5. Integration into Manifest
 
 **File:** `src/manifest.ts`
+
 - Import: Line 109
 - Dispatch entry: Line 210 (in stop event)
 - Ordering: Before stop-personal-repo-issues (PR feedback checked first)
@@ -98,7 +107,7 @@ hooks/
 ✅ **Code Quality:** All pre-commit and pre-push hooks pass green  
 ✅ **Documentation:** Pattern guide enables team replication  
 ✅ **Performance:** Caching strategy optimizes API call efficiency  
-✅ **CI Validated:** Production deployment verified with green CI  
+✅ **CI Validated:** Production deployment verified with green CI
 
 ## Commits
 
@@ -126,16 +135,19 @@ hooks/
 ## Technical Notes
 
 **Caching Strategy:**
+
 - Store-first: Check IssueStore before API calls
 - Write-back: Update cache on successful API response
 - Performance benefit: 5-10x faster for cached lookups
 
 **Error Handling:**
+
 - Fail-open: Returns empty/null, never throws
 - No cascading failures: Missing context handled gracefully
 - Integration: Safe to chain with other hooks
 
 **Testing Philosophy:**
+
 - Unit tests validate individual functions
 - Integration tests verify hook composition
 - Production scenarios test real blocking conditions

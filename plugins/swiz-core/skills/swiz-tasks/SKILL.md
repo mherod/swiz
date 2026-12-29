@@ -1,4 +1,5 @@
 ---
+
 name: swiz-tasks
 description: Run `swiz tasks` in Claude Code or Codex
 argument-hint: "[arguments]"
@@ -10,6 +11,7 @@ Use native task tools or the Swiz MCP task tools for routine task management.
 Run the `swiz tasks` command for diagnostics or when the user explicitly requests the CLI.
 
 Rules:
+
 - If no arguments were requested, run `swiz tasks`.
 - If arguments were requested, run `swiz tasks <arguments>`.
 - Summarize key output and report any errors clearly.

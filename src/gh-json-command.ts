@@ -116,7 +116,7 @@ function parseJsonPlan(subject: Subject, action: string, args: string[]) {
   if (action !== "view" && !(list && subject !== "repo")) return null
   const { values, positionals } = readFlags(args, list, subject === "pr")
   const columns = values.json?.split(",")
-  if (!columns || !columns.every((column) => fields[subject].has(column))) return null
+  if (!columns?.every((column) => fields[subject].has(column))) return null
   const target = recordTarget(subject, list, positionals, values.repo)
   const options = listOptions(subject, values)
   if (!target || !options || !supportsGithubFilter(values.jq)) return null

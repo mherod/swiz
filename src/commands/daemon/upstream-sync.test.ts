@@ -153,36 +153,36 @@ describe("UpstreamSyncRegistry lifecycle", () => {
     }
   })
 
-  test.each([
-    "unregister",
-    "close",
-  ] as const)("%s prevents a held fork lookup from recreating an upstream entry", async (operation) => {
-    const started = deferred()
-    const release = deferred()
-    const registry = new UpstreamSyncRegistry({
-      intervalMs: 60_000,
-      resolveSlug: async () => "owner/fork",
-      resolveFork: async () => {
-        started.resolve()
-        await release.promise
-        return { upstreamSlug: "org/upstream" }
-      },
-    })
-    try {
-      const registration = registry.register("/virtual/fork")
-      await started.promise
-      expect(registry.listActive()).toHaveLength(1)
-      if (operation === "close") registry.close()
-      else expect(registry.unregister("/virtual/fork")).toBe(true)
-      expect(await registration).toEqual({ deduped: false, registered: false })
-      release.resolve()
-      await Bun.sleep(0)
-      expect(registry.listActive()).toEqual([])
-    } finally {
-      release.resolve()
-      registry.close()
+  test.each(["unregister", "close"] as const)(
+    "%s prevents a held fork lookup from recreating an upstream entry",
+    async (operation) => {
+      const started = deferred()
+      const release = deferred()
+      const registry = new UpstreamSyncRegistry({
+        intervalMs: 60_000,
+        resolveSlug: async () => "owner/fork",
+        resolveFork: async () => {
+          started.resolve()
+          await release.promise
+          return { upstreamSlug: "org/upstream" }
+        },
+      })
+      try {
+        const registration = registry.register("/virtual/fork")
+        await started.promise
+        expect(registry.listActive()).toHaveLength(1)
+        if (operation === "close") registry.close()
+        else expect(registry.unregister("/virtual/fork")).toBe(true)
+        expect(await registration).toEqual({ deduped: false, registered: false })
+        release.resolve()
+        await Bun.sleep(0)
+        expect(registry.listActive()).toEqual([])
+      } finally {
+        release.resolve()
+        registry.close()
+      }
     }
-  })
+  )
 
   test("close settles a held slug lookup and makes later registration inert", async () => {
     const started = deferred()
@@ -213,29 +213,29 @@ describe("UpstreamSyncRegistry lifecycle", () => {
     }
   })
 
-  test.each([
-    "unregister",
-    "close",
-  ] as const)("%s cancels registration before asynchronous identity resolution completes", async (operation) => {
-    let lookups = 0
-    const registry = new UpstreamSyncRegistry({
-      resolveSlug: async () => {
-        lookups++
-        return "owner/repo"
-      },
-      resolveFork: async () => null,
-    })
-    try {
-      const registration = registry.register("/virtual/repo")
-      if (operation === "close") registry.close()
-      else expect(registry.unregister("/virtual/repo")).toBe(true)
-      expect((await registration).registered).toBe(false)
-      expect(lookups).toBe(0)
-      expect(registry.listActive()).toEqual([])
-    } finally {
-      registry.close()
+  test.each(["unregister", "close"] as const)(
+    "%s cancels registration before asynchronous identity resolution completes",
+    async (operation) => {
+      let lookups = 0
+      const registry = new UpstreamSyncRegistry({
+        resolveSlug: async () => {
+          lookups++
+          return "owner/repo"
+        },
+        resolveFork: async () => null,
+      })
+      try {
+        const registration = registry.register("/virtual/repo")
+        if (operation === "close") registry.close()
+        else expect(registry.unregister("/virtual/repo")).toBe(true)
+        expect((await registration).registered).toBe(false)
+        expect(lookups).toBe(0)
+        expect(registry.listActive()).toEqual([])
+      } finally {
+        registry.close()
+      }
     }
-  })
+  )
 
   test("an owner abort cancels an unfinished fork registration", async () => {
     const started = deferred()

@@ -62,14 +62,17 @@ describe("Antigravity native output contracts", () => {
     })
   })
 
-  test.each([
-    "sessionStart",
-    "userPromptSubmit",
-  ])("injects native system context for %s", (event) => {
-    expect(
-      wire({ systemMessage: "Notice", hookSpecificOutput: { additionalContext: "Context" } }, event)
-    ).toEqual({ injectSteps: [{ systemMessage: { systemMessage: "Notice\n\nContext" } }] })
-  })
+  test.each(["sessionStart", "userPromptSubmit"])(
+    "injects native system context for %s",
+    (event) => {
+      expect(
+        wire(
+          { systemMessage: "Notice", hookSpecificOutput: { additionalContext: "Context" } },
+          event
+        )
+      ).toEqual({ injectSteps: [{ systemMessage: { systemMessage: "Notice\n\nContext" } }] })
+    }
+  )
 
   test("terminates a blocked model invocation with a visible error", () => {
     expect(wire({ decision: "block", reason: "Prompt blocked" }, "userPromptSubmit")).toEqual({

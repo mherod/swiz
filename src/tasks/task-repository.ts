@@ -46,8 +46,8 @@ export {
   projectStoreKey,
   sessionDirPath,
   sessionStoreKey,
-  taskStoreDirName,
   type TaskStoreKey,
+  taskStoreDirName,
 }
 
 // ─── Types ──────────────────────────────────────────────────────────────────
