@@ -197,6 +197,7 @@ describe("subjectsOverlap separates workflow stages (#953)", () => {
       "Fix login bug and add login bug test",
       "Implement cache and document cache",
       "Update README and update CHANGELOG",
+      "Close completed umbrellas #843 and #928 via a referencing commit",
     ]) {
       const result = detect(compound)
       const suggestions = "suggestions" in result ? (result.suggestions ?? []) : []
@@ -216,6 +217,42 @@ describe("subjectsOverlap separates workflow stages (#953)", () => {
       "Update README",
       "Update CHANGELOG",
     ])
+  })
+})
+
+describe("task object identity (#988)", () => {
+  test("publication does not supply a Git workflow signal", () => {
+    const result = explainSubjectOverlap("Publish issue outcomes", "Verify published issue quality")
+    expect(result.overlap).toBe(false)
+    expect(result.wordsA).toContain("publish")
+    expect(result.wordsB).toContain("publish")
+    expect(result.sharedDomain).toBeNull()
+    expect(computeSubjectFingerprint("Publish release notes")).not.toBe(
+      computeSubjectFingerprint("Push release notes")
+    )
+  })
+
+  test.each([
+    ["Verify second-round issue quality", "Check duplicates for second-round candidates"],
+    ["Check third-round logs", "Verify third-round metrics"],
+    ["Check 3rd-round logs", "Verify 3rd-round metrics"],
+    ["Check the first round", "Verify the second round"],
+    ["Close #843 via a referencing commit", "Close #928 via a referencing commit"],
+    ["Verify push for #1", "Check push for #12"],
+  ])("keeps %s separate from %s in both directions", (a, b) => {
+    expect(subjectsOverlap(a, b)).toBe(false)
+    expect(subjectsOverlap(b, a)).toBe(false)
+  })
+
+  test.each([
+    ["Verify second-round issue quality", "Check issue quality for the second round"],
+    ["Verify #7", "Check #7"],
+    ["#12: Verify release notes", "Check release notes for #12"],
+    ["Push changes to origin", "Deploy changes to origin"],
+    ["Push changes to origin", "Ship changes to origin"],
+  ])("still recognises %s and %s as duplicates", (a, b) => {
+    expect(computeSubjectFingerprint(a)).toBe(computeSubjectFingerprint(b))
+    expect(subjectsOverlap(a, b)).toBe(true)
   })
 })
 

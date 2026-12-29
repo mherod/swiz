@@ -1,4 +1,4 @@
-import { computeSubjectFingerprint, subjectsOverlap } from "../subject-fingerprint.ts"
+import { createSubjectMatcher } from "../subject-fingerprint.ts"
 import type { Task } from "./task-repository.ts"
 
 export class DuplicateTaskError extends Error {
@@ -12,12 +12,6 @@ export class DuplicateTaskError extends Error {
 
 /** Find an incomplete task whose subject collides with the requested subject. */
 export function findCollidingTask(subject: string, incompleteTasks: readonly Task[]): Task | null {
-  const fingerprint = computeSubjectFingerprint(subject)
-  return (
-    incompleteTasks.find(
-      (task) =>
-        (task.subjectFingerprint ?? computeSubjectFingerprint(task.subject)) === fingerprint ||
-        subjectsOverlap(task.subject, subject)
-    ) ?? null
-  )
+  const matches = createSubjectMatcher(subject)
+  return incompleteTasks.find((task) => matches(task.subject)) ?? null
 }

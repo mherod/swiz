@@ -144,10 +144,9 @@ const SYNONYM_MAP = new Map<string, string>([
   ["clean", "remove"],
   ["prune", "remove"],
   ["strip", "remove"],
-  // push / deploy / ship / publish → push
+  // Deploy and ship imply delivery. Publishing issues or docs need not involve Git.
   ["deploy", "push"],
   ["ship", "push"],
-  ["publish", "push"],
   // commit / save / stage → commit
   ["save", "commit"],
   ["stage", "commit"],
@@ -406,6 +405,22 @@ export function canonicalWords(normalized: string): Set<string> {
   )
 }
 
+// Preserve explicit targets before punctuation removal and short-word filtering.
+// Keep them out of the leading verb position even in a subject prefixed with #N.
+const ISSUE_REFERENCE = /#\d+\b/g
+
+interface SubjectTerms {
+  words: Set<string>
+  issues: string[]
+}
+
+function subjectTerms(subject: string): SubjectTerms {
+  const issues = subject.match(ISSUE_REFERENCE) ?? []
+  const words = canonicalWords(normalizeSubject(subject.replace(ISSUE_REFERENCE, " ")))
+  for (const issue of issues) words.add(issue)
+  return { words, issues }
+}
+
 // ─── Domain classification ─────────────────────────────────────────────────
 //
 // Maps canonical words to semantic domains. Two tasks in the same domain with
@@ -478,11 +493,23 @@ function extractVerb(words: Set<string>): string | null {
   return leading ?? null
 }
 
+const ROUND_ORDINAL =
+  /^(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+(?:st|nd|rd|th))$/
+
 /** Canonical words other than the action, or null when that would leave nothing to compare. */
 function objectWords(words: Set<string>, action: string | null): Set<string> | null {
   if (!action) return null
   const objects = new Set(words)
   objects.delete(action)
+  // "Second round" describes when to check, not what to check. If the round
+  // itself is the entire object, keep the ordinal so distinct rounds stay distinct.
+  if (objects.has("round")) {
+    const ordinal = [...objects].find((word) => ROUND_ORDINAL.test(word))
+    if (ordinal) {
+      objects.delete("round")
+      if (objects.size > 1) objects.delete(ordinal)
+    }
+  }
   return objects.size > 0 ? objects : null
 }
 
@@ -598,8 +625,13 @@ export interface SubjectOverlapExplanation {
  * and available to error messages that need to justify a duplicate rejection.
  */
 export function explainSubjectOverlap(a: string, b: string): SubjectOverlapExplanation {
-  const wordsA = canonicalWords(normalizeSubject(a))
-  const wordsB = canonicalWords(normalizeSubject(b))
+  return explainTermsOverlap(subjectTerms(a), subjectTerms(b))
+}
+
+function explainTermsOverlap(
+  { words: wordsA, issues: issuesA }: SubjectTerms,
+  { words: wordsB, issues: issuesB }: SubjectTerms
+): SubjectOverlapExplanation {
   const verbA = extractVerb(wordsA)
   const verbB = extractVerb(wordsB)
   const base: SubjectOverlapExplanation = {
@@ -616,6 +648,8 @@ export function explainSubjectOverlap(a: string, b: string): SubjectOverlapExpla
     overlap: false,
   }
   if (wordsA.size === 0 || wordsB.size === 0) return base
+  // A shared action or Git workflow cannot override disjoint issue targets.
+  if (issuesA.length && issuesB.length && !issuesA.some((id) => issuesB.includes(id))) return base
   if (base.overlapRatio >= 0.5) return { ...base, rule: "word-overlap", overlap: true }
   const domainVerdict = explainDomainOverlap(wordsA, wordsB)
   if (domainVerdict) {
@@ -632,8 +666,8 @@ export function explainSubjectOverlap(a: string, b: string): SubjectOverlapExpla
 }
 
 /**
- * Two subjects overlap if:
- * 1. They share ≥50% of their canonical (stemmed+synonymized) significant words, OR
+ * Unless their explicit issue targets are disjoint, two subjects overlap if:
+ * 1. They share an action and ≥50% of the smaller set of object words, OR
  * 2. They share a semantic domain AND either have high domain-word density,
  *    verbs in the same workflow pipeline, or a shared action verb.
  */
@@ -641,10 +675,24 @@ export function subjectsOverlap(a: string, b: string): boolean {
   return explainSubjectOverlap(a, b).overlap
 }
 
+/**
+ * Prepare the requested subject once for a queue scan. Stored fingerprints may
+ * predate the current aliases or omit short issue numbers. Compare the actual
+ * fingerprint inputs for order-independent equality before trying fuzzy rules.
+ */
+export function createSubjectMatcher(subject: string): (candidate: string) => boolean {
+  const target = subjectTerms(subject)
+  return (candidate) => {
+    const other = subjectTerms(candidate)
+    if (target.words.size === other.words.size && target.words.isSubsetOf(other.words)) return true
+    return explainTermsOverlap(target, other).overlap
+  }
+}
+
 // ─── Fingerprint ────────────────────────────────────────────────────────────
 
 export function computeSubjectFingerprint(subject: string): string {
-  const words = [...canonicalWords(normalizeSubject(subject))].sort()
+  const words = [...subjectTerms(subject).words].sort()
   const canonical = words.join(" ")
   return Bun.hash(canonical).toString(16).padStart(16, "0")
 }
