@@ -188,6 +188,36 @@ describe("findNonCanonicalGitInvocation", () => {
     ).toBe("unsafe-environment")
   })
 
+  // An unexported shell variable never reaches Git, and this value is the repository Git already uses.
+  test.each([
+    "GIT_DIR=$(git rev-parse --git-dir); git status",
+    'GIT_DIR=$(git rev-parse --path-format=absolute --git-dir); echo "$GIT_DIR"',
+    'GIT_DIR=$(git rev-parse --path-format=absolute --git-dir 2>/dev/null || echo ""); GIT_COMMON_DIR=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || echo ""); if [ "$GIT_DIR" != "$GIT_COMMON_DIR" ]; then echo linked; fi',
+    'GIT_DIR="$(git rev-parse --absolute-git-dir)" && git log -1',
+    'GIT_DIR=$(git rev-parse --path-format=absolute --git-dir 2>/dev/null || echo ""); git status -sb',
+    'pwd; GIT_DIR="$(git rev-parse --path-format=absolute --git-dir 2>/dev/null || echo "")"\ngit status',
+  ])("allows a shell variable that holds the current Git directory: %s", (command) => {
+    expect(findNonCanonicalGitInvocation(command)).toBeNull()
+  })
+
+  test.each([
+    "GIT_DIR=/tmp/other; git status",
+    "GIT_DIR=/tmp/other git status",
+    "GIT_DIR=$(git rev-parse --git-dir) git status",
+    "GIT_DIR=$(git rev-parse --git-dir)/other; git status",
+    "GIT_DIR=$(git -C /tmp/other rev-parse --git-dir); git status",
+    "GIT_DIR=$(git rev-parse --git-dir || echo /tmp/other); git status",
+    "GIT_WORK_TREE=$(git rev-parse --git-dir); git status",
+    "export GIT_DIR=$(git rev-parse --git-dir); git status",
+    "GIT_DIR=$(git rev-parse --git-dir); export GIT_DIR; git status",
+    "GIT_DIR=$(git rev-parse --git-dir); declare -x GIT_DIR; git status",
+    "set -a; GIT_DIR=$(git rev-parse --git-dir); git status",
+    "set -o allexport; GIT_DIR=$(git rev-parse --git-dir); git status",
+    "GIT_DIR=$(git rev-parse --git-dir); GIT_DIR=/tmp/other; git status",
+  ])("still blocks a Git directory that can redirect Git: %s", (command) => {
+    expect(findNonCanonicalGitInvocation(command)?.kind).toBe("unsafe-environment")
+  })
+
   test("unsafe exported environment also applies inside read-only Git substitutions", () => {
     expect(
       findNonCanonicalGitInvocation("export GIT_EXTERNAL_DIFF=/tmp/injected; result=$(git diff)")

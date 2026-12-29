@@ -294,6 +294,24 @@ function assignmentGitUsage(tokens: string[]): NonCanonicalGitInvocation | null 
 const UNSAFE_GIT_ENVIRONMENT_RE =
   /^(?:GIT_(?:CONFIG.*|EXEC_PATH|SSH.*|ASKPASS|PROXY_COMMAND|EXTERNAL_DIFF|PAGER|EDITOR|SEQUENCE_EDITOR|DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)|(?:LD|DYLD)_.*|PATH|HOME|SHELL|BASH_ENV|ENV|BUN_OPTIONS|NODE_OPTIONS)$/
 
+/**
+ * A whole statement that stores the current Git directory in a shell variable. The value is the
+ * repository Git already uses, and an unexported variable never reaches Git.
+ */
+const CURRENT_GIT_DIR_VARIABLE_RE =
+  /(^|[;&|\n])(\s*)GIT_DIR=("?)\$\(git rev-parse(?: --path-format=absolute)? --(?:absolute-)?git-dir(?: 2>\/dev\/null)?(?: \|\| echo "")?\)\3(?=\s*(?:$|[;&|\n]))/g
+
+/** Shell syntax that can export a variable after a plain assignment. */
+const SHELL_EXPORT_RE = /\b(?:export|declare|typeset|allexport)\b|\bset\s+-\w*a/
+
+/** Rename the harmless variable so that the override check judges it like any other name. */
+function maskCurrentGitDirVariable(command: string): string {
+  if (SHELL_EXPORT_RE.test(command)) return command
+  return command.replace(CURRENT_GIT_DIR_VARIABLE_RE, (statement) =>
+    statement.replace("GIT_DIR=", "CURRENT_GIT_DIR=")
+  )
+}
+
 function unsafeEnvironmentAssignment(tokens: string[]): string | null {
   const assignments =
     tokens[0] === "export" ? tokens.slice(1) : tokens.slice(0, leadingAssignmentCount(tokens))
@@ -307,7 +325,7 @@ function findUnsafeGitEnvironment(
   depth = 0
 ): NonCanonicalGitInvocation | null {
   if (depth > MAX_GIT_INVOCATION_DEPTH) return null
-  const executable = heredocEnvironmentCommand(command)
+  const executable = maskCurrentGitDirVariable(heredocEnvironmentCommand(command))
   let unsafe = inherited
   for (const rawSegment of splitShellSegments(executable)) {
     const segment = normalizeCommand(rawSegment).normalize("NFKC")
