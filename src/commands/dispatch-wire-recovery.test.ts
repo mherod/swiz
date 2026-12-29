@@ -5,6 +5,7 @@ import { useTempDir } from "../utils/test-utils.ts"
 // PROCESS_CONTRACT_TEST: recovery must emit the caller's native hook JSON at stdout.
 const temp = useTempDir("swiz-wire-recovery-")
 const index = join(import.meta.dir, "../../index.ts")
+const healthyMachine = join(import.meta.dir, "../dispatch/fixtures/healthy-machine.ts")
 const agents = [
   ["codex", "PreToolUse"],
   ["cursor", "preToolUse"],
@@ -26,7 +27,7 @@ async function run(
 ) {
   const dir = await temp.create()
   const argv = options.entry
-    ? [process.execPath, "--preload", options.preload!, options.entry]
+    ? [process.execPath, "--preload", healthyMachine, "--preload", options.preload!, options.entry]
     : [process.execPath, index, "dispatch"]
   argv.push("--agent", agent, options.canonicalEvent ?? "preToolUse", event)
   const child = Bun.spawn(argv, {

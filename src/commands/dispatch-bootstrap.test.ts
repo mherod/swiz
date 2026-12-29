@@ -7,6 +7,7 @@ import { daemonClientTimeoutMs } from "./dispatch-bootstrap.ts"
 
 // PROCESS_CONTRACT_TEST: verifies the dispatch client's timeout fallback (exit code, stdout envelope, stderr notice) at the CLI boundary.
 const indexPath = join(import.meta.dir, "../../index.ts")
+const healthyMachine = join(import.meta.dir, "../dispatch/fixtures/healthy-machine.ts")
 const tempDirs: string[] = []
 
 afterAll(async () => {
@@ -14,7 +15,7 @@ afterAll(async () => {
 })
 
 async function runShellHook(cwd: string, port: number, argv: string[], command = "git push") {
-  const proc = Bun.spawn([process.execPath, ...argv], {
+  const proc = Bun.spawn([process.execPath, "--preload", healthyMachine, ...argv], {
     cwd,
     stdin: new Blob([
       JSON.stringify({
