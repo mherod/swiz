@@ -63,7 +63,13 @@ describe("commit-msg runtime", () => {
   test("accepts a conventional commit with mocked Git and no usable Node executable", async () => {
     const result = await runCommitHook("fix(hooks): preserve Bun runtime\n")
     expect(result.output).not.toContain("Unexpected external invocation")
-    expect(result.exitCode).toBe(0)
+    expect(result.exitCode, result.output).toBe(0)
+  })
+
+  test("enforces the preset's breaking-change header rule through the CLI", async () => {
+    const result = await runCommitHook("BREAKING CHANGE: remove the old hooks\n")
+    expect(result.output).toContain("[header-breaking-change]")
+    expect(result.exitCode).toBe(1)
   })
 
   test("rejects an invalid subject through the configured rules", async () => {

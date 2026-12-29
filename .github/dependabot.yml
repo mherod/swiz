@@ -10,6 +10,12 @@ updates:
       time: "09:00"
       timezone: Europe/London
     open-pull-requests-limit: 5
+    # A new preset can enable rules missing from an older CLI.
+    groups:
+      commitlint:
+        patterns:
+          - "@commitlint/cli"
+          - "@commitlint/config-conventional"
     # ESLint, test selection and scripted edit detection need the classic API.
     # Upgrade the native compiler separately through @typescript/native.
     ignore:
