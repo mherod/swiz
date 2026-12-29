@@ -1,4 +1,4 @@
-import { hookIdentifier, manifest } from "../manifest.ts"
+import { bundledHookManifest, hookIdentifier } from "../manifest.ts"
 import { getHookSpecificOutput } from "../utils/hook-specific-output.ts"
 import { buildDenialReportGuidance } from "../utils/inline-hook-helpers.ts"
 import { isDeny } from "./engine.ts"
@@ -13,11 +13,14 @@ function hookName(hookFile: string): string {
 /**
  * Plugins and projects can add their own hooks, and a complaint about one of those does not
  * belong in the swiz repository. Their inline hooks carry bare names just like swiz's, so only
- * the built-in manifest can tell them apart. Built lazily: hooks and dispatch import each other.
+ * the full bundle can tell them apart. The host agent's manifest can omit another agent's task
+ * hooks. Build the set lazily because hooks and dispatch import each other.
  */
 export function isBuiltInHook(name: string): boolean {
   builtInHooks ??= new Set(
-    manifest.flatMap((group) => group.hooks.map((hook) => hookName(hookIdentifier(hook))))
+    bundledHookManifest.flatMap((group) =>
+      group.hooks.map((hook) => hookName(hookIdentifier(hook)))
+    )
   )
   return builtInHooks.has(name)
 }

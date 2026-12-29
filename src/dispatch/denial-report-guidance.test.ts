@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test"
+import { neutralAgentEnv, useTempDir } from "../utils/test-utils.ts"
 import { appendDenialReportGuidance } from "./denial-report-guidance.ts"
 import { PreToolUseStrategy } from "./preToolUseStrategy.ts"
 
+const tmp = useTempDir("swiz-report-guidance-")
 const BUILT_IN = "pretooluse-banned-commands"
 const REPORT_COMMAND = "gh issue create --repo mherod/swiz"
 
@@ -47,6 +49,23 @@ function occurrences(response: Record<string, any>): number {
 }
 
 describe("denial report guidance", () => {
+  // PROCESS_CONTRACT_TEST: the launching agent filters the manifest at module load.
+  test("recognizes bundled task hooks even when launched by Codex", async () => {
+    const home = await tmp.create()
+    const guidance = import.meta.resolve("./denial-report-guidance.ts")
+    const probe = `
+      import { isBuiltInHook } from ${JSON.stringify(guidance)}
+      const hooks = ["stop-incomplete-tasks", "pretooluse-require-tasks", "acme-house-rule"]
+      process.stdout.write(JSON.stringify(hooks.map(isBuiltInHook)))
+    `
+    const child = Bun.spawnSync([process.execPath, "-e", probe], {
+      cwd: home,
+      env: neutralAgentEnv({ HOME: home, CODEX_THREAD_ID: "report-test", AI_TEST_NO_BACKEND: "1" }),
+    })
+    expect(child.exitCode, child.stderr.toString()).toBe(0)
+    expect(JSON.parse(child.stdout.toString())).toEqual([true, true, false])
+  })
+
   test("follows the reason of a delivered denial exactly once", async () => {
     const response = await dispatch({ output: denial("Use rg instead.") })
     const reason = response.hookSpecificOutput.permissionDecisionReason
