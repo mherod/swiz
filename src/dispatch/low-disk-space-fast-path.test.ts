@@ -164,6 +164,7 @@ async function fixture(scenario: Scenario) {
      import * as memory from ${JSON.stringify(memoryPath)}
      import * as power from ${JSON.stringify(batteryPath)}
      import * as relief from ${JSON.stringify(reliefPath)}
+     import ${JSON.stringify(join(import.meta.dir, "fixtures/preflight-daemon.ts"))}
      spyOn(power, "getBatteryLevel").mockResolvedValue(${scenario.battery === undefined ? 100 : scenario.battery})
      spyOn(memory, "getAvailableMemoryBytes").mockResolvedValue(${
        scenario.ram === undefined ? MIN_AVAILABLE_MEMORY_BYTES : scenario.ram
@@ -239,73 +240,62 @@ test.each(cases)(
   "resource preflight — $name",
   async (scenario) => {
     const { cwd, preload, entry } = await fixture(scenario)
-    let requests = 0
     const canonical = scenario.event ?? "preToolUse"
     const event = scenario.alias ?? canonical[0]!.toUpperCase() + canonical.slice(1)
     const skill = canonical === "preSkillShellCommand"
-    const server = Bun.serve({
-      port: 0,
-      fetch() {
-        requests++
-        return Response.json({
-          systemMessage: "daemon reached",
-          ...(skill ? { hookSpecificOutput: { hookEventName: event } } : {}),
-        })
-      },
-    })
-    try {
-      const agent = scenario.agent ?? "codex"
-      const result = await spawnWithTimeout(
-        ["bun", "--preload", preload, ...entry, "--agent", agent, canonical, event],
-        {
+    const agent = scenario.agent ?? "codex"
+    const result = await spawnWithTimeout(
+      ["bun", "--preload", preload, ...entry, "--agent", agent, canonical, event],
+      {
+        cwd,
+        timeoutMs: 15_000,
+        env: neutralAgentEnv({
+          HOME: cwd,
+          TMPDIR: cwd,
+          SWIZ_DIRECT: "1",
+          SWIZ_NO_DAEMON: "",
+          SWIZ_DAEMON_PORT: "17943",
+          SWIZ_TEST_HUNG_DAEMON: undefined,
+          SWIZ_CAPTURE_INCOMING: "0",
+          AI_TEST_NO_BACKEND: "1",
+        }),
+        stdin: JSON.stringify({
           cwd,
-          timeoutMs: 15_000,
-          env: neutralAgentEnv({
-            HOME: cwd,
-            TMPDIR: cwd,
-            SWIZ_DIRECT: "1",
-            SWIZ_NO_DAEMON: "",
-            SWIZ_DAEMON_PORT: String(server.port),
-            SWIZ_CAPTURE_INCOMING: "0",
-            AI_TEST_NO_BACKEND: "1",
-          }),
-          stdin: JSON.stringify({
-            cwd,
-            session_id: crypto.randomUUID(),
-            agent_id: "test-subagent",
-            hook_event_name: event,
-            tool_use_id: crypto.randomUUID(),
-            ...(skill
-              ? { command_name: "fixture", command_source: "skill", invoked_by: "user" }
-              : {}),
-            tool_name: scenario.tool ?? "functions.exec_command",
-            tool_input: scenario.input ?? { cmd: "bun run typecheck", workdir: "target" },
-          }),
-        }
-      )
-      expect(result.exitCode, result.stderr).toBe(0)
-      const response = JSON.parse(result.stdout)
-      // Cleanup is only considered for a denial that an enabled resource guard delivers.
-      const guarded = !!scenario.deny && scenario.battery === undefined
-      expect(await Bun.file(join(cwd, "relief")).exists()).toBe(guarded)
-      if (guarded) assertDenial(response, event, "cleanup note", "")
-      if (scenario.deny) {
-        expect(requests).toBe(0)
-        if (scenario.battery !== undefined) {
-          assertDenial(response, event, "Low battery", "10%")
-          expect(JSON.stringify(response)).not.toContain("Do not try to stop")
-          return
-        }
-        const ram = scenario.ram !== undefined
-        const shortage = ram ? "Low memory" : "Low disk space"
-        const reason = scenario.failure || scenario.ram === null ? "could not verify" : shortage
-        assertDenial(response, event, reason, ram ? "2 GiB" : "5 GiB")
-      } else {
-        expect(requests).toBe(1)
-        expect(response.systemMessage).toBe("daemon reached")
+          session_id: crypto.randomUUID(),
+          agent_id: "test-subagent",
+          hook_event_name: event,
+          tool_use_id: crypto.randomUUID(),
+          ...(skill
+            ? { command_name: "fixture", command_source: "skill", invoked_by: "user" }
+            : {}),
+          tool_name: scenario.tool ?? "functions.exec_command",
+          tool_input: scenario.input ?? { cmd: "bun run typecheck", workdir: "target" },
+        }),
       }
-    } finally {
-      await server.stop(true)
+    )
+    expect(result.exitCode, result.stderr).toBe(0)
+    const requests = Bun.file(join(cwd, "daemon-requests.json"))
+    const response = JSON.parse(result.stdout)
+    // Cleanup is only considered for a denial that an enabled resource guard delivers.
+    const guarded = !!scenario.deny && scenario.battery === undefined
+    expect(await Bun.file(join(cwd, "relief")).exists()).toBe(guarded)
+    if (guarded) assertDenial(response, event, "cleanup note", "")
+    if (scenario.deny) {
+      expect(await requests.exists()).toBe(false)
+      if (scenario.battery !== undefined) {
+        assertDenial(response, event, "Low battery", "10%")
+        expect(JSON.stringify(response)).not.toContain("Do not try to stop")
+        return
+      }
+      const ram = scenario.ram !== undefined
+      const shortage = ram ? "Low memory" : "Low disk space"
+      const reason = scenario.failure || scenario.ram === null ? "could not verify" : shortage
+      assertDenial(response, event, reason, ram ? "2 GiB" : "5 GiB")
+    } else {
+      expect(await requests.json()).toEqual([
+        ["POST", "http://127.0.0.1:17943/dispatch", canonical, event],
+      ])
+      expect(response.systemMessage).toBe("daemon reached")
     }
   },
   20_000
