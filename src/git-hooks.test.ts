@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { chmod, mkdir } from "node:fs/promises"
 import { join } from "node:path"
+import { $ } from "bun"
 import { spawnWithTimeout } from "./utils/process-utils.ts"
 import { neutralAgentEnv, useTempDir } from "./utils/test-utils.ts"
 
@@ -9,7 +10,7 @@ const runner = join(import.meta.dir, "../scripts/git-hooks.sh")
 
 // Record external tools at the process boundary. Git uses a real index, and no
 // repository hook test needs to run a formatter, restart the daemon or push.
-async function fixture(staged: string[] = []) {
+async function fixture(staged: string[] = [], { withResect = true } = {}) {
   const cwd = await tmp.create()
   const env = {
     HOME: cwd,
@@ -20,7 +21,13 @@ async function fixture(staged: string[] = []) {
   }
   const trace = join(cwd, "calls")
   await Bun.write(trace, "")
+  if (!withResect) {
+    // A developer's global installation must not leak into the missing-tool case.
+    env.PATH = cwd
+    for (const name of ["sh", "git", "cat"]) await $`ln -s ${Bun.which(name)!} ${join(cwd, name)}`
+  }
   for (const name of ["bun", "bunx", "resect", "timeout"]) {
+    if (!withResect && name === "resect") continue
     const file = join(cwd, name)
     await Bun.write(
       file,
@@ -88,6 +95,49 @@ describe("Git pre-commit", () => {
       "bun <run> <index.ts> <dispatch> <preCommit>",
       restart,
     ])
+  })
+
+  test("skips an absent resect and continues the remaining checks", async () => {
+    const repo = await fixture([], { withResect: false })
+    const result = await repo.hook("pre-commit")
+    expect(result.exitCode, result.stderr).toBe(0)
+    expect(result.stderr).toBe("")
+    expect(result.calls).toEqual([
+      "bun <run> <index.ts> <memory> <--strict>",
+      "bun <run> <index.ts> <dispatch> <preCommit>",
+      restart,
+    ])
+  })
+
+  test("a broken resect launcher blocks the commit with repair advice", async () => {
+    const repo = await fixture()
+    await Bun.write(
+      join(repo.cwd, "resect"),
+      `#!/bin/sh\nexec "${process.execPath}" ./missing/resect.js\n`
+    )
+    const result = await repo.hook("pre-commit")
+    expect(result.exitCode).toBe(1)
+    expect(result.stderr).toContain("missing/resect.js")
+    expect(result.stderr).toContain("resect could not start")
+    expect(result.stderr).toContain(join(repo.cwd, "resect"))
+    expect(result.stderr).toContain("pnpm add -g @mherod/resect")
+    expect(result.calls).toEqual([])
+  })
+
+  test("strict similarity findings block the commit without launcher advice", async () => {
+    const repo = await fixture()
+    await Bun.write(
+      join(repo.cwd, "resect"),
+      `#!/bin/sh
+if [ "$1" = --version ]; then echo "resect v1"; exit 0; fi
+echo "Similar declarations found" >&2
+exit 1
+`
+    )
+    const result = await repo.hook("pre-commit")
+    expect(result.exitCode).toBe(1)
+    expect(result.stderr).toBe("Similar declarations found\n")
+    expect(result.calls).toEqual([])
   })
 
   test.each(["tsx", "js", "jsx", "cjs", "mjs", "json"])(

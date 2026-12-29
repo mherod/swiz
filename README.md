@@ -32,6 +32,8 @@ Older Git clients with a managed hook path report that installation was skipped.
 - **Commit-msg** passes the message file to Swiz before running commitlint.
 - **Pre-push** reads the outgoing refs and runs the affected tests. An unknown base triggers the broader test selection. Use `swiz push-ci` for a push that waits for CI.
 
+The pre-commit hook skips the similarity check only when `resect` is missing from `PATH`. If `resect` finds similar declarations or fails to start, the commit stops. For a broken launcher, follow the repair instructions printed with its path and verify `resect --version` before retrying.
+
 ## How It Works
 
 Every agent exposes hook events at key moments in the loop. swiz intercepts those moments:

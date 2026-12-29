@@ -130,8 +130,16 @@ pre_commit() {
     bun scripts/check-disk-space.ts
     bun run typecheck
   fi
-  if command -v resect >/dev/null 2>&1; then
-    resect similar . --threshold=0.94 --strict --skip-same-file --same-name-only --min-lines=8
+  if resect_path=$(command -v resect 2>/dev/null); then
+    "$resect_path" similar . --threshold=0.94 --strict --skip-same-file --same-name-only --min-lines=8 || {
+      status=$?
+      # A broken launcher and a strict similarity finding can both exit 1.
+      if ! "$resect_path" --version >/dev/null 2>&1; then
+        printf 'Commit blocked because resect could not start (%s).\n' "$resect_path" >&2
+        printf '%s\n' 'Restore the linked checkout or run `pnpm add -g @mherod/resect` to repair the global link.' >&2
+      fi
+      return "$status"
+    }
   fi
   swiz memory --strict
   dispatch preCommit
