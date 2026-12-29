@@ -151,6 +151,8 @@ describe("get-test-scope import discovery", () => {
   })
 
   test.each([
+    "package.json",
+    "bun.lock",
     "scripts/run-test-batches.ts",
     "bunfig.toml",
     "src/utils/test-preload.ts",
@@ -425,6 +427,34 @@ describe("get-test-scope diff mode", () => {
       expect(result.status, result.stderr).toBe(0)
       expect(result.stdout.trim().split(/\s+/).sort()).toEqual(tests)
     }
+  })
+
+  test("a lockfile-only diff runs the full CI suite and the broad pre-push selection", async () => {
+    const dir = await tmp.create()
+    const scanner = "src/utils/source-write-detection.test.ts"
+    const hook = "hooks/pretooluse-scripted-source-edits.test.ts"
+    for (const file of [scanner, hook, "src/ordinary.test.ts", "src/commands/daemon.test.ts"]) {
+      await Bun.write(join(dir, file), "")
+    }
+    await Bun.write(join(dir, "bun.lock"), "before")
+    expect(git(["init", "-q"], dir).status).toBe(0)
+    expect(git(["add", "."], dir).status).toBe(0)
+    expect(git(["commit", "-m", "baseline"], dir).status).toBe(0)
+    const base = git(["rev-parse", "HEAD"], dir).stdout.trim()
+    await Bun.write(join(dir, "bun.lock"), "after")
+    expect(git(["commit", "-am", "update dependency"], dir).status).toBe(0)
+    const head = git(["rev-parse", "HEAD"], dir).stdout.trim()
+    const env = { ...process.env, HOME: dir, CI_BASE: base }
+    const ci = spawnSync(process.execPath, [SCOPE_SCRIPT], { cwd: dir, env })
+    expect(ci.status, ci.stderr).toBe(0)
+    expect(ci.stdout).toBe("")
+    const push = spawnSync(process.execPath, [SCOPE_SCRIPT, "--pre-push"], {
+      cwd: dir,
+      env,
+      input: `refs/heads/main ${head} refs/heads/main ${base}\n`,
+    })
+    expect(push.status, push.stderr).toBe(0)
+    expect(push.stdout.split("\n")).toEqual([hook, "src/ordinary.test.ts", scanner])
   })
 
   test("a docs-only diff emits no-tests-affected without args (CI path)", () => {

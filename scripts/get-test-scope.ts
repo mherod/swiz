@@ -254,8 +254,11 @@ if (args.includes("--excluded")) {
   process.exit(0)
 }
 
-// Runner and preload changes affect every file, even when they have a sibling unit test.
+// Dependencies, the runner and preloads can affect any suite, including
+// runtime imports such as the TypeScript parser used by scripted edit detection.
 const suiteInfrastructure = new Set([
+  "package.json",
+  "bun.lock",
   "scripts/run-test-batches.ts",
   "bunfig.toml",
   "src/utils/test-preload.ts",
@@ -297,7 +300,6 @@ if (prePush) {
   // A changed-file list we actually computed — whether it arrived as args
   // (explicit selection) or from the diff (CI) — that maps to zero tests is a real
   // "nothing to run" answer, not an unknown scope. Gating this on args
-  // alone left CI unable to ever reach it, so every docs-only and
-  // deps-only change fell through to the flaky full run (#680).
+  // alone made docs-only changes fall through to the full run (#680).
   process.stdout.write("no-tests-affected")
 }
