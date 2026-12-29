@@ -18,10 +18,22 @@ export function discoverTestFiles(cwd: string): string[] {
     .map((path) => resolve(cwd, path))
 }
 
+/**
+ * A push can carry Git settings for one command, such as the account to sign in with. The pre-push
+ * hook inherits them, but tests use a fake account and must not see the real one.
+ */
+function testEnvironment(): Record<string, string | undefined> {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !/^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+)$/.test(name)
+    )
+  )
+}
+
 async function runBunTest(file: string, timeoutMs: number): Promise<number> {
   const proc = Bun.spawn(
     [process.execPath, "test", "--reporter=dots", `--timeout=${timeoutMs}`, file],
-    { stdin: "inherit", stdout: "pipe", stderr: "pipe" }
+    { env: testEnvironment(), stdin: "inherit", stdout: "pipe", stderr: "pipe" }
   )
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),

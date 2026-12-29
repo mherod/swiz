@@ -137,3 +137,33 @@ test("selected files run in distinct processes and retain the configured timeout
   )
   expect(await runTestSuite(["--timeout=20", slow])).not.toBe(0)
 })
+
+test("keeps the Git settings of a push out of the test files", async () => {
+  const home = await mkdtemp(join(tmpdir(), "swiz-test-git-settings-"))
+  homes.push(home)
+  const file = join(home, "settings.test.ts")
+  const seen = join(home, "seen.json")
+  await Bun.write(
+    file,
+    `import { test } from "bun:test"; test("settings", async () => { await Bun.write(${JSON.stringify(seen)}, JSON.stringify(Object.keys(process.env))); });`
+  )
+  const push = {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "credential.https://github.com.username",
+    GIT_CONFIG_VALUE_0: "someone-else",
+    SWIZ_TEST_KEPT: "1",
+  }
+  const original = Object.keys(push).map((name) => [name, process.env[name]] as const)
+  Object.assign(process.env, push)
+  try {
+    expect(await runTestSuite([file])).toBe(0)
+  } finally {
+    for (const [name, value] of original) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  }
+  const names: string[] = await Bun.file(seen).json()
+  expect(names).toContain("SWIZ_TEST_KEPT")
+  expect(names.filter((name) => /^GIT_CONFIG_(COUNT|KEY|VALUE)/.test(name))).toEqual([])
+})
