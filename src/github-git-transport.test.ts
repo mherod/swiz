@@ -16,7 +16,12 @@ import {
   isGitPushCommand,
   isGitPushDeletion,
 } from "./utils/shell-patterns.ts"
-import { makeTempGitRepo, useTempDir } from "./utils/test-utils.ts"
+import {
+  acquireEnvLock,
+  makeTempGitRepo,
+  releaseEnvLockFn,
+  useTempDir,
+} from "./utils/test-utils.ts"
 
 const temporary = useTempDir("swiz-git-transport-")
 const https = "https://github.com/example-org/fixture.git"
@@ -322,10 +327,29 @@ test("HTTPS credentials are supplied only for the verified account Git requested
     },
   })
   const request = "protocol=https\nhost=github.com\n"
-  expect(await githubCredential("get", `${request}username=another\n\n`)).toBe("quit=true\n\n")
   const verified = "username=fixture\npassword=synthetic-fixture-value\n\n"
-  expect(await githubCredential("get", `${request}username=FiXtUrE\n\n`)).toBe(verified)
-  expect(await githubCredential("get", `${request}\n`)).toBe(verified)
+  // Git can omit the path. Resolve it from the fixture, never the developer's checkout.
+  await acquireEnvLock()
+  const original = process.cwd()
+  try {
+    process.chdir(cwd)
+    expect(await githubCredential("get", `${request}\n`)).toBe("quit=true\n\n")
+    expect(lookup).not.toHaveBeenCalled()
+
+    await git("remote", "set-url", "origin", https)
+    expect(await githubCredential("get", `${request}username=another\n\n`)).toBe("quit=true\n\n")
+    expect(await githubCredential("get", `${request}username=FiXtUrE\n\n`)).toBe(verified)
+    expect(await githubCredential("get", `${request}\n`)).toBe(verified)
+    expect(lookup).toHaveBeenCalledWith([], expect.objectContaining({ remote: https }))
+
+    lookup.mockClear()
+    await git("remote", "add", "fork", "https://github.com/other/fixture.git")
+    expect(await githubCredential("get", `${request}\n`)).toBe("quit=true\n\n")
+    expect(lookup).not.toHaveBeenCalled()
+  } finally {
+    process.chdir(original)
+    releaseEnvLockFn()
+  }
 })
 
 test("Git's effective push URLs retain transport checks and enrolled verification for any owner", async () => {
