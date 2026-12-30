@@ -1,6 +1,6 @@
 # Swiz hooks
 
-Paths are relative to the repository root. See the [repository guide](../AGENTS.md) for delivery and test selection.
+Paths are relative to the repository root. See the [delivery and test guide](../scripts/AGENTS.md) for commits, pushes and test selection.
 
 ## Hook System
 

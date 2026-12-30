@@ -1,6 +1,6 @@
 # Swiz source
 
-Paths are relative to the repository root. Follow the [repository guide](../AGENTS.md) for delivery and issue closure.
+Paths are relative to the repository root. Follow the [repository guide](../AGENTS.md) for issue closure and the [delivery and test guide](../scripts/AGENTS.md) for commits, pushes and tests.
 
 ## Daemon
 
@@ -18,6 +18,14 @@ Paths are relative to the repository root. Follow the [repository guide](../AGEN
 - Prefer `gh api repos/{owner}/{repo}/...` for repository reads when GraphQL limits affect `gh issue view` or `gh pr list`. Never PATCH an issue closed to sidestep evidence checks.
 - Keep the two-minute fetch in `src/commands/daemon/project-lifecycle.ts` independent of auto-pull. In `src/commands/daemon/git-sync.ts`, require trusted project opt-in (`swiz settings enable auto-pull --project`), a fresh upstream tip and a clean, unlocked checkout with no operation in progress. Recheck the branch, ancestry and opt-in before `--ff-only`. Test dirty, diverged and disabled projects.
 - Measure the client, daemon, strategy, hook and local fallback against one deadline. Bound cleanup within the remaining time. Reserving all five seconds of a five-second inline budget yields `No execution time remains`. Test delayed daemon failure and cancellation.
+
+## Task storage
+
+- Use `createDefaultTaskStore()` in `src/task-roots.ts` via `getTaskRoots()` in `src/provider-adapters.ts`. Native tasks use the session ID. `src/commands/mcp.ts` uses `projectKeyFromCwd(cwd)`. Use `readTasksAcrossStores(sessionId, projectKeyFromCwd(cwd), tasksDir)` for counts and gates as in `hooks/stop-completion-auditor/context.ts`. Bare `readTasks` can miss the MCP queue.
+- Keep `readSessionTasks()` in `src/tasks/task-recovery.ts` for session recovery. Merge caches with `mergeTaskStoresByRecency`. `TaskStateCache` watches the project-key directory directly.
+- In hooks create tasks via `createTaskInProcess()` in `src/tasks/task-service.ts` or `createSessionTask()` in `src/utils/session-task-io.ts`.
+- Stop hooks inject session tasks from `~/.claude/tasks/<session_id>/`; format `IN PROGRESS` before `COMPLETED`.
+- **DO**: Use `mergeActionPlanIntoTasks(planSteps, sessionId, cwd)` in hooks that build action plans — auto-creates tasks before blocking. Call before `blockStop`/`denyPreToolUse` since those call `process.exit(0)`.
 
 ## Settings Configuration
 
