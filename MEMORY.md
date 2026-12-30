@@ -1,49 +1,35 @@
-# MEMORY.md
+# Swiz repository memory
 
-Prescriptive workflow rules for this repository (complements `CLAUDE.md`).
-
-**Stop-hook triad (verbatim mapping):** **(1)** “Wait for CI to complete, then check results” (including `task #unkn-1`) → § steps **1–2** below; **(2)** “If the work is already done, use TaskUpdate…” → § step **3** + evidence prefixes; **(3)** “If the work is still needed…” → ship or task work before stop. **DO** run **(1)–(3)** right after push, not only when this banner appears.
-
-**DO** (workflow enforcement): If a hook (e.g. `stop-ship-checklist`) presents a **Single action plan**, you MUST follow all steps in the listed order (e.g. commit, push, update-memory) before attempting to stop again. Treat this structured sequence as a mandatory gate for session closure. **DON'T** skip steps or rearrange the plan unless the hook explicitly allows it.
-
-**DO (proactive habit):** Treat **push → poll CI for that SHA → read `conclusion`/jobs → reconcile or complete tasks** as one chained routine—same three steps the banner lists—so “finish session” never means “push and walk away.” **DON'T** treat CI wait + task closure as a separate phase you’ll “do before stop”; do them **with** the push while context is fresh.
-
-**DO** (for **Cause to capture** / **update-memory** when a hook reports _missing or unstructured workflow behavior_ and the three “tasks need your attention” lines): treat that text as an order to run § **Git and session closure** + § **Stop hook** numbered steps **1–3** immediately—same sequence as a proactive post-push close. **DON'T** treat **`task #unkn-1`** or an informal cause line as permission to skip CI polling, **`gh run view` job JSON**, or **TaskUpdate** / task evidence.
-
-**DO**: If a hook detects missing or unstructured workflow behavior (e.g., "There are tasks that need your attention before we can finish the session"), immediately reconcile all open tasks in the current session. If the work is already done, use `write_todos` or `swiz tasks complete` to mark each task as completed. If work is still needed, complete it before attempting to stop again. **DON'T** ignore task-related blocks or bypass them without providing the required completion evidence.
-
-**At-a-glance (standard workflow before stop—same as the hook’s “tasks need your attention” list):** after a trunk push, **(1)** wait until **the main CI workflow** for that SHA shows **`status: completed`**, then **read** **`conclusion`** and job JSON; **(2)** if the work is already done, **TaskUpdate** / `swiz tasks complete` every open session task; **(3)** if not, finish the work before stop. **Order:** complete **(1)** (CI verified for that commit) before treating **(2)** as satisfied—do not mark tasks complete while CI for the pushed SHA is unknown, queued, or red. **`task #unkn-1` does not waive (1)–(3).** **DO** run **(1)–(3) in the same closing sequence as push** (poll CI and reconcile tasks before attempting stop), not only after a hook blocks—so stop rarely replays this banner. **DON’T** trust the first row of `gh run list --commit "$SHA"` alone: the same SHA can have **Dependabot** / security PR-update runs first; pick the run whose **`displayTitle`** matches your pushed commit subject (or exclude titles like `npm_and_yarn` / `Update #`) before `gh run watch` / `gh run view`. Details below.
+[AGENTS.md](AGENTS.md) is the shared guide. Each `CLAUDE.md` points to its sibling. The links below identify the rule or implementation that answers each question.
 
 ## Git and session closure
 
-- **DO**: After finishing a coding task, stage all intended paths (`git add` on modified and new files), run `bun run typecheck` and `bun run lint` (or the scoped tests you touched), then commit with Conventional Commits (`<type>(<scope>): <summary>`, summary under ~50 characters; types: `feat`, `fix`, `refactor`, `docs`, `style`, `test`, `chore`).
-- **DO**: Before treating the session as done or answering “finished”, run `git status` and ensure a clean working tree on `main` (or your intended branch)—no unstaged edits and no untracked directories left from the task.
-- **DO**: Push to `origin main` after commit when work should land remotely: `git log origin/main..HEAD --oneline`, then `git push origin main` (use `swiz push-wait` / project push flow when cooldown or hooks apply).
-- **DO**: Treat **CI verification and native-task closure as part of the same workflow block as push**, not only when a stop hook lists “wait for CI” / “mark tasks completed”—this is the **proactive** version of the same **three** obligations the hook states: **(1) wait for CI to complete, then check results** for the pushed commit; **(2) if the work is already done**, **TaskUpdate** / `swiz tasks complete` each current-session task; **(3) if the work is still needed**, complete it before treating the session as done. Commands: right after `git push origin main`, run `SHA=$(git rev-parse HEAD)`, `gh run list --repo mherod/swiz --commit "$SHA" --limit 15 --json databaseId,status,conclusion,displayTitle`, **pick the CI row** (title matches `git log -1 --oneline`, not Dependabot `npm_and_yarn` / `Update #`), then `gh run view <databaseId> --repo mherod/swiz --json conclusion,status,jobs` (and `gh run view <id> --log-failed` on non-success). Use evidence prefixes **`commit:`**, **`test:`**, **`file:`**, or **`note:`** only on `swiz tasks complete` ([swiz#300](https://github.com/mherod/swiz/issues/300)).
-- **DON'T**: Report the session as finished, hand off, or invoke **stop** immediately after a successful push without at least one CI poll for that `SHA` plus task reconciliation—same bar as the stop-hook “tasks needing attention” triad, **including when the hook shows `task #unkn-1`** (unstable id does not waive CI or tasks).
-- **DON'T**: Stop or declare the task complete while `git status` still shows modified or untracked files from that task—stop hooks and collaboration checks expect committed (and usually pushed) work.
-- **DO**: When stop (or another hook) surfaces **uncommitted changes** or a requirement to commit/push, treat that as a hard gate: run `git status`, stage every path from the task (`git add` including new files under `src/dispatch/` or elsewhere), run `bun run typecheck` and scoped or full `bun test`, commit with Conventional Commits, run `git log origin/main..HEAD --oneline`, push with `git push origin main` (or `swiz push-wait` / `/push` flow when the repo uses it), then resume—hooks encode trunk hygiene; ignoring the signal leaves the tree dirty and blocks a clean stop.
+- [Delivery sequence](AGENTS.md#delivery-sequence) covers commit ownership, signature checks, the permitted destination, remote parity and CI for the pushed SHA.
+- [Recovery and completion](AGENTS.md#recovery-and-completion) covers interrupted pushes, timeouts, cancelled runs and the ordered stop checklist.
+- [Test selection](AGENTS.md#test-selection-and-verification) explains the differences between Git’s pre-push input and [the CI workflow](.github/workflows/ci.yml).
 
 ## Stop hook: CI + native tasks (hard gate)
 
-When stop reports **tasks needing attention** (e.g. “wait for CI”, “mark tasks completed”), run this sequence before attempting stop again—**DON'T** dismiss the block or repeat stop unchanged.
+| Stop message                                   | Where to check                                                                                                  |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| “Wait for CI to complete, then check results”  | [Delivery steps 8–9](AGENTS.md#delivery-sequence) apply even for `task #unkn-1`.                                |
+| “If the work is already done, use TaskUpdate…” | [Completion evidence](AGENTS.md#tasks) and [the task store](AGENTS.md#task-storage) cover native and MCP tasks. |
+| “If the work is still needed…”                 | [Issue acceptance](AGENTS.md#issues) and [delivery](AGENTS.md#commit-and-push) cover unfinished work.           |
 
-- **DON'T**: Ignore the banner **“There are tasks that need your attention before we can finish the session”** or **“missing or unstructured workflow behavior”** from a hook—same contract as steps **1–3** below: wait for CI and **check results**, **TaskUpdate** / `swiz tasks complete` when work is already done, otherwise **complete remaining work** before stop.
-- **DO**: Treat the stop-hook’s default triad as the minimum bar: **(1)** wait for CI on the relevant commit and **read** `conclusion` / job JSON (not only `gh run watch`), **(2)** if implementation is done, **TaskUpdate** / `swiz tasks complete` every open session task with valid evidence, **(3)** if not done, ship or task the remaining work—then retry stop.
-- **DON'T**: Skip the checklist because a line shows **`task #unkn-1`** (or similar)—that usually means the hook could not bind a stable task id; CI + task hygiene still apply.
-- **DO**: Map the hook’s literal lines to this section: **“Wait for CI to complete, then check results”** → steps **1–2**; **“use TaskUpdate to mark each current-session task as completed”** → step **3** when work is already done; **“If the work is still needed, complete it before stopping”** → step **3**’s **in_progress** / **pending** path until shipped.
+Set `RUN_ID` to the verified CI run ID. This query keeps all jobs visible.
 
-1. **CI for your SHA** — After push: `git fetch origin main`, `SHA=$(git rev-parse origin/main)`, `gh run list --repo mherod/swiz --commit "$SHA" --limit 15 --json databaseId,status,conclusion,displayTitle`, then **choose the CI workflow run** (same commit message as `git log -1 --oneline` / not a Dependabot `npm_and_yarn … Update #…` title), then `gh run watch <databaseId> --repo mherod/swiz --exit-status` (or `swiz ci-wait $SHA --timeout 600`). If the run is **`cancelled`** on a long Test step, check `.github/workflows/ci.yml` `timeout-minutes` on the `ci` job versus full `bun test --concurrent` duration. **“Wait for CI to complete, then check results”** means: poll `gh run view <id> --json status,conclusion` until **`status`** is **`completed`** (not only `in_progress`), then read **`conclusion`** and full job JSON with `gh run view <id> --json conclusion,status,jobs`—**DON'T** treat **`gh run watch`** alone as “checked results”. On non-success, use **`--log-failed`** (step 2).
-2. **Read results** — On failure: `gh run view <id> --log-failed`; fix, commit, push, and re-check CI for the new `HEAD`.
-3. **Native tasks** — If work is already shipped, use **TaskUpdate** / `swiz tasks complete` so every current-session task is **`completed`** with accepted evidence (`commit:`, `test:`, `file:`, `note:`—only those prefixes are accepted by `swiz tasks complete`; use `note:` for CI-green confirmation if no test artifact applies). If work remains, keep or create **`in_progress`** / **`pending`** tasks and finish the implementation before stop.
+```sh
+gh run view "$RUN_ID" --json conclusion,status,jobs --jq '{conclusion,status,jobs:[.jobs[]|{name,conclusion,status}]}'
+```
 
-- **DON’T**: Treat **”pushed”** or **”pre-push passed locally”** as session-complete while `origin/main`’s latest run for that commit is missing, `in_progress`, **`cancelled`**, or **`failure`**.
-- **DON’T**: Describe CI state as “waiting for CI”, “monitoring CI”, or “CI is in progress” in EOD summaries or stop content — stop hooks treat passive-waiting language as inventing external dependencies. Run `gh run view <id> --json conclusion,status,jobs` and report the actual `conclusion` value.
+[Issue #300](https://github.com/mherod/swiz/issues/300) records the historical `swiz tasks complete` evidence prefixes (`commit:`, `pr:`, `file:`, `test:`, `note:`). Current task updates use the [task tools](AGENTS.md#tasks).
 
 ## Hook edge cases
 
-- **DO**: When a `pretooluse-protect-sandbox` hook blocks a commit message containing `~/.claude/tasks/**`, write the message to `/tmp/swiz-commit-msg-<issue>.txt` and use `git commit -F /tmp/swiz-commit-msg-<issue>.txt`. The hook blocks the message string in the `-m` argument but not a file reference.
-- **DO**: Write project memory via the `/update-memory` skill — the memory directory (`~/.claude/projects/.../memory/`) is protected by a hook. Direct Bash access or Write tool calls to that path are blocked. The skill handles writes correctly.
-- **DO**: When labeling issues, invoke `/refine-issue <N>` first — both `gh issue edit --add-label` and `gh issue create --label` are blocked by `pretooluse-skill-invocation-gate` until `/refine-issue` has been used recently. Workaround for `gh issue create`: create the issue without `--label`, run `/refine-issue`, then add labels via `gh issue edit --add-label`.
-- **DO**: When a `gh issue create --body "..."` body mentions the tasks directory path (e.g., describing the block hook itself), the tasks-dir block hook pattern-matches the path string in the Bash command and blocks the call. Fix: write the body to `/tmp/issue-body.md` and pass `--body-file /tmp/issue-body.md` instead.
-- **DON'T**: Use the literal string `bun test` in any Bash command argument, including `rg`/`grep` exclusion patterns (e.g., `rg -v "bun test"`). The pretooluse hook pattern-matches the entire command string; `bun test` in a filter argument triggers the same block as running it directly. Use `bun.test` or `buntest` as the exclusion text instead.
+- [Hook development](hooks/AGENTS.md) covers dispatch, payloads, side effects, GitHub throttling and stop feedback.
+- [Source conventions](src/AGENTS.md) cover daemon verification, settings, GitHub identity, guardian decisions and conversion tests.
+- [Issue handling](AGENTS.md#issues) covers label gates, body files and completion evidence. [Commit instructions](AGENTS.md#delivery-sequence) cover literal paths in messages.
+
+## Local context
+
+[Project memory](AGENTS.md#project-memory) describes the boundary between shared rules and local evidence. When present, `.swiz/memory/MEMORY.md` is the checkout-local index selected by [resolveProjectMemory()](src/project-memory.ts).
