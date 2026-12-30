@@ -216,7 +216,8 @@ function rewriteBodyToolNames(
     const mapped = remapFn(sourceName)
     if (mapped === sourceName) continue
     const escaped = sourceName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-    result = result.replace(new RegExp(`\\b${escaped}\\b`, "g"), mapped)
+    // A hyphen joins prose like "Read-only" or "pre-Edit" into a single word.
+    result = result.replace(new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`, "g"), mapped)
   }
   return result
 }
