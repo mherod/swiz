@@ -1,5 +1,18 @@
 import { describe, expect, test } from "bun:test"
-import { substitutionBodies, substitutionBodiesWithHeredocs } from "./shell-substitutions.ts"
+import {
+  substitutionBodies,
+  substitutionBodiesWithHeredocs,
+  substitutionSpans,
+} from "./shell-substitutions.ts"
+
+test("substitution spans exclude delimiters and distinguish repeated text", () => {
+  const command = 'echo "run a" "$(run a)" $(run a) `run a`'
+  expect(substitutionSpans(command)).toEqual([
+    { value: "run a", start: 16, end: 21 },
+    { value: "run a", start: 26, end: 31 },
+    { value: "run a", start: 34, end: 39 },
+  ])
+})
 
 describe("substitutionBodies", () => {
   test.each([

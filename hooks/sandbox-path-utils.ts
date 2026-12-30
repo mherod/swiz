@@ -12,6 +12,7 @@ import {
   tokenizeShellSegment,
   tokenizeShellSegmentWithSpans,
 } from "../src/utils/shell-patterns.ts"
+import { substitutionSpans } from "../src/utils/shell-substitutions.ts"
 
 const SAFE_READ_ONLY_COMMANDS = new Set([
   "cat",
@@ -135,19 +136,37 @@ function runsGh([program = "", script = "-", command]: string[]): boolean {
   return SCRIPT_SHELLS.has(program) && !script.startsWith("-") && command === "gh"
 }
 
+/** A redirect or a word that can expand to multiple arguments invalidates positional lookup. */
+function isSingleBindingWord(segment: string, word: ShellTokenSpan | undefined): boolean {
+  if (!word) return false
+  const raw = segment.slice(word.start, word.end)
+  return LITERAL_SHELL_WORD_RE.test(raw) || /^"\$(?:\w+|\{\w+\})"$/.test(raw)
+}
+
 /** Locate jq programs passed to `gh` or to `jq` itself. */
-function jqFilterSpans(spans: ShellTokenSpan[]): ShellTokenSpan[] {
+function jqFilterSpans(segment: string, spans: ShellTokenSpan[]): ShellTokenSpan[] {
   const words = spans.slice(commandTokenIndex(spans.map(({ value }) => value)))
   const tokens = words.map(({ value }) => value)
   if (runsGh(tokens)) return flagValueSpans(words, 1, GH_FILTER_FLAGS)
   if (tokens[0] !== "jq") return []
-  const filter = words.slice(1).find(({ value }) => !JQ_VALUELESS_OPTION_RE.test(value))
-  return filter && !filter.value.startsWith("-") ? [filter] : []
+  for (let index = 1; index < words.length; index++) {
+    const word = words[index]!
+    if (JQ_VALUELESS_OPTION_RE.test(word.value)) continue
+    if (word.value === "--arg" || word.value === "--argjson") {
+      if (!isSingleBindingWord(segment, words[index + 1])) return []
+      if (!isSingleBindingWord(segment, words[index + 2])) return []
+      // Step over the name and value without masking either operand.
+      index += 2
+      continue
+    }
+    return word.value.startsWith("-") ? [] : [word]
+  }
+  return []
 }
 
 function maskLiteralJqSegment(segment: string): string {
   const spans = tokenizeShellSegmentWithSpans(segment)
-  const literal = jqFilterSpans(spans).filter(
+  const literal = jqFilterSpans(segment, spans).filter(
     ({ value, start, end }) =>
       LITERAL_SHELL_WORD_RE.test(segment.slice(start, end)) &&
       !JQ_FILE_ACCESS_RE.test(value.replace(/^--?[a-z]+=/, ""))
@@ -182,7 +201,19 @@ export function maskLiteralIssueTextArguments(command: string): string {
  * load modules, and every other word in the command, are still inspected.
  */
 export function maskLiteralJqFilters(command: string): string {
-  return maskSegments(command, maskLiteralJqSegment)
+  // Parse each substitution in its own shell context. An outer quote can hide
+  // its pipeline, and the closing parenthesis is not part of the jq program.
+  const bodies = /\b(?:jq|gh)\b/.test(command) ? substitutionSpans(command) : []
+  const chunks: string[] = []
+  let cursor = 0
+  for (const { start, end, value } of bodies) {
+    // Decoded backticks may no longer map directly onto the original text.
+    if (value.length !== end - start) continue
+    chunks.push(command.slice(cursor, start), maskLiteralJqFilters(value))
+    cursor = end
+  }
+  chunks.push(command.slice(cursor))
+  return maskSegments(chunks.join(""), maskLiteralJqSegment)
 }
 
 /**

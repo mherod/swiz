@@ -219,6 +219,32 @@ describe("pretooluse-protect-sandbox (shell commands)", () => {
   describe("jq filter text", () => {
     const FILTER = `'.[] | "\\(.number) \\([.files[].path] | join(","))"'`
     const ASSIGN = 'D="${CLAUDE_SKILLS_ROOT:-$HOME/.claude/skills}/scripts/github-delivery.sh"'
+    const STATUS = 'case "$STATUS" in *"..."*) echo tracked ;; esac'
+    const SNAPSHOT = `jq -er --arg sha "$COMMIT" '
+      select(all(.[]; .status == "completed"))
+      | [$sha, (.[] | .updatedAt)] | join(",")'`
+
+    test.each([
+      ["a string binding", SNAPSHOT],
+      ["a literal and a braced variable", `jq --arg ref main --arg sha "\${COMMIT}" ${FILTER}`],
+      ["mixed bindings", `jq --argjson prior "$PRIOR" -r --arg sha "$COMMIT" ${FILTER}`],
+      ["an adjacent closing parenthesis", `X=$(cat runs.json | jq -r ${FILTER})`],
+      ["the verification pipeline", `X=$(printf '%s' "$RUNS" | ${SNAPSHOT}) || X=""`],
+      ["a quoted substitution", `X="$(${SNAPSHOT})"`],
+      ["nested substitutions", `echo "$(echo "$(${SNAPSHOT})")"`],
+    ])("keeps the git status pattern separate from jq in %s", async (_label, shell) => {
+      const result = await runPinnedHomeBashHook(`${ASSIGN}\n${STATUS}\n${shell}`)
+      expect(result.decision).toBeUndefined()
+    })
+
+    test.each([
+      ["a redirect", "jq --arg name > .claude/tasks/result.json value '.'"],
+      ["an unquoted expansion", "jq --arg name $VALUES .claude/tasks/input.json"],
+    ])("still inspects task paths after %s in a binding", async (_label, shell) => {
+      const result = await runPinnedHomeBashHook(shell)
+      expect(result.decision).toBe("deny")
+      expect(result.stdout).toContain("Task file access is blocked")
+    })
 
     test.each([
       ["a skill helper", `${ASSIGN}; sh "$D" gh pr list --json number,files --jq ${FILTER}`],
@@ -244,6 +270,29 @@ describe("pretooluse-protect-sandbox (shell commands)", () => {
         "$HOME/.ssh/config",
       ],
       ["a file read by jq", `jq -r ${FILTER} $HOME/.ssh/config`, "$HOME/.ssh/config"],
+      ["a binding value", `jq --arg src "$HOME/.ssh/config" ${FILTER}`, "$HOME/.ssh/config"],
+      ["a bound filter's input", `${SNAPSHOT} $HOME/.ssh/config`, "$HOME/.ssh/config"],
+      ["a program file", `jq --arg sha "$COMMIT" -f $HOME/.ssh/config`, "$HOME/.ssh/config"],
+      [
+        "a command in a binding",
+        `jq --arg name "$(tee $HOME/.ssh/config)" ${FILTER}`,
+        "$HOME/.ssh/config",
+      ],
+      [
+        "a redirect after a substitution",
+        `echo "$(${SNAPSHOT})" > $HOME/.ssh/config`,
+        "$HOME/.ssh/config",
+      ],
+      [
+        "a path built beside a substitution",
+        `X=$(${SNAPSHOT}); bun -e 'join(homedir(), ".ssh/id_rsa")'`,
+        ".ssh/id_rsa",
+      ],
+      [
+        "a module in a bound filter",
+        `jq --argjson prior "$PRIOR" 'include "~/.ssh/x"; join(",")'`,
+        "~/.ssh/x",
+      ],
       [
         "a filter flag given to another program",
         `bun --jq 'join(homedir(), ".ssh/id_rsa")'`,

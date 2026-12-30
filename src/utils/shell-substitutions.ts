@@ -4,6 +4,7 @@
  */
 
 import { splitHeredocBodies } from "./shell-heredocs.ts"
+import type { ShellTokenSpan } from "./shell-patterns.ts"
 
 interface Scan {
   text: string
@@ -13,7 +14,7 @@ interface Scan {
   quoted: boolean
   comment: boolean
   depth: number
-  bodies: string[]
+  bodies: ShellTokenSpan[]
 }
 
 type Step = (scan: Scan, index: number) => number | null
@@ -45,7 +46,8 @@ const takeSubstitution: Step = ({ text, bodies }, index) => {
     { text: command, close: ")", quoted: false, comment: false, depth: 0, bodies: [] },
     0
   )
-  bodies.push(rest.slice(0, end))
+  const start = index + 2
+  bodies.push({ value: rest.slice(0, end), start, end: start + end })
   return index + 2 + end + 1
 }
 
@@ -53,7 +55,11 @@ const takeBackticks: Step = ({ text, bodies }, index) => {
   if (text[index] !== "`") return null
   const match = /^`((?:[^`\\]|\\[\s\S])*)`/.exec(text.slice(index))
   if (!match) return index + 1
-  bodies.push(match[1]!.replace(/\\([`\\$])/g, "$1"))
+  bodies.push({
+    value: match[1]!.replace(/\\([`\\$])/g, "$1"),
+    start: index + 1,
+    end: index + match[0].length - 1,
+  })
   return index + match[0].length
 }
 
@@ -107,10 +113,14 @@ function nextIndex(scan: Scan, index: number): number {
  * reach the ones nested inside it. Set `quoted` for text the shell expands without honouring
  * quotes, such as an unquoted heredoc body.
  */
-export function substitutionBodies(command: string, quoted = false): string[] {
-  const bodies: string[] = []
+export function substitutionSpans(command: string, quoted = false): ShellTokenSpan[] {
+  const bodies: ShellTokenSpan[] = []
   scanUntil({ text: command, close: null, quoted, comment: false, depth: 0, bodies }, 0)
-  return bodies.filter((body) => body.trim())
+  return bodies.filter(({ value }) => value.trim())
+}
+
+export function substitutionBodies(command: string, quoted = false): string[] {
+  return substitutionSpans(command, quoted).map(({ value }) => value)
 }
 
 /** Like `substitutionBodies`, but skips heredoc text that the shell does not expand. */
