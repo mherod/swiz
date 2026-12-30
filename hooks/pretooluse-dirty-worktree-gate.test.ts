@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtemp, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { DEFAULT_DIRTY_WORKTREE_THRESHOLD } from "../src/settings.ts"
-import { runHook as runHookScript } from "../src/utils/test-utils.ts"
+import { runHook as runHookScript, useTempDir } from "../src/utils/test-utils.ts"
 import { initGitRepo } from "./_test-git-init.ts"
+
+const tmp = useTempDir()
 
 async function createDirtyFiles(dir: string, count: number): Promise<void> {
   for (let i = 0; i < count; i++) {
@@ -15,7 +16,7 @@ async function createDirtyFiles(dir: string, count: number): Promise<void> {
 async function runHook(cwd: string) {
   // Use a separate temp dir for HOME to avoid bun/node cache files
   // polluting the git worktree (causes +1 untracked file on CI)
-  const fakeHome = await mkdtemp(join(tmpdir(), "swiz-dirty-gate-home-"))
+  const fakeHome = await tmp.create("swiz-dirty-gate-home-")
   return await runHookScript(
     "hooks/pretooluse-dirty-worktree-gate.ts",
     {
@@ -33,14 +34,14 @@ describe("pretooluse-dirty-worktree-gate", () => {
   })
 
   test("allows task update in non-git directory", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "swiz-dirty-gate-nongit-"))
+    const dir = await tmp.create("swiz-dirty-gate-nongit-")
     const result = await runHook(dir)
     // No output = silent allow
     expect(result.decision).toBeUndefined()
   })
 
   test("allows task update in clean git repo", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "swiz-dirty-gate-clean-"))
+    const dir = await tmp.create("swiz-dirty-gate-clean-")
     await initGitRepo(dir)
     const result = await runHook(dir)
     // Zero dirty files → silent allow (no output)
@@ -48,7 +49,7 @@ describe("pretooluse-dirty-worktree-gate", () => {
   })
 
   test("allows task update at threshold boundary (15 dirty files)", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "swiz-dirty-gate-boundary-"))
+    const dir = await tmp.create("swiz-dirty-gate-boundary-")
     await initGitRepo(dir)
     await createDirtyFiles(dir, 15)
     const result = await runHook(dir)
@@ -56,7 +57,7 @@ describe("pretooluse-dirty-worktree-gate", () => {
   })
 
   test("allows task update above threshold and emits dirty-worktree context", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "swiz-dirty-gate-over-"))
+    const dir = await tmp.create("swiz-dirty-gate-over-")
     await initGitRepo(dir)
     await createDirtyFiles(dir, 16)
     const result = await runHook(dir)
@@ -67,7 +68,7 @@ describe("pretooluse-dirty-worktree-gate", () => {
   })
 
   test("does not require a commit before task planning at 30 dirty files", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "swiz-dirty-gate-many-"))
+    const dir = await tmp.create("swiz-dirty-gate-many-")
     await initGitRepo(dir)
     await createDirtyFiles(dir, 30)
     const result = await runHook(dir)

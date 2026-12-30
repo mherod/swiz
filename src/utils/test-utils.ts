@@ -1,4 +1,5 @@
 import { afterAll } from "bun:test"
+import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -510,7 +511,7 @@ export async function runHook(
  */
 export async function createEnforcementProjectDir(makeDir: () => Promise<string>): Promise<string> {
   const dir = await makeDir()
-  await getGitClient().run(["init"], { cwd: dir })
+  await initTestGitRepo(dir)
   const claudeMd = join(dir, "CLAUDE.md")
   await writeFile(claudeMd, "# Guide\n")
   const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
@@ -711,6 +712,23 @@ export function makeWorkflowHookRunner(
 // ─── Git repo fixtures for stop-hook integration tests ──────────────────────
 
 /**
+ * The first index operation can start a detached Git monitor. Override an
+ * inherited core.fsmonitor in the fixture itself, including for subprocesses
+ * that use a different HOME or discard Git environment variables.
+ */
+export async function initTestGitRepo(dir: string, initialBranch?: string): Promise<void> {
+  if (!dir.trim() || existsSync(join(dir, ".git"))) {
+    throw new Error("A Git fixture requires a fresh directory")
+  }
+  const init = ["init", "-q"]
+  if (initialBranch) init.push("-b", initialBranch)
+  for (const args of [init, ["config", "--local", "core.fsmonitor", "false"]]) {
+    const result = await getGitClient().run(args, { cwd: dir })
+    if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`)
+  }
+}
+
+/**
  * Create a lightweight git-shaped project for workflow hook tests.
  *
  * The returned directory is not a real git repository. `makeWorkflowHookRunner`
@@ -751,7 +769,7 @@ export async function makeTempGitRepo(
 ): Promise<string> {
   const { suffix = "", seedCommits = 1 } = opts
   const dir = await tmp.create(`swiz-test-git${suffix}-`)
-  await runGit(dir, ["init"])
+  await initTestGitRepo(dir)
   await runGit(dir, ["config", "user.email", "test@example.com"])
   await runGit(dir, ["config", "user.name", "Test"])
   for (let i = 0; i < seedCommits; i++) {
@@ -787,7 +805,7 @@ export async function createTestRepo(
 ): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "swiz-test-repo-"))
   const run = (args: string[]) => getGitClient().runSync(args, { cwd: dir, env: process.env })
-  run(["init"])
+  await initTestGitRepo(dir)
   run(["config", "user.email", "test@example.com"])
   run(["config", "user.name", "Test User"])
   await writeFile(join(dir, "README.md"), "hello\n")

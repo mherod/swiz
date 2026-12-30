@@ -1,28 +1,31 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { mkdirSync, realpathSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { getGitClient } from "../src/git/client.ts"
 import { getIssueStore, resetIssueStore } from "../src/issue-store.ts"
 import { fileClaimProjectKey } from "../src/session-file-claims.ts"
+import { initTestGitRepo, useTempDir } from "../src/utils/test-utils.ts"
 import { evaluatePosttooluseReadClaims } from "./posttooluse-read-claims.ts"
 
 const SESSION = "session-reader"
 const PEER = "session-peer"
+const tmp = useTempDir("swiz-read-claims-")
 
 let repo: string
 
-function run(args: string[]): void {
-  const proc = Bun.spawnSync(["git", ...args], { cwd: repo, stdout: "ignore", stderr: "pipe" })
-  if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${proc.stderr.toString()}`)
+function run(args: string[]): string {
+  const result = getGitClient().runSync(args, { cwd: repo })
+  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`)
+  return result.stdout.trim()
 }
 
 beforeEach(async () => {
-  const base = join(tmpdir(), `swiz-read-claims-${crypto.randomUUID()}`)
+  const base = await tmp.create()
   mkdirSync(join(base, "repo"), { recursive: true })
   repo = realpathSync(join(base, "repo"))
   resetIssueStore()
   getIssueStore(join(base, "test.db"))
-  run(["init", "-q"])
+  await initTestGitRepo(repo)
   run(["config", "user.email", "test@example.invalid"])
   run(["config", "user.name", "Test"])
   run(["config", "commit.gpgsign", "false"])
@@ -73,8 +76,7 @@ describe("posttooluse-read-claims", () => {
     run(["add", "clean.ts"])
     await read("Read", { file_path: join(repo, "clean.ts") })
     expect(claims()).toEqual([])
-    const staged = Bun.spawnSync(["git", "diff", "--cached", "--name-only"], { cwd: repo })
-    expect(staged.stdout.toString().trim()).toBe("clean.ts")
+    expect(run(["diff", "--cached", "--name-only"])).toBe("clean.ts")
   })
 
   test("never claims a clean file", async () => {

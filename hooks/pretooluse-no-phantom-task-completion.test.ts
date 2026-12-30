@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { neutralAgentEnvOverrides, runHookInProcess } from "../src/utils/test-utils.ts"
+import { neutralAgentEnvOverrides, runHookInProcess, useTempDir } from "../src/utils/test-utils.ts"
 import { initGitRepo } from "./_test-git-init.ts"
+
+const tmp = useTempDir()
 
 async function writeTask(
   home: string,
@@ -68,8 +69,8 @@ function transcriptLine(toolName: string, toolInput: any): string {
 
 describe("pretooluse-no-phantom-task-completion", () => {
   test("allows completion if 2 other tasks are in_progress", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "swiz-phantom-gate-busy-"))
-    const home = await mkdtemp(join(tmpdir(), "swiz-phantom-gate-busy-home-"))
+    const dir = await tmp.create("swiz-phantom-gate-busy-")
+    const home = await tmp.create("swiz-phantom-gate-busy-home-")
     await initGitRepo(dir)
     const sessionId = "session-busy"
     const transcriptPath = join(dir, "transcript.jsonl")
@@ -89,8 +90,8 @@ describe("pretooluse-no-phantom-task-completion", () => {
   })
 
   test("allows completion if 2 other tasks are pending", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "swiz-phantom-gate-planned-"))
-    const home = await mkdtemp(join(tmpdir(), "swiz-phantom-gate-planned-home-"))
+    const dir = await tmp.create("swiz-phantom-gate-planned-")
+    const home = await tmp.create("swiz-phantom-gate-planned-home-")
     await initGitRepo(dir)
     const sessionId = "session-planned"
     const transcriptPath = join(dir, "transcript.jsonl")
@@ -110,8 +111,8 @@ describe("pretooluse-no-phantom-task-completion", () => {
   })
 
   test("blocks completion if only 1 other task is in_progress and no transcript evidence", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "swiz-phantom-gate-lonely-"))
-    const home = await mkdtemp(join(tmpdir(), "swiz-phantom-gate-lonely-home-"))
+    const dir = await tmp.create("swiz-phantom-gate-lonely-")
+    const home = await tmp.create("swiz-phantom-gate-lonely-home-")
     await initGitRepo(dir)
     const sessionId = "session-lonely"
     const transcriptPath = join(dir, "transcript.jsonl")
@@ -138,8 +139,8 @@ describe("pretooluse-no-phantom-task-completion", () => {
   })
 
   test("allows completion if only 1 other task is in_progress but transcript HAS work", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "swiz-phantom-gate-work-"))
-    const home = await mkdtemp(join(tmpdir(), "swiz-phantom-gate-work-home-"))
+    const dir = await tmp.create("swiz-phantom-gate-work-")
+    const home = await tmp.create("swiz-phantom-gate-work-home-")
     await initGitRepo(dir)
     const sessionId = "session-work"
     const transcriptPath = join(dir, "transcript.jsonl")

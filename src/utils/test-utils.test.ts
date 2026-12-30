@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test"
 import { readdir } from "node:fs/promises"
 import { join } from "node:path"
+import { getGitClient, withGitClient } from "../git/client.ts"
 import { getGlobalTaskStateCache, setGlobalTaskStateCache } from "../tasks/task-recovery.ts"
 import { readTaskStoreMeta, sessionStoreKey } from "../tasks/task-repository.ts"
 import { TaskStateCache } from "../tasks/task-state-cache.ts"
 import { testSandboxHome } from "./test-sandbox-home.ts"
 import {
   acquireEnvLock,
+  initTestGitRepo,
+  makeTempGitRepo,
   neutralAgentEnv,
   releaseEnvLockFn,
   runHookInProcess,
@@ -17,6 +20,40 @@ import {
 } from "./test-utils.ts"
 
 const taskHomes = useTempDir("swiz-task-fixtures-")
+
+test("temporary Git repos override an inherited file monitor before the first add", async () => {
+  const home = await taskHomes.create()
+  const config = join(home, ".gitconfig")
+  const settings = "[core]\n\tfsmonitor = true\n"
+  await Bun.write(config, settings)
+  const env = { HOME: home, XDG_CONFIG_HOME: home }
+  const client = getGitClient()
+  const cwd = await withGitClient(
+    {
+      run: (args, options) => client.run(args, { ...options, env }),
+      runSync: (args, options) => client.runSync(args, { ...options, env }),
+    },
+    () => makeTempGitRepo(taskHomes, { seedCommits: 0 })
+  )
+  const git = (...args: string[]) => client.run(args, { cwd, env })
+
+  expect((await git("config", "--global", "--get", "core.fsmonitor")).stdout.trim()).toBe("true")
+  expect((await git("config", "--get", "core.fsmonitor")).stdout.trim()).toBe("false")
+  await Bun.write(join(cwd, "file.txt"), "fixture\n")
+  expect((await git("add", "file.txt")).exitCode).toBe(0)
+  expect((await git("status", "--porcelain")).stdout.trim()).toBe("A  file.txt")
+  expect((await git("fsmonitor--daemon", "status")).exitCode).not.toBe(0)
+  expect(await Bun.file(config).text()).toBe(settings)
+})
+
+test("fixture setup refuses to change an existing checkout's monitor setting", async () => {
+  const cwd = await taskHomes.create()
+  const config = join(cwd, ".git", "config")
+  const settings = "[core]\n\tfsmonitor = true\n"
+  await Bun.write(config, settings)
+  await expect(initTestGitRepo(cwd)).rejects.toThrow("fresh directory")
+  expect(await Bun.file(config).text()).toBe(settings)
+})
 
 // #924: hook runs and direct task writers used the developer's real HOME, so fixture tasks
 // accumulated in the real ~/.claude/tasks.

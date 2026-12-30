@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { spawnSync as nodeSpawnSync, type SpawnSyncOptions } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { useTempDir } from "../src/utils/test-utils.ts"
+import { gitEnv } from "../src/git/client.ts"
+import { initTestGitRepo, useTempDir } from "../src/utils/test-utils.ts"
 
 /**
  * Behavioral tests for scripts/get-test-scope.ts.
@@ -256,6 +256,29 @@ describe("get-test-scope CI_BASE handling", () => {
   })
 })
 
+const fixtureDirs = useTempDir("swiz-scope-test-")
+
+async function createScopeRepo() {
+  const dir = await fixtureDirs.create()
+  await initTestGitRepo(dir)
+  return dir
+}
+
+function git(args: string[], cwd: string) {
+  const result = spawnSync("git", args, {
+    cwd,
+    env: {
+      ...gitEnv(),
+      GIT_AUTHOR_NAME: "test",
+      GIT_AUTHOR_EMAIL: "test@test.com",
+      GIT_COMMITTER_NAME: "test",
+      GIT_COMMITTER_EMAIL: "test@test.com",
+    },
+  })
+  expect(result.status, result.stderr).toBe(0)
+  return result.stdout.trim()
+}
+
 describe("get-test-scope parent-bundle lookup", () => {
   /**
    * Run the scope script from a controlled temp git repo so we can assert
@@ -270,30 +293,13 @@ describe("get-test-scope parent-bundle lookup", () => {
     const proc = spawnSync("bun", ["run", SCOPE_SCRIPT], {
       cwd: dir,
       encoding: "utf8",
-      env: { ...process.env, ...env },
+      env: { ...gitEnv(), ...env },
     })
     return { stdout: (proc.stdout ?? "").trim(), exitCode: proc.status ?? -1 }
   }
 
-  function git(args: string[], cwd: string) {
-    return spawnSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        GIT_AUTHOR_NAME: "test",
-        GIT_AUTHOR_EMAIL: "test@test.com",
-        GIT_COMMITTER_NAME: "test",
-        GIT_COMMITTER_EMAIL: "test@test.com",
-      },
-    })
-  }
-
-  function makeTempFixtureRepo(): { dir: string; baseCommit: string } {
-    const dir = join(
-      tmpdir(),
-      `swiz-scope-test-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    )
+  async function makeTempFixtureRepo() {
+    const dir = await createScopeRepo()
     mkdirSync(join(dir, "hooks", "my-bundle"), { recursive: true })
 
     // Seed files that must be present for readdirSync to find them
@@ -301,14 +307,10 @@ describe("get-test-scope parent-bundle lookup", () => {
     writeFileSync(join(dir, "hooks", "my-bundle.ts"), "// bundle entry\n")
     writeFileSync(join(dir, "hooks", "my-bundle", "helper.ts"), "// helper\n")
 
-    git(["init"], dir)
     git(["add", "."], dir)
     git(["commit", "--allow-empty-message", "-m", "init"], dir)
 
-    const baseCommit = spawnSync("git", ["rev-parse", "HEAD"], {
-      cwd: dir,
-      encoding: "utf8",
-    }).stdout.trim()
+    const baseCommit = git(["rev-parse", "HEAD"], dir)
 
     // Modify the nested file to create a diff against the base commit
     writeFileSync(join(dir, "hooks", "my-bundle", "helper.ts"), "// helper (modified)\n")
@@ -318,30 +320,23 @@ describe("get-test-scope parent-bundle lookup", () => {
     return { dir, baseCommit }
   }
 
-  test("hooks/<bundle>/<file>.ts returns hooks/<bundle>.test.ts (issue #547)", () => {
-    const { dir, baseCommit } = makeTempFixtureRepo()
+  test("hooks/<bundle>/<file>.ts returns hooks/<bundle>.test.ts (issue #547)", async () => {
+    const { dir, baseCommit } = await makeTempFixtureRepo()
     const result = runScopeScriptFromDir(dir, { CI_BASE: baseCommit })
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toContain("hooks/my-bundle.test.ts")
   })
 
-  test("a directly-edited SKIP_PATTERNS test still runs targeted (not filtered out)", () => {
+  test("a directly-edited SKIP_PATTERNS test still runs targeted (not filtered out)", async () => {
     // dispatch.test.ts matches a SKIP_PATTERNS entry ("commands/dispatch.test").
     // Editing it must still emit it as a targeted test — otherwise the scope is
     // empty and lefthook falls through to the flaky safe-subset broad run.
-    const dir = join(
-      tmpdir(),
-      `swiz-scope-test-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    )
+    const dir = await createScopeRepo()
     mkdirSync(join(dir, "src", "commands"), { recursive: true })
     writeFileSync(join(dir, "src", "commands", "dispatch.test.ts"), "// dispatch test\n")
-    git(["init"], dir)
     git(["add", "."], dir)
     git(["commit", "--allow-empty-message", "-m", "init"], dir)
-    const baseCommit = spawnSync("git", ["rev-parse", "HEAD"], {
-      cwd: dir,
-      encoding: "utf8",
-    }).stdout.trim()
+    const baseCommit = git(["rev-parse", "HEAD"], dir)
     writeFileSync(join(dir, "src", "commands", "dispatch.test.ts"), "// dispatch test (modified)\n")
     git(["add", "."], dir)
     git(["commit", "-m", "edit skip-listed test"], dir)
@@ -351,21 +346,14 @@ describe("get-test-scope parent-bundle lookup", () => {
     expect(result.stdout).toContain("src/commands/dispatch.test.ts")
   })
 
-  test("direct entry hooks/<bundle>.ts still returns hooks/<bundle>.test.ts", () => {
-    const dir = join(
-      tmpdir(),
-      `swiz-scope-test-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    )
+  test("direct entry hooks/<bundle>.ts still returns hooks/<bundle>.test.ts", async () => {
+    const dir = await createScopeRepo()
     mkdirSync(join(dir, "hooks"), { recursive: true })
     writeFileSync(join(dir, "hooks", "my-bundle.test.ts"), "// bundle test\n")
     writeFileSync(join(dir, "hooks", "my-bundle.ts"), "// bundle entry\n")
-    git(["init"], dir)
     git(["add", "."], dir)
     git(["commit", "--allow-empty-message", "-m", "init"], dir)
-    const baseCommit = spawnSync("git", ["rev-parse", "HEAD"], {
-      cwd: dir,
-      encoding: "utf8",
-    }).stdout.trim()
+    const baseCommit = git(["rev-parse", "HEAD"], dir)
     writeFileSync(join(dir, "hooks", "my-bundle.ts"), "// bundle entry (modified)\n")
     git(["add", "."], dir)
     git(["commit", "-m", "edit entry"], dir)
@@ -454,24 +442,8 @@ describe("get-test-scope argument passing", () => {
 })
 
 describe("get-test-scope diff mode", () => {
-  const tmp = useTempDir("swiz-scope-diff-")
-
-  function git(args: string[], cwd: string) {
-    return spawnSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        GIT_AUTHOR_NAME: "test",
-        GIT_AUTHOR_EMAIL: "test@test.com",
-        GIT_COMMITTER_NAME: "test",
-        GIT_COMMITTER_EMAIL: "test@test.com",
-      },
-    })
-  }
-
   test("CI and pre-push both find skill tests when only the sync resolver changes", async () => {
-    const dir = await tmp.create()
+    const dir = await createScopeRepo()
     const resolver = "src/utils/skill-sync-resolution.ts"
     await Bun.write(join(dir, resolver), "export const version = 1\n")
     await Bun.write(
@@ -481,18 +453,17 @@ describe("get-test-scope diff mode", () => {
     const tests = ["src/commands/skill-files.test.ts", "src/commands/skill.test.ts"]
     for (const file of tests) await Bun.write(join(dir, file), 'import "./skill.ts"')
     await Bun.write(join(dir, "src/commands/unrelated.test.ts"), "")
-    expect(git(["init", "-q"], dir).status).toBe(0)
-    expect(git(["add", "."], dir).status).toBe(0)
-    expect(git(["commit", "-m", "baseline"], dir).status).toBe(0)
-    const base = git(["rev-parse", "HEAD"], dir).stdout.trim()
+    git(["add", "."], dir)
+    git(["commit", "-m", "baseline"], dir)
+    const base = git(["rev-parse", "HEAD"], dir)
     await Bun.write(join(dir, resolver), "export const version = 2\n")
-    expect(git(["commit", "-am", "edit only the resolver"], dir).status).toBe(0)
-    expect(git(["diff", "--name-only", base, "HEAD"], dir).stdout.trim()).toBe(resolver)
+    git(["commit", "-am", "edit only the resolver"], dir)
+    expect(git(["diff", "--name-only", base, "HEAD"], dir)).toBe(resolver)
 
     for (const args of [[], [resolver]]) {
       const result = spawnSync("bun", ["run", SCOPE_SCRIPT, ...args], {
         cwd: dir,
-        env: { ...process.env, HOME: dir, CI_BASE: args.length ? "" : base },
+        env: { ...gitEnv(), HOME: dir, CI_BASE: args.length ? "" : base },
       })
       expect(result.status, result.stderr).toBe(0)
       expect(result.stdout.trim().split(/\s+/).sort()).toEqual(tests)
@@ -500,22 +471,20 @@ describe("get-test-scope diff mode", () => {
   })
 
   async function compareScopes(files: string[], tests: string[], rules: string[] = []) {
-    const dir = await tmp.create()
+    const dir = await createScopeRepo()
     for (const path of tests) await Bun.write(join(dir, path), "")
     for (const path of rules) await Bun.write(join(dir, path), "// REPO_INVARIANT_TEST: docs")
     for (const file of files) await Bun.write(join(dir, file), "{}\n")
-    expect(git(["init", "-q"], dir).status).toBe(0)
-    expect(git(["add", "."], dir).status).toBe(0)
-    expect(git(["commit", "-m", "baseline"], dir).status).toBe(0)
-    const base = git(["rev-parse", "HEAD"], dir).stdout.trim()
+    git(["add", "."], dir)
+    git(["commit", "-m", "baseline"], dir)
+    const base = git(["rev-parse", "HEAD"], dir)
     for (const file of files) await Bun.write(join(dir, file), '{"name":"updated"}\n')
-    expect(git(["commit", "-am", `edit ${files.join(", ")}`], dir).status).toBe(0)
-    const head = git(["rev-parse", "HEAD"], dir).stdout.trim()
+    git(["commit", "-am", `edit ${files.join(", ")}`], dir)
+    const head = git(["rev-parse", "HEAD"], dir)
     // An unreadable diff also selects the full suite. Check the real range first.
     const diff = git(["diff", "--name-only", base, head], dir)
-    expect(diff.status, diff.stderr).toBe(0)
-    expect(diff.stdout.trim().split("\n")).toEqual([...files].sort())
-    const env = { ...process.env, HOME: dir, CI_BASE: base }
+    expect(diff.split("\n")).toEqual([...files].sort())
+    const env = { ...gitEnv(), HOME: dir, CI_BASE: base }
     const ci = spawnSync(process.execPath, [SCOPE_SCRIPT], { cwd: dir, env })
     expect(ci.status, ci.stderr).toBe(0)
     const push = spawnSync(process.execPath, [SCOPE_SCRIPT, "--pre-push"], {
@@ -552,17 +521,12 @@ describe("get-test-scope diff mode", () => {
     })
   })
 
-  test("an unresolvable base still falls through to the full run", () => {
+  test("an unresolvable base still falls through to the full run", async () => {
     // The empty-output path must stay reachable: when we cannot compute a
     // changed-file list at all, "run everything" remains the safe answer.
-    const dir = join(
-      tmpdir(),
-      `swiz-scope-test-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    )
-    mkdirSync(dir, { recursive: true })
+    const dir = await createScopeRepo()
     writeFileSync(join(dir, "rule.test.ts"), "// REPO_INVARIANT_TEST: unknown base")
     writeFileSync(join(dir, "README.md"), "# fixture\n")
-    git(["init"], dir)
     git(["add", "."], dir)
     git(["commit", "--allow-empty-message", "-m", "init"], dir)
 
@@ -571,7 +535,7 @@ describe("get-test-scope diff mode", () => {
     const proc = spawnSync("bun", ["run", SCOPE_SCRIPT], {
       cwd: dir,
       encoding: "utf8",
-      env: { ...process.env, CI_BASE: "" },
+      env: { ...gitEnv(), CI_BASE: "" },
     })
     expect(proc.status).toBe(0)
     expect((proc.stdout ?? "").trim()).toBe("")

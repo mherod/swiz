@@ -1,8 +1,13 @@
-import { describe, expect, it } from "bun:test"
+import { afterAll, describe, expect, it } from "bun:test"
 import { randomBytes } from "node:crypto"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { getGitClient } from "../git/client.ts"
+import { resolveProjectIdentity } from "../project-identity.ts"
+import type { ProjectSwizSettings } from "../settings/types.ts"
+import { swizPushCooldownSentinelPath, swizPushResultPath } from "../temp-paths.ts"
+import { initTestGitRepo, useTempDir } from "../utils/test-utils.ts"
 import {
   COOLDOWN_MS,
   executePushFlow,
@@ -13,9 +18,20 @@ import {
 
 // ─── Helper ──────────────────────────────────────────────────────────────
 
+// Push records live outside the repository. Only collect files belonging to these fixtures.
+const fixtureFiles = new Set<string>()
+afterAll(async () => {
+  for (const path of fixtureFiles) {
+    const file = Bun.file(path)
+    if (await file.exists()) await file.delete()
+  }
+})
+
 function uniqueSentinel(label = ""): string {
   const id = randomBytes(8).toString("hex")
-  return join(tmpdir(), `swiz-push-wait-test-${id}${label}.timestamp`)
+  const path = join(tmpdir(), `swiz-push-wait-test-${id}${label}.timestamp`)
+  fixtureFiles.add(path)
+  return path
 }
 
 function writeSentinel(path: string, timestamp: number): void {
@@ -23,11 +39,9 @@ function writeSentinel(path: string, timestamp: number): void {
 }
 
 function runGit(cwd: string, args: string[]): string {
-  const result = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" })
-  if (result.exitCode !== 0) {
-    throw new Error(new TextDecoder().decode(result.stderr))
-  }
-  return new TextDecoder().decode(result.stdout).trim()
+  const result = getGitClient().runSync(args, { cwd })
+  if (result.exitCode !== 0) throw new Error(result.stderr)
+  return result.stdout.trim()
 }
 
 // ─── parsePushWaitArgs ───────────────────────────────────────────────────
@@ -383,24 +397,31 @@ describe("project identity", () => {
 })
 
 describe("executePushFlow", () => {
-  it("pushes through the shared flow and verifies the remote SHA", async () => {
-    const root = mkdtempSync(join(tmpdir(), "swiz-push-flow-"))
+  const tmp = useTempDir("swiz-push-flow-")
+
+  async function pushRepo(settings: ProjectSwizSettings) {
+    const root = await tmp.create()
     const repo = join(root, "repo")
     const remote = join(root, "remote.git")
     mkdirSync(repo)
     runGit(root, ["init", "--bare", remote])
-    runGit(repo, ["init", "-b", "main"])
+    await initTestGitRepo(repo, "main")
     runGit(repo, ["config", "user.name", "Swiz Test"])
     runGit(repo, ["config", "user.email", "swiz-test@example.test"])
-    writeFileSync(join(repo, "tracked.txt"), "shared push flow\n")
+    await Bun.write(join(repo, "tracked.txt"), "shared push flow\n")
     runGit(repo, ["add", "tracked.txt"])
     runGit(repo, ["commit", "-m", "test: seed push flow"])
     runGit(repo, ["remote", "add", "origin", remote])
-    mkdirSync(join(repo, ".swiz"))
-    writeFileSync(
-      join(repo, ".swiz", "config.json"),
-      JSON.stringify({ ci: false, collaborationMode: "solo" })
-    )
+    await Bun.write(join(repo, ".swiz", "config.json"), JSON.stringify({ ci: false, ...settings }))
+    const { canonicalRoot, repoKey } = await resolveProjectIdentity(repo)
+    expect(canonicalRoot).toBe(realpathSync(repo))
+    fixtureFiles.add(swizPushCooldownSentinelPath(repoKey))
+    fixtureFiles.add(swizPushResultPath(repoKey))
+    return repo
+  }
+
+  it("pushes through the shared flow and verifies the remote SHA", async () => {
+    const repo = await pushRepo({ collaborationMode: "solo" })
 
     const result = await executePushFlow({
       remote: "origin",
@@ -419,23 +440,7 @@ describe("executePushFlow", () => {
   })
 
   it("allows trunk mode to push the default branch when collaboration mode requires peer review", async () => {
-    const root = mkdtempSync(join(tmpdir(), "swiz-push-flow-trunk-team-"))
-    const repo = join(root, "repo")
-    const remote = join(root, "remote.git")
-    mkdirSync(repo)
-    runGit(root, ["init", "--bare", remote])
-    runGit(repo, ["init", "-b", "main"])
-    runGit(repo, ["config", "user.name", "Swiz Test"])
-    runGit(repo, ["config", "user.email", "swiz-test@example.test"])
-    writeFileSync(join(repo, "tracked.txt"), "trunk team push flow\n")
-    runGit(repo, ["add", "tracked.txt"])
-    runGit(repo, ["commit", "-m", "test: seed trunk team push flow"])
-    runGit(repo, ["remote", "add", "origin", remote])
-    mkdirSync(join(repo, ".swiz"))
-    writeFileSync(
-      join(repo, ".swiz", "config.json"),
-      JSON.stringify({ ci: false, collaborationMode: "team", trunkMode: true })
-    )
+    const repo = await pushRepo({ collaborationMode: "team", trunkMode: true })
 
     const result = await executePushFlow({
       remote: "origin",
@@ -454,28 +459,11 @@ describe("executePushFlow", () => {
   })
 
   it("blocks pushes when trunk mode conflicts with strict no-direct-main", async () => {
-    const root = mkdtempSync(join(tmpdir(), "swiz-push-flow-policy-conflict-"))
-    const repo = join(root, "repo")
-    const remote = join(root, "remote.git")
-    mkdirSync(repo)
-    runGit(root, ["init", "--bare", remote])
-    runGit(repo, ["init", "-b", "main"])
-    runGit(repo, ["config", "user.name", "Swiz Test"])
-    runGit(repo, ["config", "user.email", "swiz-test@example.test"])
-    writeFileSync(join(repo, "tracked.txt"), "conflicting branch policy\n")
-    runGit(repo, ["add", "tracked.txt"])
-    runGit(repo, ["commit", "-m", "test: seed conflicting branch policy"])
-    runGit(repo, ["remote", "add", "origin", remote])
-    mkdirSync(join(repo, ".swiz"))
-    writeFileSync(
-      join(repo, ".swiz", "config.json"),
-      JSON.stringify({
-        ci: false,
-        collaborationMode: "team",
-        trunkMode: true,
-        strictNoDirectMain: true,
-      })
-    )
+    const repo = await pushRepo({
+      collaborationMode: "team",
+      trunkMode: true,
+      strictNoDirectMain: true,
+    })
 
     await expect(
       executePushFlow({
