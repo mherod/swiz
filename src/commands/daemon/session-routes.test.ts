@@ -69,6 +69,50 @@ describe("annotateSessionsWithLiveness", () => {
     expect(result[1]!.processAlive).toBe(false)
   })
 
+  test("gives each session only its own process, and leaves finished sessions inactive", () => {
+    const sessions: SessionPreview[] = [
+      { id: "running", provider: "claude", mtime: 3000 },
+      { id: "also-running", provider: "claude", mtime: 2000 },
+      { id: "yesterday", provider: "claude", mtime: 1000 },
+    ]
+    const snapshot: AgentProcessSnapshot = {
+      ...makeSnapshot(
+        { claude: [50, 100, 200] },
+        { 50: "/home/user/other", 100: "/home/user/project", 200: "/home/user/project" }
+      ),
+      sessionPids: { elsewhere: [50], running: [200], "also-running": [100] },
+    }
+    const result = annotateSessionsWithLiveness(sessions, "/home/user/project", snapshot)
+    expect(
+      result.map(({ id, processAlive, processPids }) => [id, processAlive, processPids])
+    ).toEqual([
+      ["running", true, [200]],
+      ["also-running", true, [100]],
+      ["yesterday", false, []],
+    ])
+  })
+
+  test("names no process when one in the project cannot be matched to a session", () => {
+    const sessions: SessionPreview[] = [
+      { id: "matched", provider: "claude", mtime: 2000 },
+      { id: "maybe", provider: "claude", mtime: 1000 },
+    ]
+    const snapshot: AgentProcessSnapshot = {
+      ...makeSnapshot(
+        { claude: [100, 200] },
+        { 100: "/home/user/project", 200: "/home/user/project" }
+      ),
+      sessionPids: { matched: [100] },
+    }
+    const result = annotateSessionsWithLiveness(sessions, "/home/user/project", snapshot)
+    expect(
+      result.map(({ id, processAlive, processPids }) => [id, processAlive, processPids])
+    ).toEqual([
+      ["matched", true, [100]],
+      ["maybe", true, []],
+    ])
+  })
+
   test("falls back gracefully when pidCwds is empty (no lsof data)", () => {
     const sessions: SessionPreview[] = [{ id: "s1", provider: "claude", mtime: 1000 }]
     const snapshot = makeSnapshot({ claude: [100] }, {})

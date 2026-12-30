@@ -81,14 +81,6 @@ export function parseProjectStatusLine(statusLine?: string): ParsedStatusToken[]
   })
 }
 
-export function providerProcessPids(
-  provider: string | undefined,
-  activeAgentPidsByProvider: Record<string, number[]>
-): number[] {
-  const key = (provider ?? "unknown").toLowerCase()
-  return activeAgentPidsByProvider[key] ?? []
-}
-
 export function formatProcessPidLabel(pids: number[]): string {
   if (pids.length <= 2) return pids.join(",")
   return `${pids.slice(0, 2).join(",")} +${pids.length - 2}`
@@ -116,6 +108,7 @@ export function mergeSessionPreview(
     mtime: Math.max(base.mtime, incoming.mtime),
     dispatches: mergeOptionalMax(base.dispatches, incoming.dispatches),
     processAlive: base.processAlive || incoming.processAlive,
+    processPids: [...new Set([...(base.processPids ?? []), ...(incoming.processPids ?? [])])],
   }
 }
 

@@ -150,6 +150,8 @@ interface OverviewPollingDeps {
   onActiveDispatches: (dispatches: ActiveHookDispatch[]) => void
   onError: (message: string) => void
   onLastUpdated: (time: string) => void
+  /** Called when a poll gets no metrics from the daemon. */
+  onOffline: () => void
   onInitialLoad: (projects: ProjectSessions[]) => void
 }
 
@@ -229,7 +231,8 @@ export function useDashboardOverviewPolling(deps: OverviewPollingDeps): void {
         applyIfChanged(value.active ?? [], snapshots.dispatches, currentDeps.onActiveDispatches)
       )
       applyError(settledError([m, cs, w, pr, ap, ad]))
-      currentDeps.onLastUpdated(new Date().toISOString())
+      if (m.status === "fulfilled") currentDeps.onLastUpdated(new Date().toISOString())
+      else currentDeps.onOffline()
 
       if (!initialLoadDone.current && pr.status === "fulfilled") {
         initialLoadDone.current = true

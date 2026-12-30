@@ -2,28 +2,39 @@
  * Process management route handlers for the daemon web server.
  * Extracted from web-server.ts (issue #685) to keep routing code focused.
  */
-import { deleteSessionData, resolveSessionDeletionTargets } from "../../session-data-delete.ts"
-import {
-  getActiveAgentProcesses,
-  getCachedAgentProcesses,
-  getProcessCommand,
-  isCursorMacProcess,
-} from "./agent-process-discovery.ts"
 
+import { z } from "zod"
+import { deleteSessionData, resolveSessionDeletionTargets } from "../../session-data-delete.ts"
+import { getActiveAgentProcesses, getCachedAgentProcesses } from "./agent-process-discovery.ts"
+import { sessionProcessPids } from "./agent-session-pids.ts"
+
+const killRequestSchema = z.object({
+  pid: z.number().int().min(2),
+  sessionId: z.string().min(1),
+})
+
+/**
+ * Stop the process running one session.
+ *
+ * The caller names both the session and the process, and the pair is checked against a fresh scan.
+ * The dashboard's copy can be seconds old, and a process can move to another session in that time.
+ */
 export async function handleProcessKill(req: Request): Promise<Response> {
-  const body = (await req.json().catch(() => null)) as { pid?: number } | null
-  const pid = body?.pid
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 1) {
+  const body = killRequestSchema.safeParse(await req.json().catch(() => null))
+  if (!body.success) {
     return Response.json(
-      { error: "Missing required field: pid (positive integer)" },
+      { error: "Missing required fields: pid (positive integer), sessionId (string)" },
       { status: 400 }
     )
   }
-  const command = await getProcessCommand(pid)
-  const killCommand = isCursorMacProcess(command ?? "")
-    ? ["osascript", "-e", 'tell application "Cursor" to quit']
-    : ["kill", "-TERM", String(pid)]
-  const killProc = Bun.spawn(killCommand, { stdout: "pipe", stderr: "pipe" })
+  const { pid, sessionId } = body.data
+  if (!sessionProcessPids(await getActiveAgentProcesses(), sessionId).includes(pid)) {
+    return Response.json(
+      { error: `Process ${pid} is not running session ${sessionId}. Nothing was stopped.` },
+      { status: 409 }
+    )
+  }
+  const killProc = Bun.spawn(["kill", "-TERM", String(pid)], { stdout: "pipe", stderr: "pipe" })
   const stderr = await new Response(killProc.stderr).text()
   await killProc.exited
   if (killProc.exitCode !== 0) {

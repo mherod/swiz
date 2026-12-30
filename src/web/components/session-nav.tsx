@@ -1,6 +1,10 @@
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { cn } from "../lib/cn.ts"
-import type { ProjectSessions, SessionPreview } from "./session-browser-types.ts"
+import type {
+  ProjectSessions,
+  SessionActionError,
+  SessionPreview,
+} from "./session-browser-types.ts"
 import {
   dedupeSessionsById,
   extractProjectState,
@@ -8,19 +12,18 @@ import {
   formatProjectStateLabel,
   formatRelativeTime,
   parseProjectStatusLine,
-  providerProcessPids,
 } from "./session-browser-utils.ts"
 
 interface SessionNavProps {
   projects: ProjectSessions[]
-  activeAgentPidsByProvider: Record<string, number[]>
   killingPids: Set<number>
   deletingSessionId: string | null
+  actionError: SessionActionError | null
   selectedProjectCwd: string | null
   selectedSessionId: string | null
   onSelectProject: (cwd: string) => void
   onSelectSession: (cwd: string, sessionId: string) => void
-  onKillAgentPid: (pid: number) => void | Promise<void>
+  onKillAgentPid: (sessionId: string, pid: number) => void | Promise<void>
   onDeleteSession: (cwd: string, sessionId: string) => void | Promise<void>
 }
 
@@ -30,16 +33,16 @@ interface SessionRowProps {
   session: SessionPreview
   selectedSessionId: string | null
   selectedProjectCwd: string | null
-  activeAgentPidsByProvider: Record<string, number[]>
   killingPids: Set<number>
   deletingSessionId: string | null
+  actionError: SessionActionError | null
   confirmingDeleteId: string | null
   setConfirmingDeleteId: (id: string | null) => void
   confirmingKill: KillConfirmation
   setConfirmingKill: (confirmation: KillConfirmation) => void
   groupKind: "active" | "recent"
   onSelectSession: (cwd: string, sessionId: string) => void
-  onKillAgentPid: (pid: number) => void | Promise<void>
+  onKillAgentPid: (sessionId: string, pid: number) => void | Promise<void>
   onDeleteSession: (cwd: string, sessionId: string) => void | Promise<void>
 }
 
@@ -148,7 +151,7 @@ function SessionRowButton({
 
 function compactSessionId(sessionId: string): string {
   if (sessionId.length <= 20) return sessionId
-  return `${sessionId.slice(0, 8)}…${sessionId.slice(-7)}`
+  return `${sessionId.slice(0, 8)}…${sessionId.slice(-4)}`
 }
 
 function SessionDetailsRow({
@@ -225,10 +228,13 @@ function copyPresentation(result: CopyResult, label: string, defaultTitle: strin
 
 function SessionCopyButton({
   value,
+  caption,
   label,
   title,
 }: {
   value: string
+  /** Short visible text saying what is copied, since every copy glyph looks the same. */
+  caption: string
   label: string
   title: string
 }) {
@@ -263,6 +269,9 @@ function SessionCopyButton({
         aria-label={label}
       >
         <span aria-hidden="true">{presentation.glyph}</span>
+        <span className="session-action-caption" aria-hidden="true">
+          {caption}
+        </span>
       </button>
       <output
         key={currentStatus?.attempt ?? 0}
@@ -277,12 +286,14 @@ function SessionCopyButton({
 }
 
 function KillConfirmationButton({
+  sessionId,
   pid,
   onKill,
   onDismiss,
 }: {
+  sessionId: string
   pid: number
-  onKill: (pid: number) => void | Promise<void>
+  onKill: (sessionId: string, pid: number) => void | Promise<void>
   onDismiss: (restoreFocus?: boolean) => void
 }) {
   const confirmRef = useRef<HTMLButtonElement>(null)
@@ -302,9 +313,9 @@ function KillConfirmationButton({
   return (
     <fieldset
       className="session-action-confirm session-action-confirm-kill"
-      aria-label={`Confirm killing process ${pid}`}
+      aria-label={`Confirm killing session ${sessionId}, process ${pid}`}
     >
-      <legend className="session-action-confirm-text">Kill {pid}?</legend>
+      <legend className="session-action-confirm-text">Kill session?</legend>
       <button
         ref={confirmRef}
         type="button"
@@ -315,10 +326,10 @@ function KillConfirmationButton({
               ?.closest(".session-row")
               ?.querySelector<HTMLButtonElement>(".session-btn") ?? null
           onDismiss(false)
-          void onKill(pid)
+          void onKill(sessionId, pid)
           requestAnimationFrame(() => sessionButton?.focus())
         }}
-        title={`Confirm kill process ${pid}`}
+        title={`Kill session ${sessionId} (process ${pid})`}
       >
         Yes
       </button>
@@ -451,7 +462,7 @@ type SessionRowActionsProps = {
   selectedProjectCwd: string | null
   setConfirmingDeleteId: (id: string | null) => void
   setConfirmingKill: (confirmation: KillConfirmation) => void
-  onKillAgentPid: (pid: number) => void | Promise<void>
+  onKillAgentPid: (sessionId: string, pid: number) => void | Promise<void>
   onDeleteSession: (cwd: string, sessionId: string) => void | Promise<void>
 }
 
@@ -501,6 +512,7 @@ function renderSessionRowActionConfirmation(
   ) {
     return (
       <KillConfirmationButton
+        sessionId={props.session.id}
         pid={props.primaryPid}
         onKill={props.onKillAgentPid}
         onDismiss={onDismiss}
@@ -539,6 +551,9 @@ function SessionRowActions(props: SessionRowActionsProps) {
   const confirmation = renderSessionRowActionConfirmation(props, dismissConfirmation)
 
   if (confirmation) return confirmation
+  // Some process may be running this session, but which one is unknown. Killing could stop another
+  // session, and the daemon refuses to delete a session that might be live.
+  if (props.hasLiveProcess && !props.primaryPid) return null
   return (
     <SessionActionButton
       actionLabel={actionLabel}
@@ -552,11 +567,36 @@ function SessionRowActions(props: SessionRowActionsProps) {
   )
 }
 
+function SessionCopyButtons({
+  sessionId,
+  processPids,
+}: {
+  sessionId: string
+  processPids: number[]
+}) {
+  return (
+    <>
+      <SessionCopyButton
+        value={sessionId}
+        caption="ID"
+        label={`Copy session ID ${sessionId}`}
+        title="Copy full session ID"
+      />
+      {processPids.length > 0 ? (
+        <SessionCopyButton
+          value={processPids.join(",")}
+          caption="PID"
+          label={`Copy process IDs ${processPids.join(", ")}`}
+          title="Copy process IDs"
+        />
+      ) : null}
+    </>
+  )
+}
+
 function SessionRow(props: SessionRowProps) {
-  const { session, activeAgentPidsByProvider, killingPids, deletingSessionId } = props
-  const processPids = session.processAlive
-    ? providerProcessPids(session.provider, activeAgentPidsByProvider)
-    : []
+  const { session, killingPids, deletingSessionId } = props
+  const processPids = session.processPids ?? []
   const processLabel = formatProcessPidLabel(processPids)
   const primaryPid = processPids[0]
   const isDeleting = deletingSessionId === session.id
@@ -580,18 +620,7 @@ function SessionRow(props: SessionRowProps) {
         processLabel={processLabel}
       />
       <div className="session-actions">
-        <SessionCopyButton
-          value={session.id}
-          label={`Copy session ID ${session.id}`}
-          title="Copy full session ID"
-        />
-        {processPids.length > 0 ? (
-          <SessionCopyButton
-            value={processPids.join(",")}
-            label={`Copy process IDs ${processPids.join(", ")}`}
-            title="Copy process IDs"
-          />
-        ) : null}
+        <SessionCopyButtons sessionId={session.id} processPids={processPids} />
         <SessionRowActions
           session={session}
           hasLiveProcess={hasLiveProcess}
@@ -607,6 +636,11 @@ function SessionRow(props: SessionRowProps) {
           onDeleteSession={props.onDeleteSession}
         />
       </div>
+      {props.actionError?.sessionId === session.id ? (
+        <p className="session-action-error" role="alert">
+          {props.actionError.message}
+        </p>
+      ) : null}
     </li>
   )
 }
@@ -991,9 +1025,9 @@ export function SessionNav(props: SessionNavProps): ReactElement {
   const sessionRowProps = {
     selectedSessionId,
     selectedProjectCwd: navState.selectedProject?.cwd ?? null,
-    activeAgentPidsByProvider: props.activeAgentPidsByProvider,
     killingPids: props.killingPids,
     deletingSessionId: props.deletingSessionId,
+    actionError: props.actionError,
     confirmingDeleteId,
     setConfirmingDeleteId,
     confirmingKill,

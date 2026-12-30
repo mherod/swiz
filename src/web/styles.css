@@ -404,17 +404,28 @@ body::before {
   animation: statusPulse 2s ease-in-out infinite;
 }
 
-.status-symbol {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: var(--radius-pill);
-  background: rgba(50, 209, 194, 0.22);
-  color: #bafff7;
-  font-size: 0.68rem;
-  line-height: 1;
+.status-pill-offline {
+  border-color: rgba(236, 119, 119, 0.5);
+  background: rgba(109, 33, 33, 0.28);
+  color: #ffb7b7;
+  box-shadow: none;
+}
+
+.status-pill-connecting {
+  border-color: var(--border-strong);
+  background: rgba(50, 62, 84, 0.46);
+  color: var(--text-muted);
+  box-shadow: none;
+}
+
+.status-pill-offline .status-pulse-dot {
+  background: var(--color-red-500);
+  animation: none;
+}
+
+.status-pill-connecting .status-pulse-dot {
+  background: var(--color-blue-300);
+  animation: none;
 }
 
 /* ── Events ── */
@@ -868,6 +879,16 @@ tbody tr:hover {
   padding-right: 2px;
 }
 
+.session-action-error {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-2);
+  color: #ffb7b7;
+  font-size: var(--type-support);
+  line-height: var(--leading-ui);
+  overflow-wrap: anywhere;
+}
+
 .session-action-confirm {
   display: flex;
   align-items: center;
@@ -1099,6 +1120,7 @@ tbody tr:hover {
   color: #8c9baf;
   font-size: var(--type-support);
   flex-grow: 1;
+  white-space: nowrap;
 }
 
 .session-details {
@@ -1117,8 +1139,10 @@ tbody tr:hover {
   padding: 2px 6px;
   border-radius: 4px;
   border: 1px solid rgba(122, 148, 194, 0.2);
-  overflow-wrap: anywhere;
-  word-break: break-all;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   line-height: 1.35;
 }
 
@@ -1196,6 +1220,7 @@ tbody tr:hover {
   font-size: 0.75rem;
   font-family: "IBM Plex Mono", ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .agent-process-dot {
@@ -1318,10 +1343,17 @@ tbody tr:hover {
 }
 
 .session-action-copy {
+  flex-direction: column;
+  gap: 2px;
   border: 1px solid transparent;
   background: transparent;
   color: #bcd5ff;
   font-size: 0.82rem;
+}
+
+.session-action-caption {
+  font-size: 0.625rem;
+  letter-spacing: 0.04em;
 }
 
 .session-action-copy:hover,

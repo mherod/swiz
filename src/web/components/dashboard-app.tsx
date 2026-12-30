@@ -195,9 +195,9 @@ export function DashboardApp(): ReactElement {
       <DashboardDock state={state} />
       <SessionNav
         projects={state.visibleProjects}
-        activeAgentPidsByProvider={state.optimisticAgentProcessProviders}
         killingPids={state.optimisticKillingPids}
         deletingSessionId={state.deletingSessionId}
+        actionError={state.sessionActionError}
         selectedProjectCwd={state.optimisticProjectCwd}
         selectedSessionId={state.optimisticSessionId}
         onSelectProject={state.handleSelectProject}

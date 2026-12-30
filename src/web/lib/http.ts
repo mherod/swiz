@@ -5,13 +5,34 @@ const RETRYABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504])
 class JsonRequestError extends Error {
   retryable: boolean
   status: number | null
+  /** The daemon's own explanation, when it sent one. */
+  reason: string | null
 
-  constructor(message: string, options?: { retryable?: boolean; status?: number | null }) {
+  constructor(
+    message: string,
+    options?: { retryable?: boolean; status?: number | null; reason?: string | null }
+  ) {
     super(message)
     this.name = "JsonRequestError"
     this.retryable = options?.retryable ?? true
     this.status = options?.status ?? null
+    this.reason = options?.reason ?? null
   }
+}
+
+function daemonReason(rawBody: string): string | null {
+  try {
+    const { error } = JSON.parse(rawBody) as { error?: unknown }
+    return typeof error === "string" && error ? error : null
+  } catch {
+    return null
+  }
+}
+
+/** What to tell someone whose action failed: the daemon's reason, without the request details. */
+export function actionErrorMessage(error: unknown): string {
+  if (error instanceof JsonRequestError && error.reason) return error.reason
+  return error instanceof Error ? error.message : String(error)
 }
 
 function delay(ms: number, signal?: AbortSignal | null): Promise<void> {
@@ -62,6 +83,7 @@ async function parseJsonResponse<T>(response: Response, url: string): Promise<T>
       {
         retryable: RETRYABLE_HTTP_STATUSES.has(response.status),
         status: response.status,
+        reason: daemonReason(rawBody),
       }
     )
   }

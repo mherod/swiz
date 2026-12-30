@@ -4,25 +4,11 @@
  * server and session routes — kept separate from HTTP routing.
  */
 
+import { readClaudeSessionPids } from "./agent-session-pids.ts"
 import type { AgentProcessSnapshot } from "./session-routes.ts"
 
-export function isCursorMacProcess(command: string): boolean {
+function isCursorMacProcess(command: string): boolean {
   return command.includes("cursor.app/contents/macos/cursor")
-}
-
-export async function getProcessCommand(pid: number): Promise<string | null> {
-  const proc = Bun.spawn(["ps", "-p", String(pid), "-o", "command="], {
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const [stdout] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ])
-  await proc.exited
-  if (proc.exitCode !== 0) return null
-  const command = stdout.trim().toLowerCase()
-  return command.length > 0 ? command : null
 }
 
 function parseLsofCwdOutput(lsofOut: string): Record<number, string> {
@@ -193,13 +179,16 @@ export async function getActiveAgentProcesses(): Promise<AgentProcessSnapshot> {
       for (const pid of pids) allPids.push(pid)
     }
 
-    const pidCwds = allPids.length > 0 ? await resolvePidCwds(allPids) : {}
+    const [pidCwds, sessionPids] = await Promise.all([
+      allPids.length > 0 ? resolvePidCwds(allPids) : {},
+      readClaudeSessionPids([...(providers.get("claude") ?? [])]),
+    ])
 
     const snapshot: Record<string, number[]> = {}
     for (const [provider, pids] of providers) {
       snapshot[provider] = [...pids].sort((a, b) => a - b)
     }
-    return { providers: snapshot, pidCwds }
+    return { providers: snapshot, pidCwds, sessionPids }
   } catch {
     return { providers: {}, pidCwds: {} }
   }

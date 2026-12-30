@@ -130,6 +130,8 @@ beforeEach(async () => {
   const respond = async (...[input, init]: Parameters<typeof fetch>): Promise<Response> => {
     const url = String(input)
     requests.push({ url, signal: init?.signal })
+    if (payloads[url] instanceof Error) throw payloads[url]
+    if (payloads[url] instanceof Response) return payloads[url].clone()
     const response = Response.json(payloads[url] ?? { active: [] })
     if (
       url === "/sessions/messages" &&
@@ -404,6 +406,41 @@ describe("mounted dashboard polling", () => {
     expect(renders).toBe(baseline)
     expect(headerRenders).toBeGreaterThan(headers)
     expect(container.textContent).toContain("2s uptime")
+  })
+
+  it("stops showing Live while the daemon does not answer", async () => {
+    const pill = () => container.querySelector(".status-pill")!.textContent
+    const metrics = payloads["/metrics"]
+    expect(pill()).toBe("Live")
+
+    payloads["/metrics"] = new Error("connection refused")
+    await tick()
+    // A failed request is retried twice before the poll gives up.
+    await act(async () => {
+      for (let wait = 0; wait < 40 && pill() === "Live"; wait++) await Bun.sleep(50)
+    })
+    expect(pill()).toBe("Offline")
+    expect(container.querySelector(".topbar-meta")!.textContent).toStartWith("Last updated")
+
+    payloads["/metrics"] = metrics
+    await tick()
+    expect(pill()).toBe("Live")
+  })
+
+  it("keeps the page in place when a kill is refused and names the session it was for", async () => {
+    payloads["/process/agents/kill"] = Response.json(
+      { error: "Process 42 is not running session first. Nothing was stopped." },
+      { status: 409 }
+    )
+    await act(async () => {
+      latest.handleKillAgentPid("first", 42)
+      await settle()
+    })
+    expect(latest.sessionActionError).toEqual({
+      sessionId: "first",
+      message: "Process 42 is not running session first. Nothing was stopped.",
+    })
+    expect(latest.error).toBe("")
   })
 
   it("propagates telemetry-only changes while retaining message identities", async () => {

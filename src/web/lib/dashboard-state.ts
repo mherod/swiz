@@ -8,6 +8,7 @@ import type {
   SessionTaskSummary,
   ToolStat,
 } from "../components/session-browser.tsx"
+import type { SessionActionError } from "../components/session-browser-types.ts"
 import { createDashboardClock } from "./dashboard-clock.ts"
 import {
   getQueryParam,
@@ -25,7 +26,7 @@ import {
   useSessionPolling,
   type WatchesResponse,
 } from "./dashboard-hooks.ts"
-import { postJson } from "./http.ts"
+import { actionErrorMessage, postJson } from "./http.ts"
 
 export type ActiveView = "dashboard" | "issues" | "tasks" | "transcript" | "logs" | "settings"
 
@@ -231,7 +232,7 @@ function useCacheStatusWithJitterFilter() {
 
 type DashboardActionsInput = ReturnType<typeof useOptimisticDashboardState> & {
   loaders: ReturnType<typeof useSessionDataLoaders>
-  setError: (msg: string) => void
+  setSessionActionError: (error: SessionActionError | null) => void
   setDeletingSessionId: (id: string | null) => void
   startSelectionTransition: (fn: () => void) => void
   startMutationTransition: (fn: () => void) => void
@@ -295,7 +296,38 @@ function useSelectionActions(input: DashboardActionsInput) {
   return { handleSelectSession, handleSelectProject }
 }
 
-function useMutationActions(
+function useKillAction({
+  setAgentProcessProviders,
+  setSessionActionError,
+  startMutationTransition,
+  addOptimisticKillingPid,
+}: DashboardActionsInput) {
+  return useCallback(
+    (sessionId: string, pid: number) => {
+      startMutationTransition(() => {
+        void (async () => {
+          addOptimisticKillingPid({ type: "add", pid })
+          setSessionActionError(null)
+          try {
+            const url = "/process/agents/kill"
+            await postJson<{ ok: boolean; pid: number }>(url, { pid, sessionId })
+            setAgentProcessProviders((prev) => removePidFromProviders(prev, pid))
+          } catch (err) {
+            setSessionActionError({ sessionId, message: actionErrorMessage(err) })
+          }
+        })()
+      })
+    },
+    [
+      addOptimisticKillingPid,
+      setAgentProcessProviders,
+      setSessionActionError,
+      startMutationTransition,
+    ]
+  )
+}
+
+function useDeleteAction(
   input: DashboardActionsInput,
   handleSelectSession: (cwd: string, sessionId: string) => void
 ) {
@@ -306,38 +338,19 @@ function useMutationActions(
     selectedSessionId,
     setSelectedSessionId,
     setProjects,
-    setAgentProcessProviders,
-    setError,
+    setSessionActionError,
     setDeletingSessionId,
     setPendingSessionDeletions,
     startMutationTransition,
     addOptimisticSessionId,
     addOptimisticProjects,
     addOptimisticPendingSessionDeletions,
-    addOptimisticKillingPid,
   } = input
 
-  const handleKillAgentPid = useCallback(
-    (pid: number) => {
-      startMutationTransition(() => {
-        void (async () => {
-          addOptimisticKillingPid({ type: "add", pid })
-          try {
-            const url = "/process/agents/kill"
-            await postJson<{ ok: boolean; pid: number }>(url, { pid })
-            setAgentProcessProviders((prev) => removePidFromProviders(prev, pid))
-          } catch (err) {
-            setError(err instanceof Error ? err.message : String(err))
-          }
-        })()
-      })
-    },
-    [addOptimisticKillingPid, setAgentProcessProviders, setError, startMutationTransition]
-  )
-
-  const handleDeleteSession = useCallback(
+  return useCallback(
     (cwd: string, sessionId: string) => {
       setDeletingSessionId(sessionId)
+      setSessionActionError(null)
       const deletionKey = sessionDeletionKey(cwd, sessionId)
       startMutationTransition(() => {
         void (async () => {
@@ -366,6 +379,8 @@ function useMutationActions(
                 setQueryParams({ session: null })
               }
             }
+          } catch (err) {
+            setSessionActionError({ sessionId, message: actionErrorMessage(err) })
           } finally {
             setPendingSessionDeletions((previous) => {
               const s = new Set(previous)
@@ -391,19 +406,19 @@ function useMutationActions(
       optimisticProjects,
       selectedSessionId,
       setDeletingSessionId,
+      setSessionActionError,
       setPendingSessionDeletions,
       setProjects,
       setSelectedSessionId,
       startMutationTransition,
     ]
   )
-
-  return { handleKillAgentPid, handleDeleteSession }
 }
 
 function useDashboardActions(input: DashboardActionsInput) {
   const { handleSelectSession, handleSelectProject } = useSelectionActions(input)
-  const { handleKillAgentPid, handleDeleteSession } = useMutationActions(input, handleSelectSession)
+  const handleKillAgentPid = useKillAction(input)
+  const handleDeleteSession = useDeleteAction(input, handleSelectSession)
   return {
     handleSelectSession,
     handleSelectProject,
@@ -626,11 +641,12 @@ export function useDashboardState() {
     setQueryParams({ view })
   }, [])
   const [error, setError] = useState("")
+  const [sessionActionError, setSessionActionError] = useState<SessionActionError | null>(null)
 
   const actions = useDashboardActions({
     loaders,
     ...os,
-    setError,
+    setSessionActionError,
     setDeletingSessionId,
     startSelectionTransition,
     startMutationTransition,
@@ -648,6 +664,7 @@ export function useDashboardState() {
     onActiveDispatches: setActiveHookDispatches,
     onError: setError,
     onLastUpdated: clock.setLastUpdated,
+    onOffline: clock.setOffline,
     onInitialLoad: (loaded) =>
       applyInitialSelection({
         projects: loaded,
@@ -682,6 +699,7 @@ export function useDashboardState() {
 
   return {
     error,
+    sessionActionError,
     clock,
     activeHookDispatches,
     activeView,

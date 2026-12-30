@@ -15,8 +15,16 @@ export interface SessionPreview {
   lastMessageAt?: number
   dispatches?: number
   activeDispatch?: ActiveHookDispatch
-  /** True when a verified agent process is running for this session's provider and project. */
+  /** True when this session is running, or might be because its provider's process is unmatched. */
   processAlive?: boolean
+  /** Processes the daemon confirmed are running this session. */
+  processPids?: number[]
+}
+
+/** Why the last Kill or Del on a session was refused, shown on that session's row. */
+export interface SessionActionError {
+  sessionId: string
+  message: string
 }
 
 export interface ProjectSessions {

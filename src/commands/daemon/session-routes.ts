@@ -1,3 +1,4 @@
+import { sessionProcessPids } from "./agent-session-pids.ts"
 import { registerProjectAndTouch } from "./route-helpers.ts"
 import type { SessionPreview, SessionTokenStats } from "./session-data.ts"
 import type { SessionMessage, SessionTaskSummary } from "./types.ts"
@@ -6,6 +7,8 @@ import type { ProjectTaskPreview, SessionTaskPreview } from "./utils.ts"
 export interface AgentProcessSnapshot {
   providers: Record<string, number[]>
   pidCwds: Record<number, string>
+  /** Session ID to the processes confirmed to be running it. Claude only; see agent-session-pids. */
+  sessionPids?: Record<string, number[]>
 }
 
 /** `listProjectSessions` payload exposed through session HTTP routes */
@@ -39,7 +42,11 @@ export interface SessionRoutesProjectTasksResult {
 }
 
 /** Session row after liveness annotation for the projects list response */
-export type SessionWithLiveness = SessionPreview & { processAlive: boolean }
+export type SessionWithLiveness = SessionPreview & {
+  processAlive: boolean
+  /** Only the processes confirmed to be running this session, so they are safe to act on. */
+  processPids: number[]
+}
 
 export interface SessionRoutesContext {
   touchProject: (cwd: string) => void
@@ -87,25 +94,39 @@ function getProjectAgentPids(projectCwd: string, snapshot: AgentProcessSnapshot)
   return pids.sort((a, b) => a - b)
 }
 
-/** Annotate sessions with processAlive based on agent process cwds matching project cwd. */
+/** Providers with a process in this project that no known session accounts for. */
+function findUnmatchedProviders(projectCwd: string, snapshot: AgentProcessSnapshot): Set<string> {
+  const providers = new Set<string>()
+  if (!hasLiveAgentForProject(projectCwd, snapshot)) return providers
+  const projectPids = new Set(getProjectAgentPids(projectCwd, snapshot))
+  const matchedPids = new Set(Object.values(snapshot.sessionPids ?? {}).flat())
+  for (const [provider, pids] of Object.entries(snapshot.providers)) {
+    if (pids.some((pid) => projectPids.has(pid) && !matchedPids.has(pid))) providers.add(provider)
+  }
+  return providers
+}
+
+/**
+ * Annotate sessions with the processes running them.
+ *
+ * A confirmed process belongs to exactly one session. Where a provider has a process here that
+ * cannot be matched, any of its sessions might be the live one, so all of them stay
+ * `processAlive` but none gets a process ID.
+ */
 export function annotateSessionsWithLiveness(
   sessions: SessionPreview[],
   projectCwd: string,
   snapshot: AgentProcessSnapshot
 ): SessionWithLiveness[] {
-  const projectHasLiveAgent = hasLiveAgentForProject(projectCwd, snapshot)
-  if (!projectHasLiveAgent) {
-    return sessions.map((s) => ({ ...s, processAlive: false }))
-  }
-  const projectPids = new Set(getProjectAgentPids(projectCwd, snapshot))
-  // Map provider -> whether it has a live PID in this project
-  const liveProviders = new Set<string>()
-  for (const [provider, pids] of Object.entries(snapshot.providers)) {
-    if (pids.some((pid) => projectPids.has(pid))) liveProviders.add(provider)
-  }
+  const unmatchedProviders = findUnmatchedProviders(projectCwd, snapshot)
   return sessions.map((s) => {
     const provider = (s.provider ?? "unknown").toLowerCase()
-    return { ...s, processAlive: liveProviders.has(provider) }
+    const processPids = sessionProcessPids(snapshot, s.id)
+    return {
+      ...s,
+      processPids,
+      processAlive: processPids.length > 0 || unmatchedProviders.has(provider),
+    }
   })
 }
 
