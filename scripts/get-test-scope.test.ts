@@ -499,18 +499,22 @@ describe("get-test-scope diff mode", () => {
     }
   })
 
-  async function compareScopes(file: string, tests: string[], rules: string[] = []) {
+  async function compareScopes(files: string[], tests: string[], rules: string[] = []) {
     const dir = await tmp.create()
     for (const path of tests) await Bun.write(join(dir, path), "")
     for (const path of rules) await Bun.write(join(dir, path), "// REPO_INVARIANT_TEST: docs")
-    await Bun.write(join(dir, file), "before")
+    for (const file of files) await Bun.write(join(dir, file), "{}\n")
     expect(git(["init", "-q"], dir).status).toBe(0)
     expect(git(["add", "."], dir).status).toBe(0)
     expect(git(["commit", "-m", "baseline"], dir).status).toBe(0)
     const base = git(["rev-parse", "HEAD"], dir).stdout.trim()
-    await Bun.write(join(dir, file), "after")
-    expect(git(["commit", "-am", `edit ${file}`], dir).status).toBe(0)
+    for (const file of files) await Bun.write(join(dir, file), '{"name":"updated"}\n')
+    expect(git(["commit", "-am", `edit ${files.join(", ")}`], dir).status).toBe(0)
     const head = git(["rev-parse", "HEAD"], dir).stdout.trim()
+    // An unreadable diff also selects the full suite. Check the real range first.
+    const diff = git(["diff", "--name-only", base, head], dir)
+    expect(diff.status, diff.stderr).toBe(0)
+    expect(diff.stdout.trim().split("\n")).toEqual([...files].sort())
     const env = { ...process.env, HOME: dir, CI_BASE: base }
     const ci = spawnSync(process.execPath, [SCOPE_SCRIPT], { cwd: dir, env })
     expect(ci.status, ci.stderr).toBe(0)
@@ -523,23 +527,26 @@ describe("get-test-scope diff mode", () => {
     return { ci: ci.stdout, push: push.stdout }
   }
 
-  test("a lockfile-only diff runs the full CI suite and the broad pre-push selection", async () => {
-    const scanner = "src/utils/source-write-detection.test.ts"
-    const hook = "hooks/pretooluse-scripted-source-edits.test.ts"
-    const tests = [scanner, hook, "src/ordinary.test.ts", "src/commands/daemon.test.ts"]
-    const result = await compareScopes("bun.lock", tests)
-    expect(result.ci).toBe("")
-    expect(result.push.split("\n")).toEqual([hook, "src/ordinary.test.ts", scanner])
-  })
+  for (const files of [["bun.lock"], ["package.json"], ["bun.lock", "package.json"]]) {
+    test(`changing only ${files.join(" and ")} selects full CI and broad pre-push`, async () => {
+      const scanner = "src/utils/source-write-detection.test.ts"
+      const hook = "hooks/pretooluse-scripted-source-edits.test.ts"
+      const tests = [scanner, hook, "src/ordinary.test.ts", "src/commands/daemon.test.ts"]
+      const rule = "src/rule.test.ts"
+      const result = await compareScopes(files, tests, [rule])
+      expect(result.ci).toBe("")
+      expect(result.push.split("\n")).toEqual([hook, "src/ordinary.test.ts", rule, scanner])
+    })
+  }
 
   test("a docs-only diff runs only the invariant suites in CI and pre-push", async () => {
     const rules = ["hooks/rule.test.ts", "src/rule.test.ts"]
-    const result = await compareScopes("README.md", ["src/ordinary.test.ts"], rules)
+    const result = await compareScopes(["README.md"], ["src/ordinary.test.ts"], rules)
     expect(result).toEqual({ ci: rules.join(" "), push: rules.join("\n") })
   })
 
   test("a docs-only diff in a repo without invariants still emits no-tests-affected", async () => {
-    expect(await compareScopes("README.md", ["src/ordinary.test.ts"])).toEqual({
+    expect(await compareScopes(["README.md"], ["src/ordinary.test.ts"])).toEqual({
       ci: "no-tests-affected",
       push: "no-tests-affected",
     })
