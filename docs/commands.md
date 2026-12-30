@@ -60,6 +60,55 @@ and errors to `~/Library/Logs/Swiz/doctor-clean.error.log`.
 unloads the job and moves its plist to Trash; logs are retained. Other platforms
 skip the LaunchAgent integration.
 
+### Skill sync JSON output
+
+Use `--json` with `--sync`, its `--sync-gemini` alias, or `--sync-all`. The default
+output is human-readable. Watch mode and project imports use prose only.
+
+```sh
+swiz skill --sync --from claude --to gemini --dry-run --json
+swiz skill --sync-all --agents claude,gemini --json --include-unchanged
+```
+
+Read stdout as newline-delimited JSON. Each resolved file gets one line per
+direction. Identical and conversion-equivalent files are omitted by default.
+Add `--include-unchanged` to see them. A run with no file records still emits
+its summary. A preview uses the same schema and leaves files and state untouched.
+
+For example, copying a new skill that uses a different tool name produces two lines.
+
+```jsonl
+{"schema":1,"skill":"resolve-conflicts","path":"SKILL.md","action":"converted","reason":"added","newer":null,"base":null,"converted":true,"sourceHash":"a85e64fa04c76606fb54143be282286a3d03e6dd","targetHash":null,"lastSyncAt":null}
+{"schema":1,"summary":{"copied":1,"updated":0,"overwritten":0,"unchanged":0,"skipped":0,"removed":0,"failed":0}}
+```
+
+#### Schema 1
+
+| Field                      | Meaning                                                                                                                                                        |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skill`, `path`            | Skill name and path relative to the skill directory.                                                                                                           |
+| `from`, `to`               | Agent IDs on `--sync-all` records. Each direction sees the files present when it starts.                                                                       |
+| `action`                   | `add`, `update`, `converted`, `keep`, `conflict`, `remove` or `unchanged`.                                                                                     |
+| `reason`                   | `source-newer`, `target-newer`, `merged`, `diverged`, `equivalent`, `added`, `target-only`, `history-start` or `removed-in-target`.                            |
+| `newer`                    | `source` or `target` when the resolver established an order, otherwise `null`. For `history-start` the other copy predates the first commit.                   |
+| `base`                     | Full commit ID used for ordering, merging or a recorded deletion, `"last sync"` for a sync baseline, or `null`.                                                |
+| `converted`                | Whether the decision or proposed write involved tool-name conversion.                                                                                          |
+| `sourceHash`, `targetHash` | Git blob IDs before this direction runs. A link hashes its link text. A missing side or directory has no blob and uses `null`.                                 |
+| `lastSyncAt`               | ISO timestamp of the previous successful two-way pass for this target skill, including two-way watch passes. Missing and older undated baselines yield `null`. |
+
+Both enums are closed. Changing either requires a schema version bump.
+Use `action` to decide what will happen and `reason` to tell why. A divergent
+file gets `conflict` when the whole skill is skipped. Its other pending writes
+get `keep`. With `--overwrite`, a replacement can instead report `update`,
+`add`, `converted` or `remove`. Whole-skill copies use `converted` for each
+remapped file. Incremental changes retain `add` or `update` with `converted: true`.
+A committed deletion in the target yields `keep` with `removed-in-target`.
+A two-way deletion carried to a surviving copy yields `remove` with `target-only`.
+
+The final `summary` counts skills per direction, including skipped skills and
+failures. Check the exit status as well. A failed copy emits no successful file
+records for that copy. Diagnostics go to stderr and the command exits nonzero.
+
 ### Status & Configuration
 
 | Command       | Source                        | Description                                                     |

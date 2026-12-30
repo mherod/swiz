@@ -48,6 +48,11 @@ import { projectSkillGroups } from "../utils/skill-project-dependencies.ts"
 import { protectProjectGuidance } from "../utils/skill-project-nuances.ts"
 import { withProjectSkillTransaction } from "../utils/skill-project-transaction.ts"
 import {
+  type SkillSyncAction,
+  type SkillSyncFormat,
+  SkillSyncReporter,
+} from "../utils/skill-sync-reporter.ts"
+import {
   convertSourceMarkdown,
   createSkillReferenceHistory,
   createSkillVocabulary,
@@ -61,6 +66,7 @@ import {
 } from "../utils/skill-sync-resolution.ts"
 import {
   loadSkillSyncState,
+  recordSkillStamp,
   type SkillSyncState,
   saveSkillSyncState,
   skillSyncStatePath,
@@ -463,20 +469,8 @@ function emptySyncCounts(): Record<SkillSyncAction, number> {
   return { copied: 0, updated: 0, overwritten: 0, unchanged: 0, skipped: 0, removed: 0 }
 }
 
-function printSyncSummary(
-  counts: Record<SkillSyncAction, number>,
-  failed: number,
-  overwrite: boolean
-): void {
-  const { copied, updated, overwritten, unchanged, skipped, removed } = counts
-  console.log(
-    `\nSummary: ${copied} copied, ${updated} updated, ${overwritten} overwritten, ${unchanged} unchanged, ${skipped} skipped` +
-      (removed > 0 ? `, ${removed} removed` : "") +
-      (failed > 0 ? `, ${failed} failed` : "") +
-      (!overwrite && skipped > 0
-        ? " (use --overwrite to replace targets with unresolved conflicts)"
-        : "")
-  )
+function syncReporter(format: SkillSyncFormat = "prose", state?: SkillSyncState) {
+  return new SkillSyncReporter((line) => console.log(line), format, state)
 }
 
 export interface SkillSyncFileSystem {
@@ -660,13 +654,11 @@ function describeSkillTreeDiff(diff: SkillTreeDiff): string {
   return parts.join(", ")
 }
 
-function printSkillTreeDiff(name: string, diff: SkillTreeDiff): void {
-  for (const path of diff.added) console.log(`    - would add ${name}/${path}`)
-  for (const path of diff.modified) console.log(`    - would update ${name}/${path}`)
-  for (const path of diff.removed) console.log(`    - would remove ${name}/${path}`)
+function printSkillTreeDiff({ name, reporter }: SingleSkillSync, diff: SkillTreeDiff): void {
+  for (const path of diff.added) reporter.prose(`    - would add ${name}/${path}`)
+  for (const path of diff.modified) reporter.prose(`    - would update ${name}/${path}`)
+  for (const path of diff.removed) reporter.prose(`    - would remove ${name}/${path}`)
 }
-
-type SkillSyncAction = "copied" | "updated" | "overwritten" | "unchanged" | "skipped" | "removed"
 
 /** Builds the evidence context for one skill's source and target directories. */
 type SkillContextFactory = (
@@ -676,6 +668,7 @@ type SkillContextFactory = (
 
 interface SkillSyncOptions {
   targetRoot: string
+  reporter: SkillSyncReporter
   dryRun: boolean
   overwrite: boolean
   fileSystem?: Partial<SkillSyncFileSystem>
@@ -700,13 +693,13 @@ const FILE_RESOLUTION_VERBS: Partial<Record<SkillFileResolutionKind, string>> = 
 }
 
 function printFileResolutions(
-  name: string,
+  { name, reporter }: SingleSkillSync,
   files: SkillFileResolution[],
   kinds: SkillFileResolutionKind[]
 ): void {
   for (const file of files) {
     if (!kinds.includes(file.kind)) continue
-    console.log(`    - ${FILE_RESOLUTION_VERBS[file.kind]} ${name}/${file.path}: ${file.reason}`)
+    reporter.prose(`    - ${FILE_RESOLUTION_VERBS[file.kind]} ${name}/${file.path}: ${file.reason}`)
   }
 }
 
@@ -750,9 +743,12 @@ function stageConvertedCopy(
   }
 }
 
-function printConversions(name: string, converted: Map<string, string>, dryRun: boolean): void {
+function printConversions(
+  { name, dryRun, reporter }: SingleSkillSync,
+  converted: Map<string, string>
+): void {
   for (const path of [...converted.keys()].sort()) {
-    console.log(
+    reporter.prose(
       `    - ${dryRun ? "would convert" : "converted"} ${name}/${path} to target tool names`
     )
   }
@@ -763,8 +759,9 @@ async function copyNewSkill(
   context: SkillResolutionContext
 ): Promise<SkillSyncAction> {
   const { name, targetDir, dryRun, overwrite, fileSystem } = sync
-  if (await holdNewProjectSkill(context, name)) return "skipped"
+  if (await holdNewProjectSkill(context, sync)) return "skipped"
   const converted = await convertSourceMarkdown(context)
+  const publish = await sync.reporter.prepare(context, { action: "copied", converted })
   if (!dryRun) {
     await replaceSkillDirectory(targetDir, {
       allowReplace: overwrite,
@@ -772,14 +769,15 @@ async function copyNewSkill(
       stage: stageConvertedCopy(context, converted),
     })
   }
-  logSkillAction(name, false, dryRun, "copied", "copy")
-  printConversions(name, converted, dryRun)
+  publish()
+  sync.reporter.prose(`  - ${dryRun ? "would copy" : "copied"} ${name}`)
+  printConversions(sync, converted)
   return "copied"
 }
 
 async function holdNewProjectSkill(
   context: SkillResolutionContext,
-  name: string
+  sync: SingleSkillSync
 ): Promise<boolean> {
   if (!context.projectRoot) return false
   const files: SkillFileResolution[] = []
@@ -789,43 +787,47 @@ async function holdNewProjectSkill(
     }
   }
   await protectProjectGuidance(files, context)
-  return reportProjectHold(name, files)
+  return reportProjectHold(sync, files)
 }
 
-function reportProjectHold(name: string, files: SkillFileResolution[]): boolean {
+function reportProjectHold(sync: SingleSkillSync, files: SkillFileResolution[]): boolean {
   if (!files.some((file) => file.kind === "project-kept")) return false
-  console.log(
-    `  - skipped ${name} (project guidance needs review; --overwrite does not bypass this)`
+  sync.reporter.prose(
+    `  - skipped ${sync.name} (project guidance needs review; --overwrite does not bypass this)`
   )
-  printFileResolutions(name, files, ["project-kept"])
+  printFileResolutions(sync, files, ["project-kept"])
   return true
 }
 
-function reportResolvedUnchanged(
-  name: string,
+async function reportResolvedUnchanged(
+  sync: SingleSkillSync,
   files: SkillFileResolution[],
-  quiet = false
-): SkillSyncAction {
-  if (quiet) return "unchanged"
+  context: SkillResolutionContext
+): Promise<SkillSyncAction> {
+  const publish = await sync.reporter.prepare(context, { action: "unchanged", files })
+  publish()
+  if (sync.quiet) return "unchanged"
   const summary = describeSkillResolution(files, [
     "equivalent",
     "target-newer",
     "target-only",
     "project-kept",
   ])
-  console.log(`  - unchanged ${name}${summary ? ` (${summary})` : ""}`)
-  printFileResolutions(name, files, ["target-newer", "project-kept"])
+  sync.reporter.prose(`  - unchanged ${sync.name}${summary ? ` (${summary})` : ""}`)
+  printFileResolutions(sync, files, ["target-newer", "project-kept"])
   return "unchanged"
 }
 
 async function applyResolvedUpdate(
   sync: SingleSkillSync,
-  files: SkillFileResolution[]
+  files: SkillFileResolution[],
+  context: SkillResolutionContext
 ): Promise<SkillSyncAction> {
   const { name, targetDir, dryRun, fileSystem } = sync
   if ((await lstat(targetDir)).isSymbolicLink()) {
     throw new Error(`Cannot stage updates through a linked skill: ${targetDir}`)
   }
+  const publish = await sync.reporter.prepare(context, { action: "updated", files })
   if (!dryRun) {
     await replaceSkillDirectory(targetDir, {
       allowReplace: true,
@@ -833,9 +835,10 @@ async function applyResolvedUpdate(
       stage: (replacementDir, fs) => stageSkillUpdate(targetDir, replacementDir, files, fs),
     })
   }
+  publish()
   const summary = describeSkillResolution(files, ["source-newer", "merged", "added"])
-  console.log(`  - ${dryRun ? "would update" : "updated"} ${name} (${summary})`)
-  printFileResolutions(name, files, [
+  sync.reporter.prose(`  - ${dryRun ? "would update" : "updated"} ${name} (${summary})`)
+  printFileResolutions(sync, files, [
     "source-newer",
     "merged",
     "added",
@@ -855,11 +858,14 @@ async function settleConflict(
   const { name, targetDir, dryRun, overwrite, fileSystem } = sync
   const label = `${name} (${describeSkillTreeDiff(diff)})`
   if (!overwrite || files.some((file) => file.kind === "project-kept")) {
-    console.log(`  - skipped ${name} (target differs: ${describeSkillTreeDiff(diff)})`)
-    printFileResolutions(name, files, ["diverged", "project-kept"])
+    const publish = await sync.reporter.prepare(context, { action: "skipped", files })
+    publish()
+    sync.reporter.prose(`  - skipped ${name} (target differs: ${describeSkillTreeDiff(diff)})`)
+    printFileResolutions(sync, files, ["diverged", "project-kept"])
     return "skipped"
   }
   const converted = await convertSourceMarkdown(context)
+  const publish = await sync.reporter.prepare(context, { action: "overwritten", files, converted })
   if (!dryRun) {
     await replaceSkillDirectory(targetDir, {
       allowReplace: true,
@@ -867,9 +873,10 @@ async function settleConflict(
       stage: stageConvertedCopy(context, converted),
     })
   }
-  logSkillAction(label, true, dryRun, "copied", "copy")
-  if (dryRun) printSkillTreeDiff(name, diff)
-  printConversions(name, converted, dryRun)
+  publish()
+  sync.reporter.prose(`  - ${dryRun ? "would overwrite" : "overwritten"} ${label}`)
+  if (dryRun) printSkillTreeDiff(sync, diff)
+  printConversions(sync, converted)
   return "overwritten"
 }
 
@@ -883,14 +890,14 @@ async function syncSingleSkill(sync: SingleSkillSync): Promise<SkillSyncAction> 
   }
   if (!exists) return await copyNewSkill(sync, context)
   const diff = await diffSkillTrees(context)
-  if (!describeSkillTreeDiff(diff)) {
-    if (!sync.quiet) console.log(`  - unchanged ${name}`)
+  if (!sync.reporter.includeUnchanged && !describeSkillTreeDiff(diff)) {
+    if (!sync.quiet) sync.reporter.prose(`  - unchanged ${name}`)
     return "unchanged"
   }
   const plan = await planSkillResolution(context)
-  if (reportProjectHold(name, plan.files)) return "skipped"
-  if (plan.outcome === "unchanged") return reportResolvedUnchanged(name, plan.files, sync.quiet)
-  if (plan.outcome === "update") return await applyResolvedUpdate(sync, plan.files)
+  if (reportProjectHold(sync, plan.files)) return "skipped"
+  if (plan.outcome === "unchanged") return reportResolvedUnchanged(sync, plan.files, context)
+  if (plan.outcome === "update") return await applyResolvedUpdate(sync, plan.files, context)
   return await settleConflict(sync, plan.files, diff, context)
 }
 
@@ -909,11 +916,11 @@ async function syncSkillSource(
       targetDir: join(options.targetRoot, name),
     })
   } catch (error) {
-    console.log(`  - failed ${name}`)
+    options.reporter.prose(`  - failed ${name}`)
     result = { failure: `${name}: ${messageFromUnknownError(error)}` }
   }
   for (const shadowedDir of shadowedDirs) {
-    console.log(
+    options.reporter.prose(
       `    - ignored ${displayPath(join(shadowedDir, name))} (shadowed by ${displayPath(sourceDir)})`
     )
   }
@@ -963,6 +970,7 @@ function createSkillContextFactory(
 interface SkillTransferOptions {
   from: string
   to: string
+  reporter: SkillSyncReporter
   dryRun: boolean
   overwrite: boolean
   fileSystem?: Partial<SkillSyncFileSystem>
@@ -994,13 +1002,14 @@ async function resolveSkillTransfer(options: SkillTransferOptions) {
 
 // New skills are converted to the target's tool names; existing targets resolve per file.
 async function syncSkills(options: SkillTransferOptions): Promise<void> {
-  const { from, to, dryRun, overwrite, fileSystem } = options
+  const { from, to, dryRun, overwrite, fileSystem, reporter } = options
   const fromAgent = resolveForSync(from)
   const toAgent = resolveForSync(to)
   const { fromSkillsDirs, toSkillsDir, orderedSkills, groups } = await resolveSkillTransfer(options)
 
   if (orderedSkills.length === 0) {
-    console.log(
+    if (reporter.json) reporter.summary(emptySyncCounts(), 0, overwrite)
+    reporter.prose(
       options.project
         ? "No matching user skills to sync into the project."
         : `No ${fromAgent.name} skills with SKILL.md found at ${fromSkillsDirs.map(displayPath).join(", ")}.`
@@ -1008,14 +1017,14 @@ async function syncSkills(options: SkillTransferOptions): Promise<void> {
     return
   }
 
-  console.log(
+  reporter.prose(
     dryRun
       ? `Dry run: syncing ${fromAgent.name} → ${toAgent.name} skills (no files will be changed).`
       : `Syncing ${fromAgent.name} → ${toAgent.name} skills.`
   )
   if (!dryRun) await mkdir(toSkillsDir, { recursive: true })
-  console.log(`Sources: ${fromSkillsDirs.map(displayPath).join(" > ")}`)
-  console.log(`Target: ${displayPath(toSkillsDir)}\n`)
+  reporter.prose(`Sources: ${fromSkillsDirs.map(displayPath).join(" > ")}`)
+  reporter.prose(`Target: ${displayPath(toSkillsDir)}\n`)
 
   const counts = emptySyncCounts()
   const failures: string[] = []
@@ -1023,6 +1032,7 @@ async function syncSkills(options: SkillTransferOptions): Promise<void> {
 
   for (const group of groups) {
     const results = await syncSkillGroup(group, {
+      reporter,
       targetRoot: toSkillsDir,
       dryRun,
       overwrite,
@@ -1032,7 +1042,7 @@ async function syncSkills(options: SkillTransferOptions): Promise<void> {
     accumulateGroupResults(results, counts, failures)
   }
 
-  printSyncSummary(counts, failures.length, overwrite || Boolean(options.project))
+  reporter.summary(counts, failures.length, overwrite || Boolean(options.project))
   if (failures.length > 0) {
     throw new Error(
       `Failed to sync ${failures.length} skill(s):\n${failures.map((f) => `  - ${f}`).join("\n")}`
@@ -1056,7 +1066,7 @@ async function syncSkillGroup(
   options: SkillSyncOptions
 ): Promise<(SkillSyncAction | { failure: string })[]> {
   if (group.length === 1) return [await syncSkillSource(group[0]!, options)]
-  console.log(`  Replacement group: ${group.map((source) => source.name).join(" -> ")}`)
+  options.reporter.prose(`  Replacement group: ${group.map((source) => source.name).join(" -> ")}`)
   const run = async (targetRoot: string) => {
     const createContext: SkillContextFactory = (source, target) => ({
       ...options.createContext(source, join(options.targetRoot, relative(targetRoot, target))),
@@ -1218,6 +1228,7 @@ async function watchSyncSkills(options: {
     dryRun,
     overwrite,
     fileSystem,
+    reporter: syncReporter(),
     createContext: createSkillContextFactory(from, to, baselines),
     quiet: true,
   }
@@ -1311,6 +1322,7 @@ function hasSkill(root: SkillSyncRoot, name: string): Promise<boolean> {
 
 interface RootSyncSettings {
   dryRun: boolean
+  reporter: SkillSyncReporter
   quiet: boolean
   fileSystem?: Partial<SkillSyncFileSystem>
   /** Per-skill-directory snapshots from the last pass (watch mode only). */
@@ -1345,7 +1357,7 @@ async function looksReset(root: SkillSyncRoot, settings: RootSyncSettings): Prom
   }
   if (missing <= MASS_DELETION_LIMIT) return false
   settings.resetRoots.add(root.dir)
-  console.log(
+  settings.reporter.prose(
     `  - not carrying deletions from ${root.id}: ${missing} skills are missing from ${displayPath(root.dir)} at once, which looks like a reset; restoring them there instead. To remove skills in bulk, stop the watch first and delete them from every root.`
   )
   return true
@@ -1386,7 +1398,7 @@ async function retireDeletedSkill(
   const deletedIds = deletedFrom.map((root) => root.id).join(", ")
   const editedIn = await firstChangedSinceSync(name, remaining, settings)
   if (editedIn) {
-    console.log(
+    settings.reporter.prose(
       `  - restoring ${name}: deleted from ${deletedIds}, but ${editedIn.id} changed it since the last sync`
     )
     return null
@@ -1394,10 +1406,14 @@ async function retireDeletedSkill(
   const fileSystem = resolvedFileSystem(settings)
   for (const root of remaining) {
     const skillDir = join(root.dir, name)
+    const publish = await settings.reporter
+      .forDirection(deletedFrom[0]!.id, root.id)
+      .prepareRemoval(skillDir)
     if (!settings.dryRun && !(await fileSystem.trashDirectory(skillDir))) {
       throw new Error(`Could not move ${displayPath(skillDir)} to the Trash`)
     }
-    console.log(
+    publish()
+    settings.reporter.prose(
       `  - ${settings.dryRun ? "would remove" : "removed"} ${root.id}/${name} (deleted from ${deletedIds})`
     )
   }
@@ -1421,15 +1437,14 @@ async function firstChangedSinceSync(
 async function recordSkillState(
   name: string,
   roots: SkillSyncRoot[],
-  settings: RootSyncSettings
+  settings: RootSyncSettings,
+  succeeded = true
 ): Promise<void> {
   if (settings.dryRun) return
+  const syncedAt = succeeded ? new Date().toISOString() : null
   for (const root of roots) {
     const stamp = await stampSkillDir(join(root.dir, name))
-    const entries = settings.state.roots[root.dir] ?? {}
-    settings.state.roots[root.dir] = entries
-    if (stamp) entries[name] = stamp
-    else delete entries[name]
+    recordSkillStamp(settings.state, root.dir, name, stamp, syncedAt)
   }
 }
 
@@ -1439,20 +1454,31 @@ async function copySkillAcross(
   settings: RootSyncSettings
 ): Promise<SkillSyncAction> {
   const { from, to } = roots
-  if (!settings.dryRun) {
+  const reporter = settings.reporter.forDirection(from.id, to.id)
+  const label = `${from.id}→${to.id}/${name}`
+  if (!settings.dryRun || reporter.json) {
     const sourceDir = join(from.dir, name)
     const source = {
       sourceDir,
       sourceEntries: await collectSkillTreeEntries(sourceDir, "source"),
       vocabulary: createSkillVocabulary(from.vocabulary, to.vocabulary),
     }
-    await replaceSkillDirectory(join(to.dir, name), {
-      allowReplace: false,
-      fileSystem: settings.fileSystem,
-      stage: stageConvertedCopy(source, await convertSourceMarkdown(source)),
-    })
+    const targetDir = join(to.dir, name)
+    const converted = await convertSourceMarkdown(source)
+    const publish = await reporter.prepare(
+      { ...source, targetDir, targetEntries: new Map() },
+      { action: "copied", converted }
+    )
+    if (!settings.dryRun) {
+      await replaceSkillDirectory(targetDir, {
+        allowReplace: false,
+        fileSystem: settings.fileSystem,
+        stage: stageConvertedCopy(source, converted),
+      })
+    }
+    publish()
   }
-  logSkillAction(`${from.id}→${to.id}/${name}`, false, settings.dryRun, "copied", "copy")
+  reporter.prose(`  - ${settings.dryRun ? "would copy" : "copied"} ${label}`)
   return "copied"
 }
 
@@ -1470,6 +1496,7 @@ async function syncSkillDirection(
   if (physicalPath(join(from.dir, name)) === physicalPath(join(to.dir, name))) return null
   return await syncSingleSkill({
     name: `${from.id}→${to.id}/${name}`,
+    reporter: settings.reporter.forDirection(from.id, to.id),
     sourceSkillDir: join(from.dir, name),
     targetDir: join(to.dir, name),
     targetRoot: to.dir,
@@ -1501,7 +1528,7 @@ async function syncSkillAcrossRoots(
       return { actions: removed, failures }
     }
   } catch (error) {
-    console.log(`  - failed to remove ${name}`)
+    settings.reporter.prose(`  - failed to remove ${name}`)
     return { actions, failures: [`${name}: ${messageFromUnknownError(error)}`] }
   }
   const directions = [
@@ -1514,11 +1541,16 @@ async function syncSkillAcrossRoots(
       const action = await syncSkillDirection(name, direction, settings)
       if (action) actions.push(action)
     } catch (error) {
-      console.log(`  - failed ${label}`)
+      settings.reporter.prose(`  - failed ${label}`)
       failures.push(`${label}: ${messageFromUnknownError(error)}`)
     }
   }
-  await recordSkillState(name, roots, settings)
+  await recordSkillState(
+    name,
+    roots,
+    settings,
+    failures.length === 0 && !actions.includes("skipped")
+  )
   if (settings.baselines) {
     // Every root as just settled is the merge base for the next round of edits.
     for (const root of roots) {
@@ -1531,33 +1563,42 @@ async function syncSkillAcrossRoots(
   return { actions, failures }
 }
 
-function printRootsHeader(verb: string, roots: SkillSyncRoot[], dryRun: boolean): void {
+function printRootsHeader(
+  verb: string,
+  roots: SkillSyncRoot[],
+  dryRun: boolean,
+  reporter = syncReporter()
+): void {
   const [hub, ...spokes] = roots as [SkillSyncRoot, ...SkillSyncRoot[]]
-  console.log(
+  reporter.prose(
     `${verb} skills between ${hub.name} (hub) and ${spokes.map((r) => r.name).join(", ")}; direction is resolved per file${dryRun ? " (dry run: no files will be changed)" : ""}.`
   )
-  console.log(`Roots: ${roots.map((r) => `${r.id} ${displayPath(r.dir)}`).join(" | ")}`)
+  reporter.prose(`Roots: ${roots.map((r) => `${r.id} ${displayPath(r.dir)}`).join(" | ")}`)
 }
 
 async function syncAllSkills(options: {
   agents: string | null
+  format: SkillSyncFormat
   dryRun: boolean
   fileSystem?: Partial<SkillSyncFileSystem>
 }): Promise<void> {
   const { dryRun, fileSystem } = options
   const roots = resolveSyncRoots(options.agents)
-  printRootsHeader("Syncing", roots, dryRun)
-  console.log()
+  const statePath = skillSyncStatePath()
+  const state = await loadSkillSyncState(statePath)
+  const reporter = syncReporter(options.format, state)
+  printRootsHeader("Syncing", roots, dryRun, reporter)
+  reporter.prose()
   if (!dryRun) for (const root of roots) await mkdir(root.dir, { recursive: true })
 
   const counts = emptySyncCounts()
   const failures: string[] = []
-  const statePath = skillSyncStatePath()
   const settings: RootSyncSettings = {
     dryRun,
     quiet: false,
     fileSystem,
-    state: await loadSkillSyncState(statePath),
+    state,
+    reporter,
   }
   // Skills the last pass saw are included so a deletion made since can be carried.
   for (const name of await listSkillsAcrossRoots(roots, settings.state)) {
@@ -1567,7 +1608,7 @@ async function syncAllSkills(options: {
   }
   if (!dryRun) await saveSkillSyncState(statePath, settings.state)
   // Counts are per direction. Conflicts have no --overwrite remedy here: that needs a direction.
-  printSyncSummary(counts, failures.length, true)
+  reporter.summary(counts, failures.length, true)
   if (failures.length > 0) {
     throw new Error(
       `Failed to sync ${failures.length} skill(s):\n${failures.map((f) => `  - ${f}`).join("\n")}`
@@ -1595,6 +1636,7 @@ async function watchAllSkills(options: {
   const settings: RootSyncSettings = {
     dryRun,
     quiet: true,
+    reporter: syncReporter(),
     fileSystem,
     baselines: new Map(),
     state: await loadSkillSyncState(statePath),
@@ -1842,6 +1884,7 @@ async function handleSyncProject(
     dryRun: args.includes("--dry-run"),
     overwrite: args.includes("--overwrite"),
     fileSystem,
+    reporter: syncReporter(),
     project: { root, name: names[0], all: args.includes("--all") },
   })
 }
@@ -1879,7 +1922,16 @@ async function handleSync(
   const from = syncGemini ? "gemini" : extractFlagValue(args, "--from")
   if (!from) throw new Error("--sync requires --from <agent>.")
   const to = extractFlagValue(args, "--to") ?? "claude"
-  await syncSkills({ from, to, dryRun, overwrite, fileSystem })
+  const format = skillSyncFormat(args)
+  const state = format === "prose" ? undefined : await loadSkillSyncState(skillSyncStatePath())
+  await syncSkills({
+    from,
+    to,
+    dryRun,
+    overwrite,
+    fileSystem,
+    reporter: syncReporter(format, state),
+  })
 }
 
 async function handleSyncWatch(
@@ -1997,7 +2049,22 @@ async function handleSyncAll(
     throw new Error("--sync-all does not accept a skill name.")
   if (args.includes("--from")) throw new Error("--sync-all resolves direction itself; drop --from.")
   const agents = automaticSyncAgents(args, overwrite, "--sync-all")
-  await syncAllSkills({ agents, dryRun, fileSystem })
+  await syncAllSkills({ agents, dryRun, fileSystem, format: skillSyncFormat(args) })
+}
+
+function skillSyncFormat(args: string[]): SkillSyncFormat {
+  if (args.includes("--include-unchanged")) {
+    if (!args.includes("--json")) throw new Error("--include-unchanged requires --json.")
+    return "json-all"
+  }
+  return args.includes("--json") ? "json" : "prose"
+}
+
+function validateSyncOutput(args: string[]) {
+  if (!args.includes("--json") && !args.includes("--include-unchanged")) return
+  if (!["--sync", "--sync-gemini", "--sync-all"].some((flag) => args.includes(flag))) {
+    throw new Error("JSON sync output requires --sync, --sync-gemini, or --sync-all.")
+  }
 }
 
 async function handleSkillTransferArgs(
@@ -2015,6 +2082,7 @@ async function handleSkillTransferArgs(
   const modes = [sync, syncProject, syncGemini, syncAll, syncWatch, convert, toCommand]
   if (!modes.some(Boolean)) return false
   validateTransferExclusivity(modes)
+  validateSyncOutput(args)
   const dryRun = args.includes("--dry-run")
   const overwrite = args.includes("--overwrite")
   if (syncProject) await handleSyncProject(args, options?.syncFileSystem)
@@ -2049,11 +2117,20 @@ export const skillCommand: Command<SkillCommandOptions> = {
   name: "skill",
   description: "Read, list, sync, and convert skills",
   usage:
-    "swiz skill [--raw] [--no-front-matter] [skill-name] | --sync-project --from <agent> [--to <agent>] [--project <path>] [skill-name|--all] [--dry-run] [--overwrite] | --sync --from <agent> [--to <agent>] [--dry-run] [--overwrite] | --sync-gemini [--dry-run] [--overwrite] | --sync-all [--agents <hub,agent,...>] [--dry-run] | --sync-watch [--agents <hub,agent,...>] [--dry-run] [--install|--uninstall] | --sync-watch --from <agent> [--to <agent>] [--dry-run] [--overwrite] | --convert --from <agent> --to <agent> [skill-name] [--dry-run] [--overwrite] | --to-command --from <agent> [skill-name] [--dry-run] [--overwrite]",
+    "swiz skill [--raw] [--no-front-matter] [skill-name] | --sync-project --from <agent> [--to <agent>] [--project <path>] [skill-name|--all] [--dry-run] [--overwrite] | --sync --from <agent> [--to <agent>] [--dry-run] [--overwrite] [--json [--include-unchanged]] | --sync-gemini [--dry-run] [--overwrite] [--json [--include-unchanged]] | --sync-all [--agents <hub,agent,...>] [--dry-run] [--json [--include-unchanged]] | --sync-watch [--agents <hub,agent,...>] [--dry-run] [--install|--uninstall] | --sync-watch --from <agent> [--to <agent>] [--dry-run] [--overwrite] | --convert --from <agent> --to <agent> [skill-name] [--dry-run] [--overwrite] | --to-command --from <agent> [skill-name] [--dry-run] [--overwrite]",
   options: [
     { flags: "<skill-name>", description: "Print the skill content (omit to list all skills)" },
     { flags: "--raw", description: "Skip inline command expansion (!`cmd` substitutions)" },
     { flags: "--no-front-matter", description: "Strip YAML frontmatter from output" },
+    {
+      flags: "--json",
+      description:
+        "Emit one JSON line per file and a final summary for --sync or --sync-all, including dry runs",
+    },
+    {
+      flags: "--include-unchanged",
+      description: "With --json, include identical and conversion-equivalent files",
+    },
     {
       flags: "--sync",
       description:

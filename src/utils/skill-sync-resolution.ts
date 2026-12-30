@@ -90,8 +90,20 @@ export type SkillFileResolutionKind =
 export interface SkillFileResolution {
   kind: SkillFileResolutionKind
   path: string
-  /** Evidence behind the verdict, for anything other than same/equivalent/target-only. */
+  /** Human-readable explanation. Output formats never need to interpret this text. */
   reason?: string
+  /** What established the ordering or the merge base, when available. */
+  evidence?:
+    | "snapshot"
+    | "recorded"
+    | "history-start"
+    | "merge"
+    | "mtime"
+    | "conversion"
+    | "removal"
+  base?: string
+  /** Pre-write identities of the two regular files read by the resolver. */
+  hashes?: { sourceHash: string; targetHash: string }
   /** Content to place in the target; present for source-newer, added, and merged. */
   write?: SkillFileWrite
   /** The verdict relied on tool-name conversion between source and target. */
@@ -142,6 +154,7 @@ export interface SkillResolutionPlan {
 interface FileSide {
   path: string
   bytes: Uint8Array
+  blob: string
   mtimeMs: number
   mode: number
 }
@@ -182,7 +195,7 @@ function describeDay(epochMs: number): string {
 
 async function readSide(path: string): Promise<FileSide> {
   const [stats, bytes] = await Promise.all([lstat(path), Bun.file(path).bytes()])
-  return { path, bytes, mtimeMs: stats.mtimeMs, mode: stats.mode & 0o777 }
+  return { path, bytes, blob: gitBlobId(bytes), mtimeMs: stats.mtimeMs, mode: stats.mode & 0o777 }
 }
 
 function isConvertedCopy(
@@ -261,10 +274,9 @@ function targetCandidates(context: SkillResolutionContext): HistoryCandidate[] {
  */
 async function findRecordedVersion(
   path: string,
-  bytes: Uint8Array,
+  { bytes, blob }: FileSide,
   candidates: HistoryCandidate[]
 ): Promise<HistoryMatch | null> {
-  const blob = gitBlobId(bytes)
   let match: HistoryMatch | null = null
   for (const { history, inTarget, convert } of candidates) {
     if (effectiveConverter(path, convert)) continue
@@ -336,17 +348,24 @@ async function sourceNewerWrite(
   return { copyFrom: source.path }
 }
 
-const CONVERSION_OVERLAP_REASON =
-  "source edits overlap lines that differ between agents only by tool names"
+function conversionConflict(path: string, base: string): SkillFileResolution {
+  return {
+    kind: "diverged",
+    path,
+    evidence: "conversion",
+    base,
+    reason: "source edits overlap lines that differ between agents only by tool names",
+  }
+}
 
 /** Whether a side's bytes differ from its own snapshot at the last sync; null when unknown. */
 async function changedSinceSync(
   snapshot: SkillHistory | undefined,
   path: string,
-  bytes: Uint8Array
+  blob: string
 ): Promise<boolean | null> {
   const recorded = snapshot ? (await snapshot.versions(path))[0] : undefined
-  return recorded ? recorded.blob !== gitBlobId(bytes) : null
+  return recorded ? recorded.blob !== blob : null
 }
 
 /**
@@ -361,24 +380,25 @@ async function resolveBySyncSnapshots(
   target: FileSide
 ): Promise<SkillFileResolution | null> {
   const [sourceChanged, targetChanged] = await Promise.all([
-    changedSinceSync(context.baseline, path, source.bytes),
-    changedSinceSync(context.targetBaseline, path, target.bytes),
+    changedSinceSync(context.baseline, path, source.blob),
+    changedSinceSync(context.targetBaseline, path, target.blob),
   ])
   if (sourceChanged === null || targetChanged === null || sourceChanged === targetChanged) {
     return null
   }
+  const snapshot = { path, evidence: "snapshot", base: "last sync" } as const
   if (targetChanged) {
     return {
       kind: "target-newer",
-      path,
+      ...snapshot,
       reason: "target changed since the last sync; source has not",
     }
   }
   const write = await sourceNewerWrite(context, path, { source, target }, null)
-  if (!write) return { kind: "diverged", path, reason: CONVERSION_OVERLAP_REASON }
+  if (!write) return conversionConflict(path, snapshot.base)
   return {
     kind: "source-newer",
-    path,
+    ...snapshot,
     reason: "source changed since the last sync; target has not",
     write,
   }
@@ -391,17 +411,20 @@ async function resolveByRecordedVersions(
   source: FileSide,
   target: FileSide
 ): Promise<SkillFileResolution | null> {
-  const sourceMatch = await findRecordedVersion(path, source.bytes, sourceCandidates(context))
-  const targetMatch = await findRecordedVersion(path, target.bytes, targetCandidates(context))
-  const converted = Boolean(sourceMatch?.converted || targetMatch?.converted)
+  const sourceMatch = await findRecordedVersion(path, source, sourceCandidates(context))
+  const targetMatch = await findRecordedVersion(path, target, targetCandidates(context))
+  // A vocabulary lookup can match verbatim text. Only report a conversion if the bytes differ.
+  const converted = Boolean(
+    (sourceMatch && sourceMatch.version.blob !== source.blob) ||
+      (targetMatch && targetMatch.version.blob !== target.blob)
+  )
   const verdict = orderRecordedVersions(sourceMatch, targetMatch, source, target)
   if (!verdict) return null
-  if (verdict.newer === "target") {
-    return { kind: "target-newer", path, reason: verdict.reason, converted }
-  }
+  const { newer, ...proof } = verdict
+  if (newer === "target") return { kind: "target-newer", path, ...proof, converted }
   const write = await sourceNewerWrite(context, path, { source, target }, sourceMatch)
-  if (!write) return { kind: "diverged", path, reason: CONVERSION_OVERLAP_REASON }
-  return { kind: "source-newer", path, reason: verdict.reason, write, converted }
+  if (!write) return conversionConflict(path, proof.base)
+  return { kind: "source-newer", path, ...proof, write, converted }
 }
 
 function orderRecordedVersions(
@@ -409,25 +432,50 @@ function orderRecordedVersions(
   targetMatch: HistoryMatch | null,
   source: FileSide,
   target: FileSide
-): { newer: "source" | "target"; reason: string } | null {
+): {
+  newer: "source" | "target"
+  reason: string
+  evidence: "recorded" | "mtime"
+  base: string
+} | null {
   if (sourceMatch && targetMatch) {
     const s = describeVersion(sourceMatch.version)
     const t = describeVersion(targetMatch.version)
     if (targetMatch.version.date > sourceMatch.version.date) {
-      return { newer: "target", reason: `source matches older ${s}; target matches ${t}` }
+      return {
+        newer: "target",
+        evidence: "recorded",
+        base: sourceMatch.version.sha,
+        reason: `source matches older ${s}; target matches ${t}`,
+      }
     }
     if (sourceMatch.version.date > targetMatch.version.date) {
-      return { newer: "source", reason: `target matches older ${t}; source matches ${s}` }
+      return {
+        newer: "source",
+        evidence: "recorded",
+        base: targetMatch.version.sha,
+        reason: `target matches older ${t}; source matches ${s}`,
+      }
     }
     return null
   }
   if (sourceMatch && target.mtimeMs >= sourceMatch.version.date) {
     const s = describeVersion(sourceMatch.version)
-    return { newer: "target", reason: `source matches ${s}; target has later unrecorded edits` }
+    return {
+      newer: "target",
+      evidence: "mtime",
+      base: sourceMatch.version.sha,
+      reason: `source matches ${s}; target has later unrecorded edits`,
+    }
   }
   if (targetMatch && source.mtimeMs >= targetMatch.version.date) {
     const t = describeVersion(targetMatch.version)
-    return { newer: "source", reason: `target matches ${t}; source has later unrecorded edits` }
+    return {
+      newer: "source",
+      evidence: "mtime",
+      base: targetMatch.version.sha,
+      reason: `target matches ${t}; source has later unrecorded edits`,
+    }
   }
   return null
 }
@@ -442,14 +490,21 @@ async function resolveByHistoryStart(
   const targetStart = (await context.targetHistory.versions(path)).at(-1)
   if (targetStart && source.mtimeMs < targetStart.date) {
     const reason = `source last changed ${describeDay(source.mtimeMs)}, before target history began at ${describeVersion(targetStart)}`
-    return { kind: "target-newer", path, reason }
+    return { kind: "target-newer", path, reason, evidence: "history-start", base: targetStart.sha }
   }
   const sourceStart = (await context.sourceHistory.versions(path)).at(-1)
   if (sourceStart && target.mtimeMs < sourceStart.date) {
     const reason = `target last changed ${describeDay(target.mtimeMs)}, before source history began at ${describeVersion(sourceStart)}`
     const write = await sourceNewerWrite(context, path, { source, target }, null)
-    if (!write) return { kind: "diverged", path, reason: CONVERSION_OVERLAP_REASON }
-    return { kind: "source-newer", path, reason, write }
+    if (!write) return conversionConflict(path, sourceStart.sha)
+    return {
+      kind: "source-newer",
+      path,
+      reason,
+      write,
+      evidence: "history-start",
+      base: sourceStart.sha,
+    }
   }
   return null
 }
@@ -513,28 +568,34 @@ async function resolveByMerge(
   if (!base) return null
   const ours = decode(target.bytes)
   const since = describeVersion(base.version)
+  const proof = {
+    path,
+    evidence: "merge",
+    base: base.version.sha,
+    converted: theirs !== decode(source.bytes),
+  } as const
   const merged = await mergeText(ours, base.text, theirs)
   if (merged === null) {
-    return { kind: "diverged", path, reason: `both sides edited the same lines since ${since}` }
+    return { kind: "diverged", ...proof, reason: `both sides edited the same lines since ${since}` }
   }
   if (merged === ours) {
     return {
       kind: "target-newer",
-      path,
+      ...proof,
       reason: `target already contains source edits since ${since}`,
     }
   }
   if (merged === theirs) {
     return {
       kind: "source-newer",
-      path,
+      ...proof,
       reason: `source extends target since ${since}`,
       write: { content: theirs },
     }
   }
   return {
     kind: "merged",
-    path,
+    ...proof,
     reason: `merged edits from both sides since ${since}`,
     write: { content: merged },
   }
@@ -548,13 +609,27 @@ async function resolveSharedFile(
     readSide(join(context.sourceDir, path)),
     readSide(join(context.targetDir, path)),
   ])
+  const result = await classifySharedFile(context, path, source, target)
+  result.hashes = { sourceHash: source.blob, targetHash: target.blob }
+  if (result.kind === "source-newer" && result.write && "content" in result.write) {
+    result.converted ||= result.write.content !== decode(source.bytes)
+  }
+  return result
+}
+
+async function classifySharedFile(
+  context: SkillResolutionContext,
+  path: string,
+  source: FileSide,
+  target: FileSide
+): Promise<SkillFileResolution> {
   if (Buffer.from(source.bytes).equals(target.bytes)) {
     return source.mode === target.mode
       ? { kind: "same", path }
       : { kind: "diverged", path, reason: "permissions differ" }
   }
   if (isConvertedCopy(context, path, source, target)) {
-    return { kind: "equivalent", path, converted: true }
+    return { kind: "equivalent", path, evidence: "conversion", converted: true }
   }
   return (
     (await resolveBySyncSnapshots(context, path, source, target)) ??
@@ -577,7 +652,7 @@ async function resolveSourceOnly(
   const removal = await context.targetHistory.removal(path)
   if (removal) {
     const reason = `removed from target in ${describeVersion(removal)}`
-    return { kind: "target-newer", path, reason }
+    return { kind: "target-newer", path, reason, evidence: "removal", base: removal.sha }
   }
   const copyFrom = join(context.sourceDir, path)
   const convert =
@@ -585,7 +660,14 @@ async function resolveSourceOnly(
     isConvertible(path) &&
     context.sourceEntries.get(path) === "file"
   const write = convert ? markdownWrite(context, await readSide(copyFrom)) : { copyFrom }
-  return { kind: "added", path, reason: "new in source", write, converted: "content" in write }
+  return {
+    kind: "added",
+    path,
+    reason: "new in source",
+    write,
+    converted: "content" in write,
+    evidence: "content" in write ? "conversion" : undefined,
+  }
 }
 
 async function resolveLink(

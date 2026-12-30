@@ -13,6 +13,8 @@ import { getHomeDir } from "../home.ts"
 export interface SkillSyncState {
   /** Root directory → skill name → tree stamp of that root's copy after the last pass. */
   roots: Record<string, Record<string, string>>
+  /** Time of the most recent successful two-way pass for each root and skill. */
+  lastSyncAt: Record<string, Record<string, string>>
 }
 
 export function skillSyncStatePath(homeDir = getHomeDir()): string {
@@ -23,11 +25,35 @@ export function skillSyncStatePath(homeDir = getHomeDir()): string {
 export async function loadSkillSyncState(path: string): Promise<SkillSyncState> {
   try {
     const parsed = (await Bun.file(path).json()) as Partial<SkillSyncState>
-    return parsed && typeof parsed.roots === "object" && parsed.roots !== null
-      ? { roots: parsed.roots }
-      : { roots: {} }
+    if (parsed?.roots && typeof parsed.roots === "object") {
+      // Older state files contain stamps only. File mtimes are not sync times.
+      const times = parsed.lastSyncAt
+      return { roots: parsed.roots, lastSyncAt: times && typeof times === "object" ? times : {} }
+    }
   } catch {
-    return { roots: {} }
+    // Missing or unreadable baseline.
+  }
+  return { roots: {}, lastSyncAt: {} }
+}
+
+/** Update a root's deletion baseline without treating a conflict as a successful sync. */
+export function recordSkillStamp(
+  state: SkillSyncState,
+  root: string,
+  name: string,
+  stamp: string,
+  syncedAt: string | null
+): void {
+  state.roots[root] ??= {}
+  state.lastSyncAt[root] ??= {}
+  const entries = state.roots[root]
+  const times = state.lastSyncAt[root]
+  if (stamp) {
+    entries[name] = stamp
+    if (syncedAt) times[name] = syncedAt
+  } else {
+    delete entries[name]
+    delete times[name]
   }
 }
 

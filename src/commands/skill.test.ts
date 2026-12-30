@@ -6,6 +6,7 @@ import {
   lstat,
   mkdir,
   readlink,
+  rename,
   rm,
   stat,
   symlink,
@@ -15,6 +16,7 @@ import {
 import { join } from "node:path"
 import { AGENTS, getAgent } from "../agents.ts"
 import { convertSkillContent } from "../utils/skill-conversion.ts"
+import { gitBlobId } from "../utils/skill-git-history.ts"
 import { runCommandInProcess, useTempDir } from "../utils/test-utils.ts"
 import {
   parseFrontmatterField,
@@ -744,12 +746,13 @@ async function runGit(cwd: string, args: string[], env: Record<string, string> =
     // Isolate from the developer's global config, hooks, and signing setup.
     env: { ...process.env, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1", ...env },
   })
-  const [, stderr] = await Promise.all([
+  const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
   ])
   await proc.exited
   if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${stderr}`)
+  return stdout.trim()
 }
 
 /** Commit everything under `repo` (initialising it on first use) at a fixed date. */
@@ -780,6 +783,333 @@ async function setMtime(path: string, isoDate: string) {
 }
 
 const TEN_LINES = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n"
+
+function jsonLines(stdout: string) {
+  // Parse every line, including any accidental heading, extra blank line or prose footer.
+  expect(stdout.endsWith("\n")).toBe(true)
+  return stdout
+    .slice(0, -1)
+    .split("\n")
+    .map((line) => JSON.parse(line))
+}
+
+function syncSummary(counts: Record<string, number>) {
+  return {
+    schema: 1,
+    summary: {
+      copied: 0,
+      updated: 0,
+      overwritten: 0,
+      unchanged: 0,
+      skipped: 0,
+      removed: 0,
+      failed: 0,
+      ...counts,
+    },
+  }
+}
+
+function verdict(
+  path: string,
+  [source, target]: [string | null, string | null],
+  action: string,
+  reason: string,
+  details: Record<string, unknown> = {}
+) {
+  const hash = (text: string | null) =>
+    text === null ? null : gitBlobId(new TextEncoder().encode(text))
+  return {
+    schema: 1,
+    skill: "resolve-conflicts",
+    path,
+    action,
+    reason,
+    newer: null,
+    base: null,
+    converted: false,
+    sourceHash: hash(source),
+    targetHash: hash(target),
+    lastSyncAt: null,
+    ...details,
+  }
+}
+
+describe("swiz skill sync JSON", () => {
+  const oneWay = ["--sync", "--from", "claude", "--to", "gemini"]
+  const twoWay = ["--sync-all", "--agents", "claude,gemini"]
+  const skill = "resolve-conflicts"
+
+  async function roots() {
+    const home = await createTempDir()
+    const source = join(home, ".claude", "skills", skill)
+    const target = join(home, ".gemini", "skills", skill)
+    const run = async (args: string[], ...flags: string[]) => {
+      const result = await runSkillCli([...args, "--json", ...flags], home)
+      expect(result.stderr).toBe("")
+      expect(result.exitCode).toBe(0)
+      return jsonLines(result.stdout)
+    }
+    return { home, source, target, run }
+  }
+
+  test("reports decisions from the original bytes and full commits in preview and on disk", async () => {
+    const { home, source, target, run } = await roots()
+    const repo = join(home, ".gemini", "skills")
+    await writeSkill(target, "first\n", {
+      "committed.md": "one\n",
+      "history.md": "imported\n",
+      "keep.md": "base\n",
+      "merge.md": TEN_LINES,
+      "removed.md": "retired\n",
+      "same.md": "same\n",
+    })
+    await commitAll(repo, "initial", "2026-01-01T00:00:00Z")
+    const base = await runGit(repo, ["rev-parse", "HEAD"])
+    await Bun.write(join(target, "committed.md"), "two\n")
+    await rename(join(target, "removed.md"), join(home, "retired"))
+    await commitAll(repo, "revision", "2026-02-01T00:00:00Z")
+    const revision = await runGit(repo, ["rev-parse", "HEAD"])
+    const ours = TEN_LINES.replace("a\n", "target\n")
+    const theirs = TEN_LINES.replace("j\n", "source\n")
+    await Bun.write(join(target, "merge.md"), ours)
+    await Bun.write(join(target, "keep.md"), "local\n")
+    await Bun.write(join(target, "target.md"), "mine\n")
+    await writeSkill(source, "second\n", {
+      "committed.md": "one\n",
+      "history.md": "old\n",
+      "keep.md": "base\n",
+      "merge.md": theirs,
+      "new.md": "new\n",
+      "removed.md": "retired\n",
+      "same.md": "same\n",
+    })
+    await setMtime(join(source, "history.md"), "2025-12-01T00:00:00Z")
+
+    const expected = [
+      verdict("SKILL.md", ["second\n", "first\n"], "update", "source-newer", {
+        newer: "source",
+        base,
+      }),
+      verdict("committed.md", ["one\n", "two\n"], "keep", "target-newer", {
+        newer: "target",
+        base,
+      }),
+      verdict("history.md", ["old\n", "imported\n"], "keep", "history-start", {
+        newer: "target",
+        base,
+      }),
+      verdict("keep.md", ["base\n", "local\n"], "keep", "target-newer", { newer: "target", base }),
+      verdict("merge.md", [theirs, ours], "update", "merged", { base }),
+      verdict("new.md", ["new\n", null], "add", "added"),
+      verdict("removed.md", ["retired\n", null], "keep", "removed-in-target", {
+        newer: "target",
+        base: revision,
+      }),
+      verdict("target.md", [null, "mine\n"], "keep", "target-only"),
+      syncSummary({ updated: 1 }),
+    ]
+    expect(await run(oneWay, "--dry-run")).toEqual(expected)
+    expect(await Bun.file(join(target, "SKILL.md")).text()).toBe("first\n")
+    expect(await run(oneWay)).toEqual(expected)
+    expect(await Bun.file(join(target, "SKILL.md")).text()).toBe("second\n")
+    expect(await Bun.file(join(target, "keep.md")).text()).toBe("local\n")
+    expect(await Bun.file(join(target, "merge.md")).text()).toBe(ours.replace("j\n", "source\n"))
+    expect(existsSync(join(target, "removed.md"))).toBe(false)
+  })
+
+  test("a whole copy reports converted Markdown once and hashes the link text", async () => {
+    const { home, source, target, run } = await roots()
+    await writeSkill(source, "Use Bash.\n", { "notes/tips.md": "Read it.\n", "run.sh": "run\n" })
+    await symlink("missing-file", join(source, "link"))
+    const expected = [
+      verdict("SKILL.md", ["Use Bash.\n", null], "converted", "added", { converted: true }),
+      verdict("link", ["missing-file", null], "add", "added"),
+      verdict("notes/tips.md", ["Read it.\n", null], "converted", "added", { converted: true }),
+      verdict("run.sh", ["run\n", null], "add", "added"),
+      syncSummary({ copied: 1 }),
+    ]
+    expect(await run(oneWay, "--dry-run")).toEqual(expected)
+    expect(existsSync(target)).toBe(false)
+    const prose = await runSkillCli([...oneWay, "--dry-run"], home)
+    expect(prose.stdout).toBe(
+      "Dry run: syncing Claude Code → Gemini CLI skills (no files will be changed).\n" +
+        "Sources: ~/.claude/skills\nTarget: ~/.gemini/skills\n\n" +
+        "  - would copy resolve-conflicts\n" +
+        "    - would convert resolve-conflicts/SKILL.md to target tool names\n" +
+        "    - would convert resolve-conflicts/notes/tips.md to target tool names\n\n" +
+        "Summary: 1 copied, 0 updated, 0 overwritten, 0 unchanged, 0 skipped\n"
+    )
+    expect(await run(oneWay)).toEqual(expected)
+    expect(await Bun.file(join(target, "SKILL.md")).text()).toBe("Use run_shell_command.\n")
+    expect(await run(oneWay)).toEqual([syncSummary({ unchanged: 1 })])
+    expect(await run(oneWay, "--include-unchanged")).toEqual([
+      verdict("SKILL.md", ["Use Bash.\n", "Use run_shell_command.\n"], "unchanged", "equivalent", {
+        converted: true,
+      }),
+      verdict("link", ["missing-file", "missing-file"], "unchanged", "equivalent"),
+      verdict("notes/tips.md", ["Read it.\n", "read_file it.\n"], "unchanged", "equivalent", {
+        converted: true,
+      }),
+      verdict("run.sh", ["run\n", "run\n"], "unchanged", "equivalent"),
+      syncSummary({ unchanged: 1 }),
+    ])
+  })
+
+  test("a skipped skill never claims a write, and an overwrite reports conversions and removals", async () => {
+    const { source, target, run } = await roots()
+    await writeSkill(source, "Use Bash.\n", { "notes.md": "Read it.\n", script: "incoming" })
+    await writeSkill(target, "local\n", { "obsolete.md": "old\n", script: "mine" })
+    expect(await run(oneWay)).toEqual([
+      verdict("SKILL.md", ["Use Bash.\n", "local\n"], "conflict", "diverged"),
+      verdict("notes.md", ["Read it.\n", null], "keep", "added", { converted: true }),
+      verdict("obsolete.md", [null, "old\n"], "keep", "target-only"),
+      verdict("script", ["incoming", "mine"], "conflict", "diverged"),
+      syncSummary({ skipped: 1 }),
+    ])
+    expect(existsSync(join(target, "notes.md"))).toBe(false)
+    const expected = [
+      verdict("SKILL.md", ["Use Bash.\n", "local\n"], "converted", "diverged", { converted: true }),
+      verdict("notes.md", ["Read it.\n", null], "converted", "added", { converted: true }),
+      verdict("obsolete.md", [null, "old\n"], "remove", "target-only"),
+      verdict("script", ["incoming", "mine"], "update", "diverged"),
+      syncSummary({ overwritten: 1 }),
+    ]
+    expect(await run(oneWay, "--overwrite", "--dry-run")).toEqual(expected)
+    expect(existsSync(join(target, "obsolete.md"))).toBe(true)
+    expect(await run(oneWay, "--overwrite")).toEqual(expected)
+    expect(existsSync(join(target, "obsolete.md"))).toBe(false)
+    expect(await Bun.file(join(target, "notes.md")).text()).toBe("read_file it.\n")
+  })
+
+  test("two-way copies and removals include direction and use the previous successful pass", async () => {
+    const { home, source, target, run } = await roots()
+    const statePath = join(home, ".swiz", "skill-sync-state.json")
+    const direction = { from: "claude", to: "gemini" }
+    await writeSkill(source, "Use Bash.\n", { "notes/data": "one" })
+    const expected = [
+      verdict("SKILL.md", ["Use Bash.\n", null], "converted", "added", {
+        ...direction,
+        converted: true,
+      }),
+      verdict("notes/data", ["one", null], "add", "added", direction),
+      syncSummary({ copied: 1 }),
+    ]
+    expect(await run(twoWay, "--dry-run")).toEqual(expected)
+    expect(existsSync(statePath)).toBe(false)
+    expect(await run(twoWay)).toEqual(expected)
+    const initial = await Bun.file(statePath).text()
+    const lastSyncAt = JSON.parse(initial).lastSyncAt[join(home, ".gemini", "skills")][skill]
+    expect(new Date(lastSyncAt).toISOString()).toBe(lastSyncAt)
+    const unchanged = await run(oneWay, "--include-unchanged", "--dry-run")
+    expect(unchanged[0].lastSyncAt).toBe(lastSyncAt)
+    await rename(source, join(home, "retired"))
+    const removed = { ...direction, base: "last sync", lastSyncAt }
+    const removal = [
+      verdict("SKILL.md", [null, "Use run_shell_command.\n"], "remove", "target-only", removed),
+      verdict("notes/data", [null, "one"], "remove", "target-only", removed),
+      syncSummary({ removed: 1 }),
+    ]
+    expect(await run(twoWay, "--dry-run")).toEqual(removal)
+    expect(await Bun.file(statePath).text()).toBe(initial)
+    expect(existsSync(target)).toBe(true)
+    const applied = await runSkillCli([...twoWay, "--json"], home, {
+      syncFileSystem: {
+        async trashDirectory(path) {
+          await rename(path, join(home, "trash"))
+          return true
+        },
+      },
+    })
+    expect(applied.stderr).toBe("")
+    expect(applied.exitCode).toBe(0)
+    expect(jsonLines(applied.stdout)).toEqual(removal)
+    expect(existsSync(target)).toBe(false)
+    expect(await run(twoWay)).toEqual([syncSummary({})])
+  })
+
+  test("reports both directions of a conflict and reads legacy stamps without inventing dates", async () => {
+    const { home, source, target, run } = await roots()
+    await writeSkill(source, "left")
+    await writeSkill(target, "right")
+    const state = join(home, ".swiz", "skill-sync-state.json")
+    const gemini = join(home, ".gemini", "skills")
+    await Bun.write(state, JSON.stringify({ roots: { [gemini]: { [skill]: "old-stamp" } } }))
+    const expected = [
+      verdict("SKILL.md", ["right", "left"], "conflict", "diverged", {
+        from: "gemini",
+        to: "claude",
+      }),
+      verdict("SKILL.md", ["left", "right"], "conflict", "diverged", {
+        from: "claude",
+        to: "gemini",
+      }),
+      syncSummary({ skipped: 2 }),
+    ]
+    expect(await run(twoWay, "--dry-run")).toEqual(expected)
+    expect(await run(twoWay)).toEqual(expected)
+    expect((await Bun.file(state).json()).lastSyncAt[gemini][skill]).toBeUndefined()
+    await Bun.write(join(target, "SKILL.md"), "left")
+    expect(await run(oneWay, "--include-unchanged")).toEqual([
+      verdict("SKILL.md", ["left", "left"], "unchanged", "equivalent"),
+      syncSummary({ unchanged: 1 }),
+    ])
+  })
+
+  test("incremental conversion escapes a newline in the path and ignores an invalid timestamp", async () => {
+    const { home, source, target, run } = await roots()
+    const path = "notes/conflict\nkeep.md"
+    await writeSkill(source, "same\n")
+    await writeSkill(target, "same\n", { [path]: "Use run_shell_command.\n" })
+    const root = join(home, ".claude", "skills")
+    await Bun.write(
+      join(home, ".swiz", "skill-sync-state.json"),
+      JSON.stringify({
+        roots: { [root]: { [skill]: "stamp" } },
+        lastSyncAt: { [root]: { [skill]: "damaged" } },
+      })
+    )
+    const expected = [
+      verdict(path, ["Use run_shell_command.\n", null], "add", "added", { converted: true }),
+      syncSummary({ updated: 1 }),
+    ]
+    expect(await run(["--sync-gemini"], "--dry-run")).toEqual(expected)
+    expect(await run(["--sync-gemini"])).toEqual(expected)
+    expect(await Bun.file(join(source, path)).text()).toBe("Use Bash.\n")
+  })
+
+  test("empty input and a failed copy emit only their summaries, with errors on stderr", async () => {
+    const { home, source, target, run } = await roots()
+    expect(await run(oneWay)).toEqual([syncSummary({})])
+    await writeSkill(source, "incoming")
+    const result = await runSkillCli([...oneWay, "--json"], home, {
+      syncFileSystem: {
+        async copyDirectory() {
+          throw new Error("copy refused")
+        },
+      },
+    })
+    expect(result.exitCode).not.toBe(0)
+    expect(result.stderr).toContain("resolve-conflicts: copy refused")
+    expect(jsonLines(result.stdout)).toEqual([syncSummary({ failed: 1 })])
+    expect(existsSync(target)).toBe(false)
+  })
+
+  test("rejects unsupported output combinations before starting a watch or copying files", async () => {
+    const { home, source, target } = await roots()
+    await writeSkill(source, "incoming")
+    for (const args of [
+      ["--sync-watch", "--json", "--dry-run", "--install"],
+      ["--sync-project", "--from", "claude", "--json"],
+      [...oneWay, "--include-unchanged"],
+    ]) {
+      const result = await runSkillCli(args, home)
+      expect(result.stdout).toBe("")
+      expect(result.exitCode).not.toBe(0)
+      expect(result.stderr).toContain("requires")
+    }
+    expect(existsSync(target)).toBe(false)
+  })
+})
 
 describe("swiz skill --sync conflict resolution", () => {
   test("a converted copy of the target is unchanged, not a conflict", async () => {
