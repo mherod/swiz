@@ -146,10 +146,9 @@ export function normalizePreToolDenyReason(
 
 /**
  * How file-edit denies are softened for the current call:
- * - "skill-active": a skill is driving the session; every edit deny downgrades
- *   (edit gates firing mid-skill create catch-22s).
- * - "edit-protected": any other file edit; denies downgrade to advisory context
- *   except from skill-enforcement gates, whose mandates keep blocking.
+ * - "skill-active": ordinary edit gates become advisory to avoid blocking the skill.
+ * - "edit-protected": skill-enforcement gates also keep their mandates.
+ * Both modes preserve the scripted source rule on the destination file.
  */
 export type FileEditDenyDowngrade = "skill-active" | "edit-protected" | null
 
@@ -162,9 +161,8 @@ export function isSkillGateHook(hookFile: string): boolean {
 }
 
 /**
- * File edits are never hard-blocked. While a skill is recently active every
- * deny downgrades; otherwise all denies downgrade except skill-enforcement
- * gates, which must keep their invoke-the-skill-first mandate.
+ * Select the file-edit policy for the call. Per-hook exceptions are applied by
+ * downgradesDeny when the results are collected.
  */
 export async function resolveFileEditDenyDowngrade(
   payload: Record<string, any>,
@@ -232,6 +230,8 @@ function collectInputRewrite(resp: Record<string, any> | null, acc: PreToolAccum
 }
 
 function downgradesDeny(mode: FileEditDenyDowngrade, hookFile: string): boolean {
+  // A script can pass its generated output to a native edit instead of writing it directly.
+  if (hookFile === "pretooluse-scripted-source-edits") return false
   if (mode === "skill-active") return true
   if (mode === "edit-protected") return !isSkillGateHook(hookFile)
   return false
@@ -369,9 +369,7 @@ export class PreToolUseStrategy implements HookExecutionStrategy {
 
     return runStrategyPipeline(ctx, {
       onResult: (result, abort) => {
-        // Only abort early when no downgrade mode could rescue any deny; in
-        // edit-protected mode a skill-gate deny may still win, but hooks are
-        // cheap relative to a wrongly-cancelled downgrade pass.
+        // For edits, collect all results before applying per-hook exceptions.
         if (!downgradeMode && result.parsed && isDeny(result.parsed)) {
           firstDeny ??= result
           abort()

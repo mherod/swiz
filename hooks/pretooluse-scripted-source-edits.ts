@@ -4,12 +4,12 @@
  * PreToolUse hook: steer agents away from scripts that edit JS/TS files.
  *
  * Saving a script whose Node, Bun or Deno write calls target JS/TS source gets a warning.
- * Running one is denied. Inline `-e` scripts belong to pretooluse-inline-script-write-gate.
+ * Running one or regenerating the same output with a patch is denied.
+ * Inline `-e` scripts belong to pretooluse-inline-script-write-gate.
  */
 
-import { basename, dirname, resolve } from "node:path"
+import { basename, resolve } from "node:path"
 import { resolveShellCwd } from "../src/cwd.ts"
-import { git } from "../src/git-helpers.ts"
 import { getHomeDirOrNull } from "../src/home.ts"
 import {
   preToolUseAllow,
@@ -20,9 +20,15 @@ import {
   type SwizToolHook,
 } from "../src/SwizHook.ts"
 import { fileEditHookInputSchema, shellHookInputSchema } from "../src/schemas.ts"
-import { isFileEditTool, isShellTool } from "../src/tool-matchers.ts"
+import {
+  extractFileEditTargetPaths,
+  isFileEditTool,
+  isShellTool,
+  shellCommandFromInput,
+} from "../src/tool-matchers.ts"
 import { shellInvocations } from "../src/utils/dependency-commands.ts"
 import { computeProjectedContent } from "../src/utils/edit-projection.ts"
+import { protectedSourceEdit, SCRIPT_DENIAL } from "../src/utils/scripted-source-targets.ts"
 import { splitHeredocBodies } from "../src/utils/shell-heredocs.ts"
 import { findSourceWrites, type SourceWrite } from "../src/utils/source-write-detection.ts"
 import { isSafeTempPath } from "./pretooluse-banned-commands.ts"
@@ -190,32 +196,21 @@ function isProjectSource(target: string, cwd: string): boolean {
   return !isSafeTempPath(path) && !GENERATED_TARGET_RE.test(target)
 }
 
-/** The JS/TS files a script writes, and the modules that were read to find their paths. */
-async function projectWrites(
-  script: ScriptSource
-): Promise<{ writes: SourceWrite[]; modules: string[] }> {
+async function projectWrites(script: ScriptSource): Promise<SourceWrite[]> {
   const { path, cwd, args = [], saved = [] } = script
-  const modules: string[] = []
   const readModule = (module: string) => {
-    modules.push(module)
     const body = saved.findLast((file) => file.path === module)?.body
     return body === undefined ? readScript(module) : Promise.resolve(body)
   }
   const writes = await findSourceWrites(script.body, { args, path, cwd, readModule })
-  return { writes: writes.filter(({ target }) => isProjectSource(target, cwd)), modules }
+  return writes.filter(({ target }) => isProjectSource(target, cwd))
 }
 
-/** A committed, unmodified script is part of the project, such as a code generator. */
-async function isCommitted(path: string): Promise<boolean> {
-  const folder = dirname(path)
-  if (!(await git(["ls-files", "--", path], folder))) return false
-  return (await git(["status", "--porcelain", "--", path], folder)) === ""
-}
-
-function listWrites(writes: SourceWrite[]): string {
+function listWrites(writes: SourceWrite[], cwd?: string): string {
+  // A later patch may arrive from a different working directory. Keep denied paths absolute.
   const lines = writes
-    .slice(0, MAX_LISTED_WRITES)
-    .map(({ api, target }) => `  • ${api}(...) → ${target}`)
+    .slice(0, cwd ? writes.length : MAX_LISTED_WRITES)
+    .map(({ api, target }) => `  • ${api}(...) → ${cwd ? resolve(cwd, target) : target}`)
   const hidden = writes.length - lines.length
   if (hidden > 0) lines.push(`  • and ${hidden} more`)
   return lines.join("\n")
@@ -227,17 +222,23 @@ const NATIVE_TOOL_STEPS = [
   "  • Write tool — create a file, or replace all of its content",
 ].join("\n")
 
-function denyRun(label: string, writes: SourceWrite[]): SwizHookOutput {
+const OUTPUT_GUIDANCE = [
+  "Do not recreate this output in memory and submit it as a patch.",
+  "For generated data, change the generator to write a .json file and import that data.",
+  "Use the Edit or Write tool for ordinary source changes.",
+].join("\n")
+
+function denyRun(label: string, writes: SourceWrite[], cwd: string): SwizHookOutput {
   return preToolUseDeny(
     [
-      "Do not run scripts that write JavaScript or TypeScript files. These edits skip the checks that run on each Edit and Write.",
+      SCRIPT_DENIAL,
       "",
       `Detected in ${label}:`,
-      listWrites(writes),
+      listWrites(writes, cwd),
       "",
-      NATIVE_TOOL_STEPS,
+      OUTPUT_GUIDANCE,
       "",
-      "Scripts may still write to temporary, build and generated folders. Generators already committed to the repository may still run.",
+      "Scripts may still write to temporary, build and generated folders.",
     ].join("\n")
   )
 }
@@ -257,22 +258,24 @@ function warnSave(label: string, writes: SourceWrite[]): SwizHookOutput {
 
 async function evaluateSave(input: unknown): Promise<SwizHookOutput> {
   const parsed = fileEditHookInputSchema.parse(input)
-  const path = parsed.tool_input?.file_path ?? ""
-  if (!SCRIPT_FILE_RE.test(path) || TEST_FILE_RE.test(path)) return preToolUseAllow("")
-
-  const projected = await computeProjectedContent(
-    parsed.tool_name ?? "",
-    path,
-    parsed.tool_input ?? {}
-  )
-  if (!projected) return preToolUseAllow("")
+  const tool = parsed.tool_input ?? {}
   const { cwd } = resolveShellCwd({ cwd: parsed.cwd })
-  const { writes } = await projectWrites({ body: projected, path, cwd })
+  const targets = extractFileEditTargetPaths(tool).filter((target) => SCRIPT_FILE_RE.test(target))
+  const blocked = await protectedSourceEdit(parsed, cwd, targets)
+  if (blocked) return preToolUseDeny(`${blocked}\n\n${OUTPUT_GUIDANCE}`)
+
+  if (!tool.file_path || !SCRIPT_FILE_RE.test(tool.file_path) || TEST_FILE_RE.test(tool.file_path))
+    return preToolUseAllow("")
+  const path = resolve(cwd, tool.file_path)
+
+  const projected = await computeProjectedContent(parsed.tool_name ?? "", path, tool)
+  if (!projected) return preToolUseAllow("")
+  const writes = await projectWrites({ body: projected, path, cwd })
   if (writes.length === 0) return preToolUseAllow("")
 
   // Editing another part of an existing generator should not repeat the warning.
   const existing = await projectWrites({ body: await readScript(path), path, cwd })
-  const known = new Set(existing.writes.map(({ target }) => target))
+  const known = new Set(existing.map(({ target }) => target))
   const added = writes.filter(({ target }) => !known.has(target))
   return added.length > 0 ? warnSave(path, added) : preToolUseAllow("")
 }
@@ -292,11 +295,8 @@ async function evaluateRun(
   if (TEST_FILE_RE.test(path)) return null
   const bodies = saved.filter((file) => file.path === path).map((file) => file.body)
   if (bodies.length === 0) bodies.push(await readScript(path))
-  const { writes, modules } = await projectWrites({ ...script, body: bodies.join("\n") })
-  if (writes.length === 0) return null
-  // A committed patch tool given a new edit list is still a scripted edit.
-  const committed = await Promise.all([path, ...modules].map(isCommitted))
-  return committed.includes(false) ? denyRun(label, writes) : null
+  const writes = await projectWrites({ ...script, body: bodies.join("\n") })
+  return writes.length > 0 ? denyRun(label, writes, script.cwd) : null
 }
 
 async function evaluateRuns(command: ShellCommand): Promise<SwizHookOutput | null> {
@@ -322,8 +322,8 @@ async function evaluateHeredocs(command: ShellCommand): Promise<SwizHookOutput |
     const file = HEREDOC_FILE_RE.exec(header)?.[2]
     if (file) saved.push({ path: resolve(cwd, expand(file)), body })
     if (file || !isScriptOnStdin(header)) continue
-    const { writes } = await projectWrites({ body, path: resolve(cwd, "stdin.ts"), cwd, saved })
-    if (writes.length > 0) return denyRun("the script on standard input", writes)
+    const writes = await projectWrites({ body, path: resolve(cwd, "stdin.ts"), cwd, saved })
+    if (writes.length > 0) return denyRun("the script on standard input", writes, cwd)
   }
   return null
 }
@@ -331,7 +331,7 @@ async function evaluateHeredocs(command: ShellCommand): Promise<SwizHookOutput |
 async function evaluateSavedScripts({ cwd, saved }: ShellCommand): Promise<SwizHookOutput | null> {
   for (const { path, body } of saved) {
     if (TEST_FILE_RE.test(path)) continue
-    const { writes } = await projectWrites({ body, path, cwd, saved })
+    const writes = await projectWrites({ body, path, cwd, saved })
     if (writes.length > 0) return warnSave(path, writes)
   }
   return null
@@ -339,7 +339,7 @@ async function evaluateSavedScripts({ cwd, saved }: ShellCommand): Promise<SwizH
 
 async function evaluateCommand(input: unknown): Promise<SwizHookOutput> {
   const parsed = shellHookInputSchema.parse(input)
-  const text = parsed.tool_input?.command ?? ""
+  const text = shellCommandFromInput(parsed.tool_input).normalize("NFKC")
   if (!MAY_INVOLVE_SCRIPT_RE.test(text)) return preToolUseAllow("")
 
   const { cwd } = resolveShellCwd(parsed)
