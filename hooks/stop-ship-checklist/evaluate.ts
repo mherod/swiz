@@ -80,7 +80,9 @@ export async function prepareBlockingChecklistTasks(
     cwd
   )
   const next = nextChecklistStep(result.steps)
-  if (!next) return
+  // The checklist task itself tracks a startup handoff. Do not leave a
+  // second, impossible repair task after the session reports the blocker.
+  if (!next || next.startup) return
   await mergeChecklistStepsIntoTasks(next, sessionId, cwd)
   if (next.kind === "issues") {
     await updateCooldown(sessionId, cwd)
@@ -127,18 +129,31 @@ export async function collectShipChecklistStopParsed(
     collectHosted(context.gates.issues, deferred, () => collectPersonalRepoIssuesStopParsed(input)),
   ])
 
-  // Determine which are blocking
+  return combineFindings(gitResult, ciResult, issuesResult)
+}
+
+/** Acknowledgement applies to the CI step alone. Preserve other blockers and deferrals. */
+function combineFindings(
+  gitResult: GitWorkflowCollectResult | null,
+  ciResult: WorkflowStep | null | typeof deferredGithubCheck,
+  issuesResult: PersonalRepoIssuesCollect | null | typeof deferredGithubCheck
+): ShipChecklistResult {
+  const ci = ciResult === deferredGithubCheck ? null : ciResult
+  const unavailableCi = ci?.startup?.acknowledged ? ci.summary : undefined
   const steps = [
     collectGitStep(gitResult),
-    ciResult === deferredGithubCheck ? null : ciResult,
+    unavailableCi ? null : ci,
     issueWorkflowStep(issuesResult),
   ].filter((step) => step !== null)
 
   return {
     blocked: steps.length > 0,
+    unavailableCi,
     githubDeferred: ciResult === deferredGithubCheck || issuesResult === deferredGithubCheck,
     steps,
-    context: gitResult?.kind === "ok" ? gitResult.context : undefined,
+    context:
+      [gitResult?.kind === "ok" && gitResult.context, unavailableCi].filter(Boolean).join("\n\n") ||
+      undefined,
   }
 }
 
@@ -195,7 +210,7 @@ function githubDeferralNotice(
   return undefined
 }
 
-/** Complete the hook-owned task only after a successfully evaluated clean checklist. */
+/** A reported provider failure settles the handoff, never the failed check. */
 export async function settleShipChecklistTask(
   input: StopHookInput,
   result: ShipChecklistResult | null,
@@ -213,6 +228,8 @@ export async function settleShipChecklistTask(
 
   return await completeTask(input.session_id, SHIP_CHECKLIST_TASK_SUBJECT, {
     cwd: input.cwd ?? process.cwd(),
-    evidence: SHIP_CHECKLIST_COMPLETION_EVIDENCE,
+    evidence: result.unavailableCi
+      ? `note:${result.unavailableCi}`
+      : SHIP_CHECKLIST_COMPLETION_EVIDENCE,
   })
 }

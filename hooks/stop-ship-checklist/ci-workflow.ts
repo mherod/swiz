@@ -6,8 +6,8 @@
  */
 
 import type { ActionPlanItem } from "../../src/action-plan.ts"
-import { getRepoSlug, ghJsonViaDaemon as ghJson, git } from "../../src/git-helpers.ts"
-import { noteUnavailableGithubAdvice } from "../../src/github-advisories.ts"
+import { getRepoSlug, ghJson, ghJsonViaDaemon, git } from "../../src/git-helpers.ts"
+import { noteUnavailableGithubAdvice, optionalGithubCheck } from "../../src/github-advisories.ts"
 import { getIssueStore, getIssueStoreReader } from "../../src/issue-store.ts"
 import type { StopHookInput } from "../../src/schemas.ts"
 import { skillExistsForHookPayload } from "../../src/skill-utils.ts"
@@ -19,6 +19,7 @@ import {
 } from "../../src/utils/git-utils.ts"
 import { pollUntil } from "../../src/utils/poll-until.ts"
 
+import { inspectStartup, startupReport, startupStep } from "./ci-startup.ts"
 import type { WorkflowStep } from "./types.ts"
 
 // CI poll budget for the stop-ship checklist. MAX_POLL_MS caps the total
@@ -32,6 +33,8 @@ export const MAX_POLL_MS = 15_000
 
 export interface CIRun {
   databaseId?: number
+  headSha?: string
+  attempt?: number
   status: string
   conclusion: string
   workflowName: string
@@ -39,7 +42,14 @@ export interface CIRun {
   event: string
 }
 
-const CI_RUN_FIELDS = "databaseId,status,conclusion,workflowName,createdAt,event"
+function runListArgs(branch: string): string[] {
+  const fields = "databaseId,status,conclusion,workflowName,createdAt,event,headSha,attempt"
+  return ["run", "list", "--branch", branch, "--limit", "5", "--json", fields]
+}
+
+function relevantRuns(runs: CIRun[]): CIRun[] {
+  return runs.filter((r) => r.event !== "dynamic" && r.event !== "workflow_run")
+}
 
 /** Runs cached before the last push say nothing about the commit it delivered. */
 async function predatesPushedCommit(runs: CIRun[], cwd: string): Promise<boolean> {
@@ -58,14 +68,11 @@ async function fetchRuns(branch: string, cwd: string): Promise<CIRun[]> {
       cached?.every((run) => run.workflowName && run.createdAt && run.event) &&
       !(await predatesPushedCommit(cached, cwd))
     ) {
-      return cached.filter((r) => r.event !== "dynamic" && r.event !== "workflow_run")
+      return relevantRuns(cached)
     }
   }
 
-  const runs = await ghJson<CIRun[]>(
-    ["run", "list", "--branch", branch, "--limit", "5", "--json", CI_RUN_FIELDS],
-    cwd
-  )
+  const runs = await ghJsonViaDaemon<CIRun[]>(runListArgs(branch), cwd)
   if (runs === null) {
     noteUnavailableGithubAdvice()
     return []
@@ -73,14 +80,14 @@ async function fetchRuns(branch: string, cwd: string): Promise<CIRun[]> {
   if (repo) {
     getIssueStore().upsertCiBranchRuns(repo, branch, runs)
   }
-  return runs.filter((r) => r.event !== "dynamic" && r.event !== "workflow_run")
+  return relevantRuns(runs)
 }
 
 function findActive(runs: CIRun[]): CIRun[] {
   return runs.filter((r) => r.status === "in_progress" || r.status === "queued")
 }
 
-function findFailing(runs: CIRun[]): CIRun[] {
+function latestByWorkflow(runs: CIRun[]): Map<string, CIRun> {
   const byWorkflow = new Map<string, CIRun>()
   for (const run of runs) {
     const existing = byWorkflow.get(run.workflowName)
@@ -88,7 +95,11 @@ function findFailing(runs: CIRun[]): CIRun[] {
       byWorkflow.set(run.workflowName, run)
     }
   }
-  return [...byWorkflow.values()].filter(
+  return byWorkflow
+}
+
+function findFailing(runs: CIRun[]): CIRun[] {
+  return [...latestByWorkflow(runs).values()].filter(
     (r) =>
       r.status === "completed" &&
       (r.conclusion === "failure" ||
@@ -247,6 +258,68 @@ function buildActiveResult(
   }
 }
 
+/** A retry can finish while the failed branch snapshot is still cached. */
+async function refreshReportedRun(
+  branch: string,
+  cwd: string,
+  previous: CIRun,
+  input: StopHookInput
+) {
+  const report = await startupReport(input, previous)
+  if (!report) return null
+  // Use a live read without the daemon's stale fallback for a possible acknowledgement.
+  const runs = await optionalGithubCheck(() => ghJson<CIRun[]>(runListArgs(branch), cwd)).catch(
+    () => null
+  )
+  if (!Array.isArray(runs)) return null
+  const fresh = relevantRuns(runs)
+  const current = latestByWorkflow(fresh).get(previous.workflowName)
+  if (!current?.headSha || current.headSha !== (await git(["rev-parse", "HEAD"], cwd))) return null
+  return { current, report, failing: findFailing(fresh), active: findActive(fresh) }
+}
+
+async function diagnoseFailure(
+  branch: string,
+  failing: CIRun[],
+  input: StopHookInput,
+  refreshed: Awaited<ReturnType<typeof refreshReportedRun>>
+): Promise<WorkflowStep> {
+  const cwd = input.cwd ?? process.cwd()
+  const first = nextCiRun(failing)
+  const startup = await inspectStartup(first, cwd)
+  if (!startup) return buildFailingResult(branch, failing, input)
+
+  const others = failing.filter((r) => r !== first)
+  if (others.length) {
+    const result = buildFailingResult(branch, others, input)
+    result.summary += startupStep(startup, cwd, false).summary
+    return result
+  }
+  const acknowledged =
+    refreshed?.current === first &&
+    refreshed.report === startup.receipt &&
+    first.attempt === startup.attempt &&
+    first.headSha === startup.sha
+  return startupStep(startup, cwd, acknowledged)
+}
+
+async function failureStep(
+  branch: string,
+  failing: CIRun[],
+  input: StopHookInput
+): Promise<WorkflowStep | null> {
+  const cwd = input.cwd ?? process.cwd()
+  const refreshed =
+    failing.length === 1 ? await refreshReportedRun(branch, cwd, failing[0]!, input) : null
+  if (!refreshed) return await diagnoseFailure(branch, failing, input, null)
+  const { current, active } = refreshed
+  if (active.length) return buildActiveResult(branch, active, input)
+  if (refreshed.failing.length)
+    return await diagnoseFailure(branch, refreshed.failing, input, refreshed)
+  if (current.status === "completed" && current.conclusion === "success") return null
+  return await diagnoseFailure(branch, failing, input, null)
+}
+
 /**
  * Evaluate GitHub CI workflow: poll for active/failing runs and return
  * a structured workflow step if CI is blocking, or null if not blocking.
@@ -269,8 +342,11 @@ export async function collectCiWorkflow(
     if (!relevant.length) return null
 
     const failing = findFailing(relevant)
-    if (failing.length > 0)
-      return buildFailingResult(branch, failing, input as Record<string, unknown>)
+    if (failing.length > 0) {
+      return await failureStep(branch, failing, input).catch(() =>
+        buildFailingResult(branch, failing, input)
+      )
+    }
 
     const stillActive = findActive(relevant)
     if (stillActive.length > 0)

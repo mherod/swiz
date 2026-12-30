@@ -94,9 +94,11 @@ for (const conclusion of ["success", "failure"]) {
     const fresh = spyOn(gitHelpers, "ghJsonViaDaemon").mockResolvedValue([
       makeRun({ databaseId: 3, status: "completed", conclusion }),
     ])
+    using jobs = spyOn(gitHelpers, "ghJson").mockResolvedValue(null)
     try {
       const result = await collectCiWorkflow({ cwd }, true)
       expect(fresh).toHaveBeenCalledTimes(1)
+      expect(jobs).toHaveBeenCalledTimes(conclusion === "failure" ? 1 : 0)
       if (conclusion === "success") expect(result).toBeNull()
       else expect(result?.action?.reason).toBe("Failing checks: CI (failure).")
     } finally {
@@ -158,6 +160,7 @@ test.each([false, true])(
           makeRun({ status: "in_progress", workflowName: "Preview", databaseId: 43 }),
         ]),
     } as unknown as ReturnType<typeof issueStore.getIssueStoreReader>)
+    using jobs = spyOn(gitHelpers, "ghJson").mockResolvedValue(null)
     try {
       if (paused) recordGhIncident("HTTP 429", true)
       expect(await resolveCurrentGitHubBranch(cwd)).toBe("main")
@@ -165,6 +168,7 @@ test.each([false, true])(
       expect(await collectCiWorkflow({ cwd })).toBeNull()
       const result = await collectCiWorkflow({ cwd }, true)
       expect(result?.kind).toBe("ci")
+      expect(jobs).toHaveBeenCalledTimes(paused ? 0 : 1)
       expect(result?.summary).toContain("GitHub CI is failing on branch 'main'")
       expect(result?.action?.title).toBe("Resolve failing CI on main")
       const timeout = await qualityResultsResponse(

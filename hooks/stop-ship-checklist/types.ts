@@ -27,6 +27,8 @@ export interface WorkflowStep {
   summary: string
   planSteps: ActionPlanItem[]
   action?: StopAction
+  /** Only a verified CI startup failure can be reported without a passing run. */
+  startup?: { acknowledged: boolean }
 }
 
 /**
@@ -47,6 +49,7 @@ export interface ShipChecklistContext {
  */
 export interface ShipChecklistResult {
   githubDeferred?: boolean
+  unavailableCi?: string
   blocked: boolean
   steps: WorkflowStep[]
   context?: string
