@@ -12,7 +12,11 @@ import { commitIdentityProblem } from "../git-identity.ts"
 import { stagedRemovalProblem } from "../peer-staged-paths.ts"
 import { readProjectSettings } from "../settings.ts"
 import { gitInvocationDirectory } from "./git-invocation.ts"
-import { isPermittedRestoreExtraction, restoreTargets } from "./git-restore-policy.ts"
+import {
+  GIT_RESTORE_DENIAL,
+  isPermittedRestoreExtraction,
+  restoreTargets,
+} from "./git-restore-policy.ts"
 import { trunkBranchChange } from "./git-utils.ts"
 import {
   gitTargetOverride,
@@ -119,7 +123,7 @@ async function checkLocal(
     subcommand === "restore" &&
     !(await isPermittedRestoreExtraction(restoreTargets(args, directory)))
   )
-    return "Do not use `git restore` on populated or uncertain paths. To recover a file, move it to Trash first, then restore its clean revision in separate commands."
+    return GIT_RESTORE_DENIAL
   return null
 }
 

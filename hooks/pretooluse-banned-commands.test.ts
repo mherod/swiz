@@ -15,6 +15,17 @@ import {
 
 const HOOK = "hooks/pretooluse-banned-commands.ts"
 
+async function expectAccepted(command: string, cwd: string) {
+  for (const hook of [
+    HOOK,
+    "hooks/pretooluse-repeated-lint-test.ts",
+    "hooks/pretooluse-bun-test-concurrent.ts",
+  ]) {
+    const result = await runBashHook(hook, command, { cwd })
+    expect(result.decision, result.reason).not.toBe("deny")
+  }
+}
+
 async function runHook(command: string) {
   const result = await runBashHook(HOOK, command)
   return { ...result, allow: result.decision === "allow" }
@@ -160,9 +171,9 @@ describe("pretooluse-banned-commands", () => {
           cwd: dir,
         })
         expect(result.decision).toBe("allow")
-        expect(result.reason ?? result.json?.systemMessage ?? result.stdout).toContain(
-          "trash <file>"
-        )
+        const message = result.reason ?? result.json?.systemMessage ?? result.stdout
+        expect(message).toContain("empty or non-existent")
+        expect(message).not.toMatch(/trash/i)
       })
 
       test("allows git restore targeting a non-existent file", async () => {
@@ -174,9 +185,9 @@ describe("pretooluse-banned-commands", () => {
           cwd: dir,
         })
         expect(result.decision).toBe("allow")
-        expect(result.reason ?? result.json?.systemMessage ?? result.stdout).toContain(
-          "trash <file>"
-        )
+        const message = result.reason ?? result.json?.systemMessage ?? result.stdout
+        expect(message).toContain("empty or non-existent")
+        expect(message).not.toMatch(/trash/i)
       })
 
       test("allows git restore --staged targeting empty or non-existent files", async () => {
@@ -279,9 +290,9 @@ describe("pretooluse-banned-commands", () => {
           cwd: dir,
         })
         expect(result.decision).toBe("allow")
-        expect(result.reason ?? result.json?.systemMessage ?? result.stdout).toContain(
-          "trash <file>"
-        )
+        const message = result.reason ?? result.json?.systemMessage ?? result.stdout
+        expect(message).toContain("empty or non-existent")
+        expect(message).not.toMatch(/trash/i)
       })
 
       test("blocks git restore targeting a populated file (>0 bytes)", async () => {
@@ -296,7 +307,14 @@ describe("pretooluse-banned-commands", () => {
         })
         expect(result.decision).toBe("deny")
         expect(result.reason).toContain("git restore")
-        expect(result.reason).toContain("trash <file>")
+        expect(result.reason).toContain("Nothing ran.")
+        expect(result.reason).toContain("Keep the original in place")
+        expect(result.reason).toMatch(/copy/i)
+        expect(result.reason).toContain("can still be refused")
+        expect(result.reason).not.toMatch(/trash/i)
+        expect(result.reason).toContain("`git diff HEAD`")
+        await expectAccepted("git diff HEAD", dir)
+        expect(await Bun.file(populatedFile).text()).toBe("important content\n")
       })
 
       test("blocks git restore if any target file in multi-target list is populated", async () => {
@@ -313,7 +331,9 @@ describe("pretooluse-banned-commands", () => {
         })
         expect(result.decision).toBe("deny")
         expect(result.reason).toContain("git restore")
-        expect(result.reason).toContain("trash <file>")
+        expect(result.reason).toContain("Keep the original in place")
+        expect(result.reason).not.toMatch(/trash/i)
+        expect(await Bun.file(populatedFile).text()).toBe("cannot lose this\n")
       })
 
       test("blocks git restore targeting a directory (.)", async () => {
@@ -455,10 +475,71 @@ describe("pretooluse-banned-commands", () => {
       }
     })
 
-    test("cd is blocked", async () => {
-      const result = await runHook("cd /tmp && ls")
-      expect(result.decision).toBe("deny")
-      expect(result.reason).toContain("Current directory:")
+    describe("cd recovery (#1056)", () => {
+      test.each([
+        ["cd /repo && git status --short", "git -C /repo status --short"],
+        ['cd -- "web app" && git diff -- "a b"', "git -C '/work/web app' diff -- \"a b\""],
+        ["cd ../project; git log -1", "git -C /project log -1"],
+        ["cd /tmp && ls -la", "ls -la /tmp"],
+        ["cd /tmp", "ls /tmp"],
+        ["cd . && bun test", "bun test --parallel=4"],
+        ["cd . && bun test --parallel=4 foo.test.ts", "bun test foo.test.ts"],
+        ["cd . && bun test --parallel 2 foo.test.ts", "bun test foo.test.ts"],
+        ["cd . && bun test --parallel=2", "bun test --parallel=2"],
+        ["cd . && bun test --parallel=20", "bun test --parallel=4"],
+        ["cd . && bun test --concurrent foo.test.ts", "bun test foo.test.ts"],
+        ["cd . && bun test --concurrent", "bun test --parallel=4"],
+        ["cd café && git status", "git -C '/work/café' status"],
+        ["cd 'a; b' && git status", "git -C '/work/a; b' status"],
+        ['cd "Sam\'s files" && git status', "git -C '/work/Sam'\\''s files' status"],
+        ["cd docs\\ site && ls", "ls '/work/docs site'"],
+      ])("offers an accepted correction for %s", async (command, correction) => {
+        const result = await runBashHook(HOOK, command, { cwd: "/work" })
+        expect(result.decision).toBe("deny")
+        expect(result.reason).toContain("Nothing ran.")
+        expect(result.reason).toContain("Current directory: /work")
+        expect(result.reason).toContain(`Run \`${correction}\``)
+        await expectAccepted(correction, "/work")
+      })
+
+      test("drops a redundant cd relative to the shell tool's working directory", async () => {
+        const result = await runHookInProcess(HOOK, {
+          tool_name: "Bash",
+          tool_input: { command: "cd /work/app/ && git status", workdir: "app" },
+          cwd: "/work",
+        })
+        expect(result.decision).toBe("deny")
+        expect(result.reason).toContain("already in")
+        expect(result.reason).toContain("Drop `cd`")
+        expect(result.reason).toContain("Run `git status`")
+        await expectAccepted("git status", "/work/app")
+      })
+
+      test("keeps relative arguments in the target directory for other tools", async () => {
+        const check = "bun test --reporter=dots src/example.test.ts"
+        const result = await runBashHook(HOOK, `cd app && ${check}`, { cwd: "/work" })
+        expect(result.decision).toBe("deny")
+        expect(result.reason).toContain(`Run \`${check}\``)
+        expect(result.reason).toContain("`workdir` set to `/work/app`")
+        await expectAccepted(check, "/work/app")
+      })
+
+      test.each([
+        'cd "$ROOT" && git status',
+        "cd $(pwd) && git status",
+        "cd ~/app && git status",
+        "cd - && git status",
+        "cd packages/* && git status",
+        "cd /repo && git status && git diff",
+        "cd /repo && git restore .",
+        "cd /repo && rm important.txt",
+        "cd /repo && bun run lint | tail -1",
+      ])("does not suggest a guessed or blocked command for %s", async (command) => {
+        const result = await runHook(command)
+        expect(result.decision).toBe("deny")
+        expect(result.reason).toContain("Nothing ran.")
+        expect(result.reason).not.toContain("Run `")
+      })
     })
 
     test("touch is blocked", async () => {

@@ -151,6 +151,18 @@ for (const shell of shells) {
       await pass(["rm", "--", "saved.txt"])
       await pass(["add", "--", "--trailer", "saved.txt"])
     })
+    test("restore recovery keeps the original in place (#1056)", async () => {
+      const { repo, run, pass } = await fixture(shell)
+      const result = await run(["restore", "--", "saved.txt"])
+      expect(result.status).toBe(1)
+      expect(result.args).toEqual([])
+      expect(result.err).toContain("Keep the original in place")
+      expect(result.err).toContain("can still be refused")
+      expect(result.err).not.toMatch(/trash/i)
+      expect(result.err).toContain("`git diff HEAD`")
+      await pass(["diff", "HEAD"])
+      expect(await Bun.file(join(repo, "saved.txt")).text()).toBe("saved\n")
+    })
     test("allows index-only restore and protects working files including quoted wildcards", async () => {
       const { repo, deny, pass } = await fixture(shell)
       await Bun.write(join(repo, "empty.txt"), "")

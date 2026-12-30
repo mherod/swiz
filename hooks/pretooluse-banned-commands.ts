@@ -12,6 +12,7 @@ import {
   findNonCanonicalGitInvocation,
   type NonCanonicalGitInvocation,
   normalizeCommand,
+  withDefaultBunTestWorkers,
 } from "../src/command-utils.ts"
 import { resolveShellCwd } from "../src/cwd.ts"
 import { isPathWithinRoot, resolveProjectIdentity } from "../src/project-identity.ts"
@@ -31,6 +32,7 @@ import {
 } from "../src/skill-utils.ts"
 import { isBannedBrowserTool, isShellTool } from "../src/tool-matchers.ts"
 import {
+  GIT_RESTORE_DENIAL,
   type GitRestoreExtraction,
   isPermittedRestoreExtraction,
   restoreTargets,
@@ -53,6 +55,7 @@ import {
   hasGitTrailerFlag,
   hasUnsafeGitPushForceFlag,
   parseGitInvocationTokens,
+  quotePosixShellArg,
   SHELL_BRACE_EXPANSION_WRITE_RE,
   SHELL_HERESTRING_REDIRECT_RE,
   SHELL_PROC_SUB_WRITE_RE,
@@ -213,10 +216,48 @@ const FIND_DELETE_RE = /find\s.*-delete/
 const FIND_EXEC_RM_RE = /find\s.*-exec\s+rm\s/
 
 const CD_BANNED_MESSAGE =
-  "Do not use `cd`. Changing directory loses workspace context.\n\nInstead, use one of these approaches:\n  • Absolute paths: `git status /path/to/repo`\n  • Tool directory flags: `git -C /repo status`, `pnpm --prefix /path test`\n  • Workspace filters: `pnpm --filter @scope/app test` (for monorepos)\n  • Read tool: Use Read or Glob tools for file operations (no cd needed)"
+  "Nothing ran. Do not use `cd`. Changing directory loses workspace context."
 
-function buildCdDenyMessage(cwd: string): string {
-  return `${CD_BANNED_MESSAGE}\n\nCurrent directory: ${cwd}`
+// Only rewrite a single literal directory. Never expand variables, globs or substitutions here.
+const LITERAL_CD_RE =
+  /^cd[ \t]+(?:--[ \t]+)?((?:[\p{L}\p{M}\p{N}_./@%+:,=-]|\\ |'[^'`\r\n]*'|"[^"\\$`!\r\n]*")+)(?:[ \t]*(?:&&|;|\n)\s*(.+))?$/u
+
+function cdCorrection(command: string, cwd: string, rules: Rule[]): string | null {
+  const match = command.trim().match(LITERAL_CD_RE)
+  if (!match) return null
+  const [path] = tokenizeShellSegment(match[1]!)
+  if (!path || /^[+=-]/.test(path)) return null
+  const directory = resolve(cwd, path)
+  const next = match[2] ?? ""
+  // A partial rewrite of a chain could run the remaining steps in the wrong directory.
+  const stripped = stripQuotedShellStrings(next, { preserveQuotePairs: true })
+  if (/[|`;&<>]/.test(stripped) || commandRulesOutput(rules, next, stripped)) {
+    return directory === cwd
+      ? "You're already in this directory. Drop `cd` and check the remaining steps separately."
+      : `Set the shell tool's \`workdir\` to \`${directory}\` and check each remaining step separately.`
+  }
+  return formatCdRetry(withDefaultBunTestWorkers(next), directory, cwd)
+}
+
+function formatCdRetry(next: string, directory: string, cwd: string): string {
+  if (directory === cwd) {
+    const drop = "You're already in this directory. Drop `cd`."
+    return next ? `${drop} Run \`${next}\`.` : drop
+  }
+
+  const target = quotePosixShellArg(directory)
+  if (!next || /^ls(?:\s+-[a-zA-Z]+)*$/.test(next)) return `Run \`${next || "ls"} ${target}\`.`
+  if (/^git\s/.test(next) && !/[*?$[{]/.test(next)) {
+    return `Run \`git -C ${target} ${next.slice(3).trimStart()}\`.`
+  }
+  return `Run \`${next}\` with the shell tool's \`workdir\` set to \`${directory}\`.`
+}
+
+function buildCdDenyMessage(command: string, cwd: string, rules: Rule[]): string {
+  const advice =
+    cdCorrection(command, cwd, rules) ??
+    "Use absolute paths or set the shell tool's `workdir` to the resolved directory."
+  return `${CD_BANNED_MESSAGE}\n${advice}\n\nCurrent directory: ${cwd}`
 }
 
 function isDestructiveDelete(c: string): boolean {
@@ -483,8 +524,7 @@ function buildGitRules(payload: Record<string, unknown>): Rule[] {
     {
       useRawCommand: true,
       match: isGitRestoreCommand,
-      message:
-        "Do not use `git restore` directly on files with existing content. It silently discards uncommitted changes without recovery.\n\nInstead:\n  • To discard changes safely, trash the file first: `trash <file>` (creates a recoverable backup), then run `git restore <file>` to restore the clean tracked revision. Run them as separate commands: this check reads the files before any part of the command runs\n  • Use the Edit tool to make targeted corrections without discarding other edits\n  • Review committed changes with `git log -1 --oneline` and `git diff HEAD` before editing.",
+      message: `Nothing ran. ${GIT_RESTORE_DENIAL}`,
     },
     {
       match: (c) => /git\s+reset\s+--hard/.test(c),
@@ -911,7 +951,7 @@ export async function evaluatePretooluseBannedCommands(input: unknown): Promise<
   if (stashRetirementBlock) return stashRetirementBlock
 
   if (CD_CMD_RE.test(strippedCommand)) {
-    return preToolUseDeny(buildCdDenyMessage(cwd))
+    return preToolUseDeny(buildCdDenyMessage(command, cwd, RULES))
   }
 
   const isRedirectExempted = await isRedirectExempt(command, strippedCommand, cwd, transcriptPath)
@@ -936,10 +976,7 @@ export async function evaluatePretooluseBannedCommands(input: unknown): Promise<
         "Index-only git restore updates the staging area and leaves working-tree files unchanged."
       )
     }
-    return preToolUseAllow(
-      "Target file is empty or non-existent; safe to restore.\n\n" +
-        "Note: Trashing an existing file with `trash <file>` before `git restore` is the safe, recommended pattern to restore tracked files while keeping a recoverable backup."
-    )
+    return preToolUseAllow("Target file is empty or non-existent.")
   }
 
   return {}

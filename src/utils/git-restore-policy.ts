@@ -1,6 +1,13 @@
 import { lstat } from "node:fs/promises"
 import { resolve } from "node:path"
 
+/** Both the agent hook and the shell shim can refuse a later restore. */
+export const GIT_RESTORE_DENIAL =
+  "Do not use `git restore` on populated or uncertain paths. " +
+  "Even with separate commands, a later restore can still be refused. " +
+  "Keep the original in place and copy it to a new path if you need a backup. " +
+  "Review `git diff HEAD` in the target repository and edit only the changes you want to undo."
+
 export async function isEmptyOrNonExistentFile(filePath: string): Promise<boolean> {
   try {
     const s = await lstat(filePath)

@@ -20,6 +20,7 @@
 
 import { orderBy } from "lodash-es"
 import { formatActionPlan } from "../src/action-plan.ts"
+import { withDefaultBunTestWorkers } from "../src/command-utils.ts"
 import { PROJECT_GUIDE_ADVICE } from "../src/project-memory.ts"
 import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import {
@@ -32,7 +33,7 @@ import { toolHookInputSchema } from "../src/schemas.ts"
 import { isCodeChangeTool, isShellTool } from "../src/tool-matchers.ts"
 import { getTranscriptSummary } from "../src/transcript-summary.ts"
 import { extractTextFromUnknownContent } from "../src/transcript-utils.ts"
-import { shellSegmentCommandRe } from "../src/utils/shell-patterns.ts"
+import { shellSegmentCommandRe, splitShellSegments } from "../src/utils/shell-patterns.ts"
 import { collectBlockedToolUseIds, readSessionLines, stripAnsi } from "../src/utils/transcript.ts"
 
 // ── Command kind classification ───────────────────────────────────────────────
@@ -107,6 +108,7 @@ const COMMAND_KIND_MATCHERS: ReadonlyArray<readonly [CommandKind, RegExp]> = [
   ["build", BUILD_RE],
   ["build", NX_BUILD_RE],
 ]
+const FILTERED_KINDS = [...new Set(COMMAND_KIND_MATCHERS.map(([kind]) => kind))].join(", ")
 
 /** Returns true when the command is a help/usage query that should never be blocked. */
 export function isHelpQuery(cmd: string): boolean {
@@ -696,14 +698,19 @@ function statementOverfilterIssue(statement: string, kindLabel: string): string 
 
   if (issues.length === 0) return null
 
-  const unfiltered = pipeHead(statement)
+  // Preserve quoted pipes. Don't suggest a partial command if a substitution contains a pipe.
+  const [unfiltered] = splitShellSegments(statement)
+  const retry =
+    unfiltered && !/\$\(|`/.test(unfiltered)
+      ? `Run without filters: \`${withDefaultBunTestWorkers(unfiltered)}\``
+      : "Remove the output filter from the check. Keep any filters inside argument substitutions."
   return [
-    `**Overly restrictive output filtering on \`${kindLabel}\` command.**`,
+    `**Nothing ran. The output filter on \`${kindLabel}\` is too narrow.**`,
     issues.join("\n"),
+    `This rule covers ${FILTERED_KINDS}.`,
     formatActionPlan([
-      `Run without filters: \`${unfiltered}\``,
-      `If output is too long, use \`| tail -${MIN_TAIL_HEAD_LINES}\` or higher (minimum ${MIN_TAIL_HEAD_LINES} lines).`,
-      "Read the full output first, then filter if needed on a subsequent diagnostic pass.",
+      retry,
+      `If you need to limit output, keep at least ${MIN_TAIL_HEAD_LINES} lines with \`| head -${MIN_TAIL_HEAD_LINES}\` or \`| tail -${MIN_TAIL_HEAD_LINES}\`.`,
     ]),
   ].join("\n\n")
 }

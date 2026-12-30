@@ -1,5 +1,53 @@
 import { describe, expect, test } from "bun:test"
+import { runBashHook } from "../src/utils/test-utils.ts"
 import { classifyCommand, detectOverfiltering } from "./pretooluse-repeated-lint-test.ts"
+
+describe("filter recovery (#1056)", () => {
+  const hook = "hooks/pretooluse-repeated-lint-test.ts"
+  test.each([
+    ["bun test --reporter=dots example.test.ts 2>&1", "tail -1"],
+    ["bun run lint", "head -n 3"],
+    ["bun run typecheck", "tail -9"],
+    ["bun run check", "head -5"],
+    ["bun run build", "rg error"],
+    ['bun test --reporter=dots -t "one|two" example.test.ts', "tail -3"],
+  ])("names the full scope and offers accepted alternatives for %s", async (check, filter) => {
+    const result = await runBashHook(hook, `${check} | ${filter}`)
+    expect(result.decision).toBe("deny")
+    expect(result.reason).toContain("Nothing ran.")
+    for (const kind of ["test", "lint", "typecheck", "check", "build"]) {
+      expect(result.reason).toMatch(new RegExp(`\\b${kind}\\b`))
+    }
+    expect(result.reason).toContain(`Run without filters: \`${check}\``)
+    const alternatives = [...(result.reason ?? "").matchAll(/`(\| (?:tail|head) -\d+)`/g)]
+    expect(alternatives.map((m) => m[1]).sort()).toEqual(["| head -10", "| tail -10"])
+    for (const command of [check, ...alternatives.map((m) => `${check} ${m[1]}`)]) {
+      for (const script of [
+        hook,
+        "hooks/pretooluse-banned-commands.ts",
+        "hooks/pretooluse-bun-test-concurrent.ts",
+      ]) {
+        const replay = await runBashHook(script, command)
+        expect(replay.decision, replay.reason).not.toBe("deny")
+      }
+    }
+  })
+})
+
+test("a whole-suite retry also satisfies the Bun worker limit (#1056)", async () => {
+  const result = await runBashHook("hooks/pretooluse-repeated-lint-test.ts", "bun test | head -1")
+  const retry = result.reason?.match(/Run without filters: `([^`]+)`/)?.[1]
+  expect(retry).toBe("bun test --parallel=4")
+  expect((await runBashHook("hooks/pretooluse-bun-test-concurrent.ts", retry!)).decision).toBe(
+    "allow"
+  )
+})
+
+test("does not suggest a truncated command substitution (#1056)", () => {
+  const message = detectOverfiltering("bun test $(ls src | head -1) | tail -3", "test")
+  expect(message).toContain("Nothing ran.")
+  expect(message).not.toContain("Run without filters: `bun test $(ls src`")
+})
 
 describe("classifyCommand — quoted body content isolation", () => {
   test("does not classify gh issue create --body with embedded test command as test", () => {

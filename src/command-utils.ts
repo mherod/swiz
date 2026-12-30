@@ -11,6 +11,7 @@ import {
   splitShellSegments,
   stripRedirections,
   tokenizeShellSegment,
+  tokenizeShellSegmentWithSpans,
 } from "./utils/shell-patterns.ts"
 import { substitutionBodies } from "./utils/shell-substitutions.ts"
 
@@ -73,6 +74,39 @@ function bunTestSelectors(segment: string): string[] {
 export function isSingleFileBunTestArgs(segment: string): boolean {
   const [file = "", ...others] = bunTestSelectors(segment)
   return !others.length && BUN_TEST_FILE_RE.test(file) && !UNKNOWN_FILE_COUNT_RE.test(file)
+}
+
+function separateTestWorkers(words: string[]): { kept: string[]; workers: string } {
+  const kept: string[] = []
+  let workers = "4"
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!
+    if (word === "--") {
+      kept.push(...words.slice(i))
+      break
+    }
+    if (/^--concurrent(?:=|$)/.test(word)) continue
+    const parallel = word.match(/^--parallel(?:=(.*))?$/)
+    if (!parallel) {
+      kept.push(word)
+      continue
+    }
+    const count = parallel[1] ?? (/^\d+$/.test(words[i + 1] ?? "") ? words[++i]! : "")
+    if (/^[1-8]$/.test(count)) workers = count
+  }
+  return { kept, workers }
+}
+
+/** Format a retry when a directory or filter refusal precedes the Bun worker check. */
+export function withDefaultBunTestWorkers(command: string): string {
+  const args = command.match(/^bun\s+test(?=\s|$)(.*)$/)?.[1]
+  if (args === undefined) return command
+
+  // Keep quoting and redirections intact. Only change actual worker flags.
+  const words = tokenizeShellSegmentWithSpans(args).map(({ start, end }) => args.slice(start, end))
+  const { kept, workers } = separateTestWorkers(words)
+  if (!isSingleFileBunTestArgs(kept.join(" "))) kept.unshift(`--parallel=${workers}`)
+  return ["bun test", ...kept].join(" ")
 }
 
 export type NonCanonicalGitInvocationKind =
