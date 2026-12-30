@@ -1,6 +1,7 @@
 // REPO_INVARIANT_TEST: CLI and hook subprocess tests document their process contracts.
-import { describe, expect, test } from "bun:test"
+import { beforeAll, describe, expect, test } from "bun:test"
 import { join } from "node:path"
+import { readSourceFiles } from "./test-utils/read-source-files.ts"
 
 const REPO_ROOT = join(import.meta.dir, "..")
 const PROCESS_CONTRACT_MARKER = "PROCESS_CONTRACT_TEST:"
@@ -20,34 +21,25 @@ function launchesHookInSubprocess(source: string): boolean {
 }
 
 describe("subprocess test boundaries", () => {
-  test("requires every CLI subprocess test to document its process contract", async () => {
-    const missingMarkers: string[] = []
-    const glob = new Bun.Glob("src/**/*.test.ts")
-
-    for await (const relativePath of glob.scan({ cwd: REPO_ROOT })) {
-      if (relativePath === SELF) continue
-      const source = await Bun.file(join(REPO_ROOT, relativePath)).text()
-      if (launchesSwizCliInSubprocess(source) && !source.includes(PROCESS_CONTRACT_MARKER)) {
-        missingMarkers.push(relativePath)
+  const missingCli: string[] = []
+  const missingHooks: string[] = []
+  beforeAll(async () => {
+    const glob = new Bun.Glob("{src,hooks}/**/*.test.ts")
+    const files = [...glob.scanSync({ cwd: REPO_ROOT })]
+    for await (const { path, text } of readSourceFiles(files, REPO_ROOT)) {
+      if (text.includes(PROCESS_CONTRACT_MARKER)) continue
+      if (path.startsWith("src/") && path !== SELF && launchesSwizCliInSubprocess(text)) {
+        missingCli.push(path)
       }
+      if (launchesHookInSubprocess(text)) missingHooks.push(path)
     }
-
-    expect(missingMarkers).toEqual([])
   })
 
-  test("requires every hook subprocess test to document its process contract", async () => {
-    const missingMarkers: string[] = []
+  test("requires every CLI subprocess test to document its process contract", () => {
+    expect(missingCli.sort()).toEqual([])
+  })
 
-    for (const pattern of ["hooks/**/*.test.ts", "src/**/*.test.ts"]) {
-      const glob = new Bun.Glob(pattern)
-      for await (const relativePath of glob.scan({ cwd: REPO_ROOT })) {
-        const source = await Bun.file(join(REPO_ROOT, relativePath)).text()
-        if (launchesHookInSubprocess(source) && !source.includes(PROCESS_CONTRACT_MARKER)) {
-          missingMarkers.push(relativePath)
-        }
-      }
-    }
-
-    expect(missingMarkers.sort()).toEqual([])
+  test("requires every hook subprocess test to document its process contract", () => {
+    expect(missingHooks.sort()).toEqual([])
   })
 })

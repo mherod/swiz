@@ -1,7 +1,8 @@
 // REPO_INVARIANT_TEST: Source files use the approved logging channels.
 import { readdirSync, statSync } from "node:fs"
 import { join, relative } from "node:path"
-import { describe, expect, it } from "vitest"
+import { beforeAll, describe, expect, it } from "vitest"
+import { readSourceFiles } from "./test-utils/read-source-files.ts"
 
 // ─── console usage enforcement ─────────────────────────────────────────────
 // Guards ALL console methods in src/ behind explicit allowlists.
@@ -149,20 +150,24 @@ function collectSourceFiles(dir: string): string[] {
 
 describe("debugLog enforcement", () => {
   const srcDir = join(SRC_ROOT, "src")
-  const sourceFiles = collectSourceFiles(srcDir)
-
-  it("finds source files to scan", () => {
-    expect(sourceFiles.length).toBeGreaterThan(5)
+  // All five checks inspect the same read-only snapshot in this test worker.
+  const sources = new Map<string, string>()
+  beforeAll(async () => {
+    for await (const { path, text } of readSourceFiles(collectSourceFiles(srcDir))) {
+      sources.set(relative(SRC_ROOT, path), text)
+    }
   })
 
-  it("no non-allowlisted file uses console.error or console.warn", async () => {
+  it("finds source files to scan", () => {
+    expect(sources.size).toBeGreaterThan(5)
+  })
+
+  it("no non-allowlisted file uses console.error or console.warn", () => {
     const violations: string[] = []
 
-    for (const filePath of sourceFiles) {
-      const rel = relative(SRC_ROOT, filePath)
+    for (const [rel, content] of sources) {
       if (STDERR_ALLOWLIST.has(rel)) continue
 
-      const content = await Bun.file(filePath).text()
       const lines = content.split("\n")
 
       for (let i = 0; i < lines.length; i++) {
@@ -188,14 +193,12 @@ describe("debugLog enforcement", () => {
     ).toEqual([])
   })
 
-  it("no non-allowlisted file uses console.log or console.info", async () => {
+  it("no non-allowlisted file uses console.log or console.info", () => {
     const violations: string[] = []
 
-    for (const filePath of sourceFiles) {
-      const rel = relative(SRC_ROOT, filePath)
+    for (const [rel, content] of sources) {
       if (STDOUT_ALLOWLIST.has(rel)) continue
 
-      const content = await Bun.file(filePath).text()
       const lines = content.split("\n")
 
       for (let i = 0; i < lines.length; i++) {
@@ -219,15 +222,12 @@ describe("debugLog enforcement", () => {
     ).toEqual([])
   })
 
-  it("all non-allowlisted files that import debugLog use src/debug.ts", async () => {
+  it("all non-allowlisted files that import debugLog use src/debug.ts", () => {
     const wrongImports: string[] = []
 
-    for (const filePath of sourceFiles) {
-      const rel = relative(SRC_ROOT, filePath)
+    for (const [rel, content] of sources) {
       if (STDERR_ALLOWLIST.has(rel)) continue
       if (rel === "src/debug.ts") continue
-
-      const content = await Bun.file(filePath).text()
 
       // Check for local debugLog definitions (should import from debug.ts)
       if (/(?:const|let|var)\s+debugLog\b/.test(content)) {
@@ -276,8 +276,7 @@ describe("debugLog enforcement", () => {
 
     for (const rel of STDERR_ALLOWLIST.keys()) {
       if (EXEMPT.has(rel)) continue
-      const full = join(SRC_ROOT, rel)
-      const content = await Bun.file(full).text()
+      const content = sources.get(rel) ?? (await Bun.file(join(SRC_ROOT, rel)).text())
       const lines = content.split("\n")
 
       for (let i = 0; i < lines.length; i++) {
@@ -315,8 +314,7 @@ describe("debugLog enforcement", () => {
     for (const rel of STDOUT_ALLOWLIST) {
       if (STDERR_ALLOWLIST.has(rel)) continue // dual-listed files are allowed stderrLog
 
-      const full = join(SRC_ROOT, rel)
-      const content = await Bun.file(full).text()
+      const content = sources.get(rel) ?? (await Bun.file(join(SRC_ROOT, rel)).text())
       const lines = content.split("\n")
 
       for (let i = 0; i < lines.length; i++) {

@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test"
 import type { Dirent } from "node:fs"
 import { readdir } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { readSourceFiles } from "./test-utils/read-source-files.ts"
 
 // Regression guard for issue #656 / #655.
 //
@@ -58,9 +59,11 @@ async function* walk(dir: string): AsyncGenerator<string> {
 async function findSequentialDrainSites(): Promise<Array<{ file: string; lines: number[] }>> {
   const hits: Array<{ file: string; lines: number[] }> = []
   for (const baseDir of SCAN_DIRS) {
+    const files: string[] = []
     for await (const file of walk(join(REPO_ROOT, baseDir))) {
-      if (file.endsWith(SELF_BASENAME)) continue
-      const text = await Bun.file(file).text()
+      if (!file.endsWith(SELF_BASENAME)) files.push(file)
+    }
+    for await (const { path: file, text } of readSourceFiles(files)) {
       const matches = [...text.matchAll(SEQUENTIAL_DRAIN_RE)]
       if (matches.length === 0) continue
       // Make sure the match is NOT inside a Promise.all([...]) call.

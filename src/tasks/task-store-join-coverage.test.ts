@@ -11,9 +11,10 @@
  * this half only answers "did anyone add a new unguarded join?".
  */
 
-import { describe, expect, test } from "bun:test"
-import { readdir, readFile } from "node:fs/promises"
+import { beforeAll, describe, expect, test } from "bun:test"
+import { readdir } from "node:fs/promises"
 import { join, relative } from "node:path"
+import { readSourceFiles } from "../test-utils/read-source-files.ts"
 
 const SRC_ROOT = join(import.meta.dir, "..")
 
@@ -49,12 +50,16 @@ interface JoinSite {
 }
 
 async function findJoinSites(): Promise<JoinSite[]> {
-  const sites: JoinSite[] = []
+  const files: string[] = []
   for await (const file of walkTypeScript(SRC_ROOT)) {
     const rel = relative(SRC_ROOT, file)
     if (rel.includes(".test.")) continue
     if (EXEMPT.has(rel)) continue
-    const lines = (await readFile(file, "utf-8")).split("\n")
+    files.push(rel)
+  }
+  const sites: JoinSite[] = []
+  for await (const { path: rel, text: source } of readSourceFiles(files, SRC_ROOT)) {
+    const lines = source.split("\n")
     for (const [index, text] of lines.entries()) {
       JOIN_RE.lastIndex = 0
       if (!JOIN_RE.test(text)) continue
@@ -66,13 +71,17 @@ async function findJoinSites(): Promise<JoinSite[]> {
 }
 
 describe("task-store join coverage", () => {
-  test("every join(tasksDir, sessionId) sits behind the containment guard", async () => {
-    const unguarded = (await findJoinSites()).filter((site) => !site.guarded)
+  let sites: JoinSite[]
+  beforeAll(async () => {
+    sites = await findJoinSites()
+  })
+
+  test("every join(tasksDir, sessionId) sits behind the containment guard", () => {
+    const unguarded = sites.filter((site) => !site.guarded)
     expect(unguarded.map((s) => `${s.file}:${s.line}  ${s.text}`)).toEqual([])
   })
 
-  test("control: the scanner actually finds join sites and can see an unguarded one", async () => {
-    const sites = await findJoinSites()
+  test("control: the scanner actually finds join sites and can see an unguarded one", () => {
     // If this drops to zero the first test passes vacuously — the scan found nothing to check.
     expect(sites.length).toBeGreaterThan(0)
     // And the guarded/unguarded distinction must be real, not always-true.
