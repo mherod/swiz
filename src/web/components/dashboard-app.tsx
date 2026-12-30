@@ -125,7 +125,16 @@ function buildMessagesProps(state: DashboardState) {
     activeHookDispatches: state.activeHookDispatches,
     sessionTokenStats: state.sessionTokenStats,
     monitorMetric: state.projectMonitor,
+    cwd: state.optimisticProjectCwd,
   }
+}
+
+/** Below the sidebar breakpoint the session list sits above the view, so bring the view up. */
+function scrollStackedViewIntoSight(): void {
+  if (!window.matchMedia("(max-width: 767px)").matches) return
+  requestAnimationFrame(() => {
+    document.getElementById("main-content")?.scrollIntoView({ block: "start" })
+  })
 }
 
 function DashboardDock({ state }: { state: DashboardState }) {
@@ -134,7 +143,10 @@ function DashboardDock({ state }: { state: DashboardState }) {
       {TAB_LABELS.map(({ view, label }) => (
         <DockIcon
           key={view}
-          onClick={() => state.setActiveView(view)}
+          onClick={() => {
+            state.setActiveView(view)
+            scrollStackedViewIntoSight()
+          }}
           aria-label={`Show ${label} view`}
           title={label}
           aria-current={state.activeView === view ? "page" : undefined}

@@ -604,6 +604,8 @@ interface MessagesProps {
   sessionTokenStats?: SessionTokenStats | null
   monitorMetric?: { count?: number; avgMs?: number; p95Ms?: number } | null
   hideTasks?: boolean
+  /** The selected project, so its own task store is named rather than shown as a raw key. */
+  cwd?: string | null
 }
 
 interface MessageRowProps {
@@ -1006,20 +1008,30 @@ function handleTranscriptKeyDown(event: KeyboardEvent<HTMLElement>): void {
   region.scrollTo({ top: nextScroll })
 }
 
+function TranscriptTasks({
+  tasks = [],
+  taskSummary = null,
+  tasksLoading = false,
+  projectTasks = [],
+  projectTaskSummary = null,
+  projectTasksLoading = false,
+  cwd,
+}: MessagesProps): ReactElement {
+  return (
+    <>
+      <ProjectTasksSection
+        tasks={projectTasks}
+        summary={projectTaskSummary}
+        loading={projectTasksLoading}
+        cwd={cwd}
+      />
+      <SessionTasksSection tasks={tasks} summary={taskSummary} loading={tasksLoading} />
+    </>
+  )
+}
+
 export function SessionMessages(props: MessagesProps): ReactElement {
-  const {
-    messages,
-    loading,
-    newKeys,
-    msgKey,
-    toolStats,
-    tasks = [],
-    taskSummary = null,
-    tasksLoading = false,
-    projectTasks = [],
-    projectTaskSummary = null,
-    projectTasksLoading = false,
-  } = props
+  const { messages, loading, newKeys, msgKey, toolStats } = props
   const sorted = useMemo(
     () =>
       [...messages].sort((a, b) => {
@@ -1046,16 +1058,7 @@ export function SessionMessages(props: MessagesProps): ReactElement {
         <p className="section-subtitle">Conversation history for selected session</p>
       </header>
       <SessionStatsBar {...props} />
-      {!props.hideTasks && (
-        <>
-          <ProjectTasksSection
-            tasks={projectTasks}
-            summary={projectTaskSummary}
-            loading={projectTasksLoading}
-          />
-          <SessionTasksSection tasks={tasks} summary={taskSummary} loading={tasksLoading} />
-        </>
-      )}
+      {!props.hideTasks && <TranscriptTasks {...props} />}
       {toolStats && toolStats.length > 0 && <ToolStatsBar stats={toolStats} />}
       <MessagesContent
         messages={messages}

@@ -193,16 +193,21 @@ function LogRow({
   )
 }
 
+/** Identifies a row by its content, so an open row stays open when polling adds rows above it. */
+function logEntryKey(entry: HookLogEntry): string {
+  return `${entry.ts}-${entry.hook}-${entry.event}-${entry.durationMs}`
+}
+
 function LogTable({
   entries,
-  expandedIdx,
+  expandedKey,
   onToggle,
   sort,
   onSort,
 }: {
   entries: HookLogEntry[]
-  expandedIdx: number | null
-  onToggle: (i: number) => void
+  expandedKey: string | null
+  onToggle: (key: string) => void
   sort: LogSort
   onSort: (key: LogSortKey) => void
 }) {
@@ -237,14 +242,17 @@ function LogTable({
           </tr>
         </thead>
         <tbody>
-          {entries.map((entry, i) => (
-            <LogRow
-              key={`${entry.ts}-${entry.hook}-${entry.event}-${entry.durationMs}`}
-              entry={entry}
-              expanded={expandedIdx === i}
-              onToggle={() => onToggle(i)}
-            />
-          ))}
+          {entries.map((entry) => {
+            const key = logEntryKey(entry)
+            return (
+              <LogRow
+                key={key}
+                entry={entry}
+                expanded={expandedKey === key}
+                onToggle={() => onToggle(key)}
+              />
+            )
+          })}
         </tbody>
       </table>
     </div>
@@ -281,29 +289,23 @@ function useHookLogs() {
   return { entries, loading, fetchLogs }
 }
 
-function filterEntries(
+export function filterEntries(
   entries: HookLogEntry[],
   filter: string,
   hideSkipped: boolean
 ): HookLogEntry[] {
-  let result = entries
-  if (hideSkipped) {
-    result = result.filter((e) => e.status !== "skipped")
-  }
-  if (!filter) return result
-  return result.filter(
-    (e) =>
-      e.event.includes(filter) ||
-      e.hook.includes(filter) ||
-      e.status.includes(filter) ||
-      (e.skipReason ?? "").includes(filter) ||
-      (e.toolName ?? "").includes(filter)
-  )
+  const needle = filter.trim().toLowerCase()
+  return entries.filter((e) => {
+    if (hideSkipped && e.status === "skipped") return false
+    return [e.event, e.hook, e.status, e.skipReason, e.toolName].some((value) =>
+      (value ?? "").toLowerCase().includes(needle)
+    )
+  })
 }
 
 export function LogsView(): ReactElement {
   const { entries, loading, fetchLogs } = useHookLogs()
-  const [expandedIdx, setExpandedIdx] = useState<number | null>(null)
+  const [expandedKey, setExpandedKey] = useState<string | null>(null)
   const [filter, setFilter] = useState("")
   const [hideSkipped, setHideSkipped] = useState(true)
   const [sort, setSort] = useState<LogSort>({ key: "time", direction: "desc" })
@@ -312,7 +314,6 @@ export function LogsView(): ReactElement {
   const sorted = sortEntries(filtered, sort)
 
   const handleSort = (key: LogSortKey) => {
-    setExpandedIdx(null)
     setSort((current) =>
       current.key === key
         ? { key, direction: current.direction === "asc" ? "desc" : "asc" }
@@ -324,11 +325,12 @@ export function LogsView(): ReactElement {
     <div className="bento-full-page">
       <section className="card logs-panel">
         <div className="logs-header">
-          <h2>Hook Dispatch Logs</h2>
+          <h2 className="section-title">Hook logs</h2>
           <input
             type="text"
             className="logs-filter"
-            placeholder="Filter by event, hook, status, tool\u2026"
+            aria-label="Filter logs"
+            placeholder="Filter by event, hook, status, tool…"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
@@ -345,14 +347,14 @@ export function LogsView(): ReactElement {
           </button>
         </div>
         {loading ? (
-          <p className="logs-loading">Loading logs\u2026</p>
+          <p className="logs-loading">Loading logs…</p>
         ) : sorted.length === 0 ? (
           <p className="logs-empty">No log entries{filter ? " matching filter" : ""}.</p>
         ) : (
           <LogTable
             entries={sorted}
-            expandedIdx={expandedIdx}
-            onToggle={(i) => setExpandedIdx(expandedIdx === i ? null : i)}
+            expandedKey={expandedKey}
+            onToggle={(key) => setExpandedKey(expandedKey === key ? null : key)}
             sort={sort}
             onSort={handleSort}
           />

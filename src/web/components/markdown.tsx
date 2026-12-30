@@ -106,16 +106,57 @@ function parseHeading(line: string): BlockResult | null {
   return { html: [`<h${level} class="md-heading">${renderInline(m[2]!)}</h${level}>`], consumed: 1 }
 }
 
-function parseList(lines: string[], i: number, pattern: RegExp, tag: string): BlockResult | null {
-  if (!pattern.test(lines[i]!)) return null
-  const html = [`<${tag} class="md-list">`]
+interface ListItem {
+  indent: number
+  /** The written number, or null for a bullet. */
+  number: number | null
+  text: string
+}
+
+function parseListItem(line: string | undefined): ListItem | null {
+  const m = line?.match(/^(\s*)(?:[-*]|(\d+)[.])\s+(.*)$/)
+  if (!m) return null
+  return {
+    indent: m[1]!.replaceAll("\t", "    ").length,
+    number: m[2] === undefined ? null : Number(m[2]),
+    text: m[3]!,
+  }
+}
+
+/**
+ * Parse one list, nesting any item indented at least two columns deeper than its first item.
+ *
+ * Numbered lists keep their first written number. Models often put a paragraph or code block
+ * between steps, which splits one list into several, and each part would otherwise restart at 1.
+ */
+function parseList(lines: string[], i: number, parentIndent = -2): BlockResult | null {
+  const first = parseListItem(lines[i])
+  if (!first) return null
+  const ordered = first.number !== null
+  const items: string[] = []
   let j = i
-  while (j < lines.length && pattern.test(lines[j]!)) {
-    html.push(`<li>${renderInline(lines[j]!.replace(pattern, ""))}</li>`)
+  for (let item: ListItem | null = first; item; item = parseListItem(lines[j])) {
+    if (item.indent <= parentIndent + 1) break
+    if (item.indent > first.indent + 1) {
+      const nested = parseList(lines, j, first.indent)!
+      items[items.length - 1] += nested.html.join("")
+      j += nested.consumed
+      continue
+    }
+    if ((item.number !== null) !== ordered) break
+    items.push(renderInline(item.text))
     j++
   }
-  html.push(`</${tag}>`)
-  return { html, consumed: j - i }
+  const tag = ordered ? "ol" : "ul"
+  const start = ordered && first.number !== 1 ? ` start="${first.number}"` : ""
+  return {
+    html: [
+      `<${tag} class="md-list"${start}>`,
+      ...items.map((item) => `<li>${item}</li>`),
+      `</${tag}>`,
+    ],
+    consumed: j - i,
+  }
 }
 
 const BLOCK_START_RE = /^\s*```|^\s*#{1,4}\s+|^\s*[-*]\s+|^\s*\d+[.]\s+/
@@ -130,7 +171,7 @@ function parseParagraph(lines: string[], i: number): BlockResult {
   return { html: [`<p>${renderInline(paragraphLines.join(" "))}</p>`], consumed: j - i }
 }
 
-function renderMarkdown(src: string): string {
+export function renderMarkdown(src: string): string {
   const lines = normalizeMarkdownSource(src).split("\n")
   const html: string[] = []
   let i = 0
@@ -144,8 +185,7 @@ function renderMarkdown(src: string): string {
     const result =
       parseFencedCodeBlock(lines, i) ??
       parseHeading(lines[i]!) ??
-      parseList(lines, i, /^\s*[-*]\s+/, "ul") ??
-      parseList(lines, i, /^\s*\d+[.]\s+/, "ol") ??
+      parseList(lines, i) ??
       parseParagraph(lines, i)
 
     html.push(...result.html)

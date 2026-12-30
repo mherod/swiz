@@ -148,5 +148,5 @@ export async function handleProjectIssuesRoute(
     )
     .slice(0, limit)
 
-  return Response.json({ repo, issues: normalizedIssues, syncing })
+  return Response.json({ repo, issues: normalizedIssues, total: issues.total, syncing })
 }

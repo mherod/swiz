@@ -373,7 +373,7 @@ export function NewTaskForm({
           className="new-task-submit"
           disabled={submitting || subject.trim().length === 0}
         >
-          {submitting ? "…" : "+"}
+          {submitting ? "Adding…" : "Add task"}
         </button>
       </div>
       {error ? <p className="new-task-error">{error}</p> : null}
@@ -425,14 +425,11 @@ export function ProjectTasksSection({
 
   return (
     <section className="session-tasks-section" aria-label="All tasks for selected project">
-      <div className="session-tasks-heading flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-2 mb-1">
+      <div className="session-tasks-heading mb-1">
         <h3 className="session-tasks-title">Project tasks</h3>
         <button
           type="button"
-          className={cn(
-            "task-collapse-btn w-full sm:w-auto text-center min-h-[32px] sm:min-h-0",
-            collapsed && "active"
-          )}
+          className={cn("task-collapse-btn min-h-[32px] sm:min-h-0", collapsed && "active")}
           onClick={() => setCollapsed((value) => !value)}
           aria-expanded={!collapsed}
         >

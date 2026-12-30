@@ -125,7 +125,10 @@ describe("issue routes", () => {
       expect(body[key].map((row: { number: number }) => row.number)).toEqual([
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
       ])
-      if (key === "issues") expect(body.issues[1].labels[0].name).toBe("ready")
+      if (key === "issues") {
+        expect(body.issues[1].labels[0].name).toBe("ready")
+        expect(body.total).toBe(40)
+      }
     }
   })
 

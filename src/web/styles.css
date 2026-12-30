@@ -1433,6 +1433,8 @@ tbody tr:hover {
   grid-template-areas:
     "secondary"
     "primary";
+  /* `auto` rows shrink to share a fixed height, which drew the transcript over the issues card. */
+  grid-auto-rows: max-content;
   align-items: start;
 }
 
@@ -1768,6 +1770,12 @@ tbody tr:hover {
   line-height: 1.45;
 }
 
+.project-issues-meta > span + span::before {
+  content: "·";
+  margin-right: var(--space-1);
+  color: var(--text-subtle);
+}
+
 .project-issues-labels {
   display: flex;
   flex-wrap: wrap;
@@ -1797,12 +1805,14 @@ tbody tr:hover {
   display: flex;
   flex-direction: column;
   gap: var(--gap);
-  /* Keep controls clear of the scrollbar. macOS overlay scrollbars ignore `scrollbar-gutter` and
-     paint over the right edge of the content, where they swallow clicks: the new-task "+" button
-     sits flush against that edge and stopped responding as soon as the page was long enough to
-     scroll. Real padding is what actually moves the content out from under it. */
-  scrollbar-gutter: stable;
-  padding-right: var(--space-2);
+  border-radius: var(--radius);
+}
+
+/* Scrolls inside its own card so the card's padding keeps controls clear of the scrollbar. macOS
+   overlay scrollbars ignore `scrollbar-gutter` and swallow clicks on anything they paint over. */
+.tasks-panel {
+  flex: 1;
+  overflow-y: auto;
 }
 
 /* ── Settings Page ── */
@@ -1897,6 +1907,7 @@ tbody tr:hover {
 
 .settings-field {
   display: grid;
+  align-content: start;
   gap: 5px;
   color: #b8c8ea;
   font-size: 0.75rem;
@@ -3248,7 +3259,7 @@ tbody tr:hover {
 }
 
 .new-task-input::placeholder {
-  color: rgba(180, 190, 210, 0.5);
+  color: var(--text-subtle);
 }
 
 .new-task-input:disabled {
@@ -3264,7 +3275,7 @@ tbody tr:hover {
   font-weight: 600;
   padding: var(--space-1) var(--space-2);
   cursor: pointer;
-  min-width: 32px;
+  white-space: nowrap;
 }
 
 .new-task-submit:disabled {
@@ -4079,7 +4090,24 @@ tbody tr:hover {
 
 .md-body .md-list {
   margin: 0.3em 0;
-  padding-left: 1.4em;
+  padding-left: 1.75em;
+}
+
+/* Tailwind's reset removes list markers, so put them back for rendered Markdown. */
+.md-body ul.md-list {
+  list-style: disc;
+}
+
+.md-body ul.md-list ul.md-list {
+  list-style: circle;
+}
+
+.md-body ol.md-list {
+  list-style: decimal;
+}
+
+.md-body .md-list li::marker {
+  color: var(--text-muted);
 }
 
 .md-body .md-list li {
@@ -4149,15 +4177,17 @@ tbody tr:hover {
   }
 }
 
+@media (max-width: 640px) {
+  .topbar-summary {
+    white-space: normal;
+  }
+}
+
 @media (max-width: 480px) {
   .title-row-left,
   .topbar-primary,
   .topbar-secondary {
     flex-wrap: wrap;
-  }
-
-  .topbar-summary {
-    white-space: normal;
   }
 
   .dock {
@@ -4228,6 +4258,14 @@ tbody tr:hover {
   }
 }
 
+@media (max-width: 767px) {
+  /* Fill the screen even while a view is loading. Otherwise the page is briefly too short for the
+     dock to scroll the view to the top. */
+  .bento-main {
+    min-height: calc(100dvh - var(--dock-reserve));
+  }
+}
+
 @media (min-width: 768px) {
   body {
     overflow: hidden;
@@ -4276,7 +4314,7 @@ tbody tr:hover {
   .bento-dashboard-stack {
     min-height: 0;
     overflow-y: auto;
-    padding-right: 2px;
+    border-radius: var(--radius);
   }
 
   .project-issues-hero {
@@ -4333,6 +4371,7 @@ tbody tr:hover {
   .bento-dashboard-stack {
     grid-template-columns: minmax(0, 1.85fr) minmax(17.5rem, 0.95fr);
     grid-template-areas: "primary secondary";
+    grid-auto-rows: auto;
     gap: 14px;
     align-items: stretch;
   }
@@ -4476,10 +4515,8 @@ tbody tr:hover {
   margin-bottom: var(--space-3);
 }
 
-.logs-header h2 {
+.logs-header .section-title {
   margin: 0;
-  font-size: 0.85rem;
-  font-weight: 600;
   white-space: nowrap;
 }
 

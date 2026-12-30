@@ -25,22 +25,30 @@ interface ProjectIssue {
 interface ProjectIssuesResponse {
   repo: string | null
   issues: ProjectIssue[]
+  /** Every cached open issue, not only the rows returned under the limit. */
+  total?: number
 }
 
+type IssuesVariant = "compact" | "full"
+
+/** Rows requested per view; the server caps the list at 30. */
+const ISSUE_LIMITS: Record<IssuesVariant, number> = { compact: 10, full: 30 }
+
 function formatIssueCount(count: number): string {
-  return `${count} open issue${count === 1 ? "" : "s"}`
+  return `${count.toLocaleString()} open issue${count === 1 ? "" : "s"}`
 }
 
 function formatIssueUpdatedAt(updatedAt: string | null): string {
   if (!updatedAt) return "Updated recently"
   const value = new Date(updatedAt)
   if (Number.isNaN(value.getTime())) return "Updated recently"
-  return value.toLocaleString([], {
+  const formatted = value.toLocaleString([], {
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
   })
+  return `Updated ${formatted}`
 }
 
 function splitRepo(repo: string | null): { owner: string; name: string } | null {
@@ -78,25 +86,34 @@ function emptyStateContent(
   }
 }
 
+/** Text is mixed towards white because GitHub's darker label colours are unreadable on this theme. */
 function labelStyle(color: string | null): CSSProperties | undefined {
   if (!color) return undefined
   return {
     borderColor: `#${color}66`,
     background: `#${color}1f`,
-    color: `#${color}`,
+    color: `color-mix(in oklab, #${color} 45%, white)`,
   }
+}
+
+function issuesSummary(repo: string | null, shown: number, total: number): string {
+  if (!repo) return "GitHub issues for the selected project."
+  if (shown > 0 && shown < total) return `Showing the ${shown} most recently updated.`
+  return `Cached open issues for ${repo}.`
 }
 
 function IssuesHero({
   repo,
   loading,
-  issueCount,
+  shownCount,
+  totalCount,
   variant,
 }: {
   repo: string | null
   loading: boolean
-  issueCount: number
-  variant: "compact" | "full"
+  shownCount: number
+  totalCount: number
+  variant: IssuesVariant
 }) {
   const repoParts = splitRepo(repo)
   return (
@@ -110,23 +127,17 @@ function IssuesHero({
             {variant === "full" ? "GitHub Issues" : "Issues"}
           </h2>
           <span className="project-issues-count-pill">
-            {loading ? "Loading" : formatIssueCount(issueCount)}
+            {loading ? "Loading" : formatIssueCount(totalCount)}
           </span>
         </div>
-        <p className="project-issues-summary">
-          {variant === "full"
-            ? repo
-              ? `Focused view of cached open issues for ${repo}.`
-              : "Focused issue cache for the selected project."
-            : repo
-              ? `Cached open issues for ${repo}.`
-              : "Repository issue state for the selected project."}
-        </p>
+        <p className="project-issues-summary">{issuesSummary(repo, shownCount, totalCount)}</p>
       </div>
       <div className="project-issues-controls">
         {repoParts ? (
           <div className="project-issues-repo-badge">
-            <span className="project-issues-repo-monogram">{repoMonogram(repo)}</span>
+            <span className="project-issues-repo-monogram" aria-hidden="true">
+              {repoMonogram(repo)}
+            </span>
             <div>
               <div className="project-issues-repo-owner">{repoParts.owner}</div>
               <div className="project-issues-repo-name">{repoParts.name}</div>
@@ -140,7 +151,7 @@ function IssuesHero({
             target="_blank"
             rel="noreferrer"
           >
-            View all
+            View all on GitHub
           </a>
         ) : null}
       </div>
@@ -173,6 +184,8 @@ function IssuesEmptyShell({
 }
 
 function IssueItem({ issue, repo }: { issue: ProjectIssue; repo: string | null }) {
+  // The panel lists open issues, so a badge on every row would say nothing.
+  const unusualState = issue.state && issue.state.toLowerCase() !== "open" ? issue.state : null
   return (
     <li className="project-issues-item">
       <a
@@ -184,13 +197,13 @@ function IssueItem({ issue, repo }: { issue: ProjectIssue; repo: string | null }
         <div className="project-issues-row">
           <span className="project-issues-number">#{issue.number}</span>
           <span className="project-issues-title">{issue.title}</span>
-          <span className="project-issues-state">{issue.state ?? "OPEN"}</span>
+          {unusualState ? <span className="project-issues-state">{unusualState}</span> : null}
         </div>
         <div className="project-issues-meta">
           <span>{formatIssueUpdatedAt(issue.updatedAt)}</span>
-          {issue.author?.login ? <span>{issue.author.login}</span> : null}
+          {issue.author?.login ? <span>Opened by {issue.author.login}</span> : null}
           {issue.assignees.length > 0 ? (
-            <span>Assigned: {issue.assignees.map((assignee) => assignee.login).join(", ")}</span>
+            <span>Assigned to {issue.assignees.map((assignee) => assignee.login).join(", ")}</span>
           ) : null}
         </div>
         {issue.labels.length > 0 ? (
@@ -230,7 +243,7 @@ function IssuesPanelContent({ error, loading, repo, issues, emptyState }: Issues
 
       {loading ? (
         <IssuesEmptyShell
-          mark="..."
+          mark="…"
           title="Refreshing cache"
           body="Loading open issues for the selected project."
           isLoading
@@ -252,43 +265,46 @@ function IssuesPanelContent({ error, loading, repo, issues, emptyState }: Issues
   )
 }
 
-function useProjectIssues(cwd: string | null) {
+function useProjectIssues(cwd: string | null, limit: number) {
   const [repo, setRepo] = useState<string | null>(null)
   const [issues, setIssues] = useState<ProjectIssue[]>([])
+  const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
 
   useEffect(() => {
-    if (!cwd) {
+    const clear = () => {
       setRepo(null)
       setIssues([])
+      setTotal(0)
+    }
+    clear()
+    setError("")
+    if (!cwd) {
       setLoading(false)
-      setError("")
       return
     }
 
     let initialLoad = true
-    setRepo(null)
-    setIssues([])
-    setError("")
 
     return startVisiblePolling(async (signal) => {
       if (initialLoad) setLoading(true)
       try {
         const result = await postJson<ProjectIssuesResponse>(
           "/projects/issues",
-          { cwd, limit: 10 },
+          { cwd, limit },
           signal
         )
         if (signal.aborted) return
+        const nextIssues = result.issues ?? []
         setRepo(result.repo)
-        setIssues(result.issues ?? [])
+        setIssues(nextIssues)
+        setTotal(Math.max(result.total ?? 0, nextIssues.length))
         setError("")
       } catch (loadError) {
         if (signal.aborted) return
         setError(loadError instanceof Error ? loadError.message : String(loadError))
-        setRepo(null)
-        setIssues([])
+        clear()
       } finally {
         if (!signal.aborted) {
           initialLoad = false
@@ -296,9 +312,9 @@ function useProjectIssues(cwd: string | null) {
         }
       }
     }, 5000).stop
-  }, [cwd])
+  }, [cwd, limit])
 
-  return { repo, issues, loading, error }
+  return { repo, issues, total, loading, error }
 }
 
 export function ProjectIssuesPanel({
@@ -306,9 +322,9 @@ export function ProjectIssuesPanel({
   variant = "compact",
 }: {
   cwd: string | null
-  variant?: "compact" | "full"
+  variant?: IssuesVariant
 }): ReactElement {
-  const { repo, issues, loading, error } = useProjectIssues(cwd)
+  const { repo, issues, total, loading, error } = useProjectIssues(cwd, ISSUE_LIMITS[variant])
   const emptyState = emptyStateContent(cwd, repo)
 
   return (
@@ -316,7 +332,13 @@ export function ProjectIssuesPanel({
       className={`card project-issues-card${variant === "full" ? " project-issues-card-full" : ""}`}
       aria-labelledby="project-issues-title"
     >
-      <IssuesHero repo={repo} loading={loading} issueCount={issues.length} variant={variant} />
+      <IssuesHero
+        repo={repo}
+        loading={loading}
+        shownCount={issues.length}
+        totalCount={total}
+        variant={variant}
+      />
       <IssuesPanelContent
         error={error}
         loading={loading}

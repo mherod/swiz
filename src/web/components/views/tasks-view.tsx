@@ -23,20 +23,25 @@ export function TasksView({
 }): ReactElement {
   return (
     <div className="bento-full-page">
-      <NewTaskForm sessionId={sessionId} cwd={cwd} />
-      <SessionTasksSection
-        tasks={sessionTasks}
-        summary={sessionTaskSummary}
-        loading={sessionTasksLoading}
-        sessionId={sessionId}
-        cwd={cwd}
-      />
-      <ProjectTasksSection
-        tasks={projectTasks}
-        summary={projectTaskSummary}
-        loading={projectTasksLoading}
-        cwd={cwd}
-      />
+      <section className="card tasks-panel" aria-labelledby="tasks-title">
+        <h2 id="tasks-title" className="section-title">
+          Tasks
+        </h2>
+        <NewTaskForm sessionId={sessionId} cwd={cwd} />
+        <SessionTasksSection
+          tasks={sessionTasks}
+          summary={sessionTaskSummary}
+          loading={sessionTasksLoading}
+          sessionId={sessionId}
+          cwd={cwd}
+        />
+        <ProjectTasksSection
+          tasks={projectTasks}
+          summary={projectTaskSummary}
+          loading={projectTasksLoading}
+          cwd={cwd}
+        />
+      </section>
     </div>
   )
 }
