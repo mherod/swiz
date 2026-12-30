@@ -435,11 +435,18 @@ function runnerInstall(runner: RunnerInvocation, env: Map<string, string>): Pack
   }
 }
 
+const SHELL_VALUE_OPTIONS = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"])
+
 function shellCommandBody(args: string[]): string | null {
-  const inlineCommand = args.find((arg) => arg.startsWith("--command="))
-  if (inlineCommand) return inlineCommand.slice(10)
-  const flagIndex = args.findIndex((arg) => /^-[^-]*c/.test(arg) || arg === "--command")
-  return flagIndex < 0 ? null : (args[flagIndex + 1] ?? null)
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!
+    // After a script path, -c belongs to the script (for example, a gh comment).
+    if (arg === "--" || !/^[-+]./.test(arg)) break
+    if (arg.startsWith("--command=")) return arg.slice(10)
+    if (/^-[^-]*c/.test(arg) || arg === "--command") return args[index + 1] ?? null
+    if (SHELL_VALUE_OPTIONS.has(arg)) index++
+  }
+  return null
 }
 
 /** Boomerang forwards only explicit --env values; the caller's environment is not inherited. */

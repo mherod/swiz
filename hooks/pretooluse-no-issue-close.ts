@@ -1,7 +1,6 @@
 #!/usr/bin/env bun
 /**
- * PreToolUse hook: Block closing issues via Bash commands.
- * Issues must only be closed by pushing commits with "Fixes #N" in the message.
+ * Prefer commit-backed closure. Allow a single completed close with inspectable evidence.
  *
  * Dual-mode: exports a SwizShellHook for inline dispatch and remains
  * executable as a standalone script for backwards compatibility and testing.
@@ -15,41 +14,73 @@ import {
 } from "../src/SwizHook.ts"
 import type { ShellHookInput } from "../src/schemas.ts"
 import { isShellTool } from "../src/tool-matchers.ts"
-import { shellSegmentCommandRe, stripQuotedShellStrings } from "../src/utils/shell-patterns.ts"
+import { invokesIssueClose } from "../src/utils/github-issue-filing.ts"
+import {
+  LITERAL_SHELL_WORD_RE,
+  splitShellSegments,
+  tokenizeShellSegmentWithSpans,
+} from "../src/utils/shell-patterns.ts"
 
-const GH_ISSUE_CLOSE_RE = shellSegmentCommandRe("gh\\s+issue\\s+close\\b")
-const SWIZ_ISSUE_CLOSE_RE = shellSegmentCommandRe("swiz\\s+issue\\s+close\\b")
-const SWIZ_ISSUE_RESOLVE_RE = shellSegmentCommandRe("swiz\\s+issue\\s+resolve\\b")
-const GH_API_ISSUE_CLOSE_RE = /gh\s+api\b.*issues\/\d+.*state[=\s]+closed/
-const GH_API_STATE_CLOSED_RE = /gh\s+api\b.*-f\s+state=closed/
+/** Exclude hex digits embedded in a path, hostname or issue number. */
+const COMMIT_RE = /(?<![\w./@#$=-])[a-f0-9]{7,40}(?![\w/-]|\.\w)/i
+const GITHUB_LINK_RE =
+  /(?<![\w./=])https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:commit\/[a-f0-9]{7,40}|(?:pull|issues)\/[1-9]\d*)(?![\w-]|\.\w)/i
+
+const CLOSE_OPTIONS = new Map([
+  ["--reason", "reason"],
+  ["--comment", "comment"],
+  ["-c", "comment"],
+  ["--repo", "repo"],
+  ["-R", "repo"],
+])
+
+/** Consume each option once, so a later flag cannot override inspected evidence. */
+function completionComment(args: string[]): string | undefined {
+  if (!/^[1-9]\d*$/.test(args[0] ?? "")) return
+  const flags = new Map<string, string>()
+  for (let index = 1; index < args.length; index++) {
+    const [flag, ...parts] = args[index]!.split("=")
+    const key = CLOSE_OPTIONS.get(flag!)
+    const value = parts.length ? parts.join("=") : args[++index]
+    if (!key || !value || flags.has(key)) return
+    flags.set(key, value)
+  }
+  return flags.get("reason") === "completed" ? flags.get("comment") : undefined
+}
+
+/** Check raw words for shell syntax before inspecting the actual, unquoted comment. */
+function hasCompletionEvidence(command: string): boolean {
+  if (splitShellSegments(command)[0] !== command) return false
+  const spans = tokenizeShellSegmentWithSpans(command)
+  for (const { start, end } of spans) {
+    const raw = command.slice(start, end)
+    if (raw.startsWith("#") || !LITERAL_SHELL_WORD_RE.test(raw)) return false
+  }
+  const words = spans.map(({ value }) => value)
+  if (words[0] !== "gh" || words[1] !== "issue" || words[2] !== "close") return false
+  const comment = completionComment(words.slice(3))
+  return !!comment && (COMMIT_RE.test(comment) || GITHUB_LINK_RE.test(comment))
+}
 
 function evaluate(input: ShellHookInput) {
   if (!isShellTool(input.tool_name ?? "")) return {}
 
-  const command: string = input.tool_input?.command ?? ""
-  const stripped = stripQuotedShellStrings(command, { preserveQuotePairs: true })
-
-  if (
-    GH_ISSUE_CLOSE_RE.test(stripped) ||
-    SWIZ_ISSUE_CLOSE_RE.test(stripped) ||
-    SWIZ_ISSUE_RESOLVE_RE.test(stripped) ||
-    GH_API_ISSUE_CLOSE_RE.test(stripped) ||
-    GH_API_STATE_CLOSED_RE.test(stripped)
-  ) {
-    return preToolUseDeny(
-      [
-        "Do not close issues via CLI commands.",
-        "",
-        "Issues must only be closed by pushing a commit whose message references the issue:",
-        '  git commit -m "fix(scope): description\\n\\nFixes #123"',
-        "",
-        "GitHub automatically closes the issue when the commit lands on the default branch.",
-        "This ensures every issue closure is backed by a code change.",
-      ].join("\n")
-    )
+  const command = (input.tool_input?.command ?? "").trim()
+  if (!invokesIssueClose(command)) {
+    return preToolUseAllow("Continue in commit-backed issue-closure mode.")
   }
-
-  return preToolUseAllow("Continue in commit-backed issue-closure mode.")
+  if (hasCompletionEvidence(command)) {
+    return preToolUseAllow("Completed closure includes explicit delivery evidence.")
+  }
+  return preToolUseDeny(
+    [
+      "Use Fixes #123 in the commit that delivers the change.",
+      "",
+      "For an already delivered fix or a proven duplicate, run one command on its own.",
+      '  gh issue close <N> --reason completed --comment "Delivered by <sha>: <criterion → evidence>"',
+      "Cite a 7–40 character commit SHA or a GitHub commit, pull request or issue URL directly in the comment.",
+    ].join("\n")
+  )
 }
 
 const pretoolusNoIssueClose: SwizShellHook = {

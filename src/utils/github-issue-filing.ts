@@ -1,4 +1,4 @@
-/** Recognise shell commands that file a GitHub issue, through `gh` or any wrapper around it. */
+/** Recognise shell commands that file or close GitHub issues, including wrapped invocations. */
 
 import { basename } from "node:path"
 import { accountArgument } from "../github-repository-access.ts"
@@ -78,7 +78,14 @@ function ghFiling(args: string[], env: Map<string, string>): IssueFiling | null 
 
 function swizGhArguments(args: string[]): string[] | null {
   const [command, ...rest] = args
-  if (command === "gh") return accountArgument(rest).args
+  if (command === "gh") {
+    try {
+      return accountArgument(rest).args
+    } catch {
+      // An invalid account in one invocation must not hide later commands.
+      return null
+    }
+  }
   // This runs `gh issue create` itself, and spells the repository flag `-r`.
   if (command === "cross-repo-issue") {
     return ["issue", "create", ...rest.map((arg) => (arg === "-r" ? "-R" : arg))]
@@ -127,6 +134,19 @@ function ghArguments(command: string[]): string[] | null {
   return swiz ? swizGhArguments(swiz) : deliveryArguments(tokens)
 }
 
+function closesIssue(tokens: string[]): boolean {
+  const [executable = "", ...args] = withoutTimeout(tokens)
+  const swiz = swizArguments(basename(executable), args)
+  if (swiz?.[0] === "issue") return swiz[1] === "close" || swiz[1] === "resolve"
+
+  const gh = ghArguments(tokens)
+  if (!gh) return false
+  const [command, action] = commandWords(gh)
+  if (command === "issue") return action === "close"
+  if (command !== "api") return false
+  return gh.some((arg) => /^(?:-[fF]=?|--(?:raw-)?field=)?state=closed$/.test(arg))
+}
+
 /** `D=path/github-delivery.sh; sh "$D" gh ...`: variables the same command set beforehand. */
 function shellVariables(invocations: ShellInvocation[]): Map<string, string> {
   return new Map(
@@ -151,6 +171,13 @@ function expandVariables(args: string[], variables: Map<string, string>): string
   // `GH="swiz gh"; $GH issue create` holds more than one word.
   if (!args[0]?.startsWith("$")) return expanded
   return [...tokenizeShellSegment(expanded[0]!), ...expanded.slice(1)]
+}
+
+/** Detect closures independently of the stricter check for a literal, standalone command. */
+export function invokesIssueClose(command: string): boolean {
+  const invocations = shellInvocations(command)
+  const variables = shellVariables(invocations)
+  return invocations.some(({ args }) => closesIssue(expandVariables(args, variables)))
 }
 
 /** Every issue the command would file. Quoted examples, comments and heredoc text do not count. */

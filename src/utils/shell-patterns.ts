@@ -254,6 +254,9 @@ export interface ShellTokenSpan {
   end: number
 }
 
+/** Match a raw shell word with no expansions or redirections before unquoting it. */
+export const LITERAL_SHELL_WORD_RE = /^(?:'[^']*'|"[^"\\$`]*"|[^\s'"\\$`<>|&;(){}*?[\]~])+$/
+
 interface _TokState {
   tokens: ShellTokenSpan[]
   token: string

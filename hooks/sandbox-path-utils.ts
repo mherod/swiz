@@ -5,6 +5,7 @@ import { expandHomeVars, getHomeDirOrNull } from "../src/home.ts"
 import { getSkillDirs } from "../src/skill-utils.ts"
 import { isMarkdownPath } from "../src/tool-matchers.ts"
 import {
+  LITERAL_SHELL_WORD_RE,
   type ShellTokenSpan,
   splitShellSegments,
   stripQuotedShellStrings,
@@ -70,8 +71,6 @@ export function isProtectedTaskStoragePath(target: string): boolean {
 }
 
 const ISSUE_TEXT_FLAGS = new Set(["--body", "-b", "--title", "-t"])
-/** Only unambiguous literal words qualify; expansions and redirects retain inspection. */
-const LITERAL_SHELL_WORD_RE = /^(?:'[^']*'|"[^"\\$`]*"|[^\s'"\\$`<>|&;(){}*?[\]~])+$/
 
 function isLiteralIssueSegment(segment: string, spans: ShellTokenSpan[]): boolean {
   if (!spans.every(({ start, end }) => LITERAL_SHELL_WORD_RE.test(segment.slice(start, end)))) {
