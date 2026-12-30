@@ -1,3 +1,4 @@
+// REPO_INVARIANT_TEST: Task store paths validate the session ID.
 /**
  * No new `join(tasksDir, sessionId)` may appear without the containment guard.
  *

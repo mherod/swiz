@@ -84,6 +84,7 @@ const changedFiles = changes ?? []
 const testFiles = new Set<string>()
 // Edits and actual import paths override the exclusions for name-based matches.
 const requiredTests = new Set<string>()
+const invariantTests = new Set<string>()
 const changedSources = new Set<string>()
 const TEST_SUFFIXES = [".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx"]
 
@@ -109,15 +110,20 @@ function resolveImport(file: string, specifier: string, modules: Set<string>): s
   return candidates.find((candidate) => modules.has(candidate))
 }
 
-/** Parse each file once, then walk from all changed sources back to their tests. */
-async function findImportingTests(sources: Set<string>): Promise<void> {
-  if (sources.size === 0) return
+/** Discover repository checks in the same pass as importers. Docs and test edits need no graph. */
+async function findAffectedTests(sources: Set<string>): Promise<void> {
   const files = listModules()
   // Deleted sources can still have live importers.
   const modules = new Set([...sources, ...files.map((file) => resolve(file))])
   const importers = new Map<string, Set<string>>()
   for (const file of files) {
+    const test = isTestFile(file)
+    if (!test && sources.size === 0) continue
     const source = await Bun.file(file).text()
+    if (test && /^[ \t]*\/\/[ \t]*REPO_INVARIANT_TEST:[ \t]*\S/m.test(source)) {
+      invariantTests.add(file)
+    }
+    if (sources.size === 0) continue
     const imports = preProcessFile(source, true, true).importedFiles
     for (const { fileName } of imports) {
       const dependency = resolveImport(file, fileName, modules)
@@ -128,6 +134,11 @@ async function findImportingTests(sources: Set<string>): Promise<void> {
     }
   }
 
+  addImportingTests(sources, importers)
+}
+
+/** Walk the reverse import graph from changed sources to the tests that exercise them. */
+function addImportingTests(sources: Set<string>, importers: Map<string, Set<string>>): void {
   // Set iteration visits newly added modules exactly once, including in cycles.
   const affected = new Set(sources)
   for (const dependency of affected) {
@@ -267,12 +278,16 @@ const suiteInfrastructure = new Set([
 const fullSuite = changedFiles.some((file) => suiteInfrastructure.has(file))
 if (fullSuite && !prePush) process.exit(0)
 
-if (!fullSuite) await findImportingTests(changedSources)
+if (!fullSuite && changedFiles.length) await findAffectedTests(changedSources)
 
 for (const file of testFiles) {
   if (!SKIP_PATTERNS.some((pattern) => file.includes(pattern))) requiredTests.add(file)
 }
-const filteredTests = [...requiredTests].sort()
+// A marked suite might also be changed or import a changed module. Count it only once,
+// outside the ordinary test limit, in both CI and pre-push.
+for (const file of invariantTests) requiredTests.delete(file)
+const broad = fullSuite || changes === null || requiredTests.size > 30
+const targeted = [...requiredTests].sort().concat([...invariantTests])
 
 function broadPushTests(): string[] {
   // Only run tracked tests on a broad push. Untracked work may belong to another session.
@@ -289,17 +304,11 @@ function broadPushTests(): string[] {
 
 if (prePush) {
   // Keep one path per line for the Git hook. The existing CI output stays space-separated.
-  const broad = fullSuite || changes === null || filteredTests.length > 30
-  const tests = broad ? broadPushTests() : filteredTests
+  const tests = broad ? broadPushTests() : targeted
   if (broad && !tests.length) throw new Error("Cannot determine pre-push test suite")
   if (tests.some((file) => file.includes("\n"))) throw new Error("Unexpected newline in test path")
   process.stdout.write(tests.length ? tests.join("\n") : "no-tests-affected")
-} else if (filteredTests.length > 0 && filteredTests.length <= 30) {
-  process.stdout.write(filteredTests.join(" "))
-} else if (changedFiles.length > 0 && filteredTests.length === 0) {
-  // A changed-file list we actually computed — whether it arrived as args
-  // (explicit selection) or from the diff (CI) — that maps to zero tests is a real
-  // "nothing to run" answer, not an unknown scope. Gating this on args
-  // alone made docs-only changes fall through to the full run (#680).
-  process.stdout.write("no-tests-affected")
+} else if (!broad && changedFiles.length) {
+  // Empty stdout still requests the full suite when the diff is unknown (#680).
+  process.stdout.write(targeted.length ? targeted.join(" ") : "no-tests-affected")
 }

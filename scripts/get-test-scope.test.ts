@@ -11,7 +11,7 @@ import { useTempDir } from "../src/utils/test-utils.ts"
  * The script is a small bash-compatible CLI (prints space-separated test
  * paths on stdout or nothing). We exercise it as a subprocess through
  * `bun run` so the tests cover the real compiled module as invoked by
- * both lefthook and CI, including the CI_BASE env var path added for
+ * both the Git hook and CI, including the CI_BASE env var path added for
  * issue #541.
  */
 
@@ -27,6 +27,16 @@ function spawnSync(command: string, args: string[], options: SpawnSyncOptions) {
   return nodeSpawnSync(command, args, { timeout: CHILD_TIMEOUT_MS, ...options, encoding: "utf8" })
 }
 
+function scope(cwd: string, ...files: string[]) {
+  const proc = Bun.spawnSync([process.execPath, SCOPE_SCRIPT, ...files], {
+    cwd,
+    env: { ...process.env, HOME: cwd, CI_BASE: "" },
+    timeout: CHILD_TIMEOUT_MS,
+  })
+  expect(proc.exitCode).toBe(0)
+  return proc.stdout.toString().trim().split(/\s+/)
+}
+
 describe("get-test-scope import discovery", () => {
   const tmp = useTempDir("swiz-scope-imports-")
 
@@ -34,16 +44,6 @@ describe("get-test-scope import discovery", () => {
     const dir = await tmp.create()
     for (const [path, content] of Object.entries(files)) await Bun.write(join(dir, path), content)
     return dir
-  }
-
-  function scope(cwd: string, ...files: string[]) {
-    const proc = Bun.spawnSync([process.execPath, SCOPE_SCRIPT, ...files], {
-      cwd,
-      env: { ...process.env, HOME: cwd, CI_BASE: "" },
-      timeout: CHILD_TIMEOUT_MS,
-    })
-    expect(proc.exitCode).toBe(0)
-    return proc.stdout.toString().trim().split(/\s+/)
   }
 
   test("governance aliases retain sibling, bundle and direct importer tests", async () => {
@@ -88,6 +88,7 @@ describe("get-test-scope import discovery", () => {
 
   test("excluded inventory includes suites without requiring an edit", async () => {
     const dir = await fixture({
+      "src/always.test.ts": "// REPO_INVARIANT_TEST: cross-cutting rule",
       "hooks/positive-path-integration.test.ts": "",
       "src/commands/daemon.test.ts": "",
       "scripts/get-test-scope.test.ts": "",
@@ -129,17 +130,39 @@ describe("get-test-scope import discovery", () => {
     ])
   })
 
-  test("counts distinct direct and indirect tests towards the 30-file limit", async () => {
+  test("only ordinary tests count toward the 30-file limit, even when a rule imports the source", async () => {
     const files: Record<string, string> = {
       "src/shared.ts": "export const value = 1",
       "src/barrel.ts": 'export * from "./shared.ts"',
+      "src/rule.test.ts": '// REPO_INVARIANT_TEST: check all modules\nimport "./shared.ts"',
     }
     const tests = Array.from({ length: 30 }, (_, i) => `src/consumer-${i}.test.ts`)
     for (const file of tests) files[file] = 'import "./shared.ts"; import "./barrel.ts"'
     const dir = await fixture(files)
-    expect(scope(dir, "src/shared.ts").sort()).toEqual(tests.sort())
+    expect(scope(dir, "src/shared.ts", "src/rule.test.ts")).toEqual([
+      ...tests.sort(),
+      "src/rule.test.ts",
+    ])
     await Bun.write(join(dir, "src/indirect.test.ts"), 'import "./barrel.ts"')
     expect(scope(dir, "src/shared.ts")).toEqual([""])
+  })
+
+  test("discovers marker comments across test suffixes without selecting marker examples", async () => {
+    const dir = await fixture({
+      "src/commands/skill.test.ts": "",
+      "hooks/rule.spec.tsx": "// REPO_INVARIANT_TEST: hook consistency",
+      "scripts/rule.test.ts": "import 'bun:test'\n// REPO_INVARIANT_TEST: script consistency",
+      "src/example.test.ts": 'const fixture = "// REPO_INVARIANT_TEST: example"',
+      "src/empty.test.ts": "// REPO_INVARIANT_TEST:  ",
+      "src/not-a-test.ts": "// REPO_INVARIANT_TEST: not a test",
+    })
+    const rules = ["hooks/rule.spec.tsx", "scripts/rule.test.ts"]
+    expect(scope(dir, "README.md")).toEqual(rules)
+    expect(scope(dir, "src/commands/skill.test.ts")).toEqual([
+      "src/commands/skill.test.ts",
+      ...rules,
+    ])
+    expect(scope(dir, "hooks/rule.spec.tsx")).toEqual(rules)
   })
 
   test("a deleted module still selects its remaining indirect importers", async () => {
@@ -160,6 +183,7 @@ describe("get-test-scope import discovery", () => {
   ])("%s requires the full suite despite targeted test matches", async (infrastructure) => {
     const dir = await fixture({
       "scripts/run-test-batches.test.ts": "",
+      "src/rule.test.ts": "// REPO_INVARIANT_TEST: infrastructure",
       "src/ordinary.test.ts": "",
     })
     expect(scope(dir, infrastructure, "src/ordinary.test.ts")).toEqual([""])
@@ -373,13 +397,59 @@ describe("get-test-scope argument passing", () => {
     expect(proc.stdout.trim().split(/\s+/)).not.toContain("scripts/get-test-scope.test.ts")
   })
 
-  test("returns no-tests-affected when unrelated file passed as argument", () => {
-    const proc = spawnSync("bun", ["run", SCOPE_SCRIPT, "README.md"], {
-      cwd: PROJECT_ROOT,
-      encoding: "utf8",
-    })
-    expect(proc.status).toBe(0)
-    expect(proc.stdout.trim()).toBe("no-tests-affected")
+  test("the skill test and README both select repository invariants", () => {
+    const rules = scope(PROJECT_ROOT, "README.md")
+    expect(rules).toContain("src/cli-subprocess-boundaries.test.ts")
+    expect(rules).toContain("src/readme-hook-counts.test.ts")
+    expect(scope(PROJECT_ROOT, "src/commands/skill.test.ts")).toEqual([
+      "src/commands/skill.test.ts",
+      ...rules,
+    ])
+  })
+
+  test("source tree scans must register a repository invariant", async () => {
+    const rules = new Set(scope(PROJECT_ROOT, "README.md"))
+    const scans: string[] = []
+    // Look for source globs, direct reads of the project root and recursive source walks.
+    // A directory listing in a temporary fixture is not itself a repository scan.
+    const treeGlob = /^[^"'`\n]*new Bun\.Glob\(["']\{?(?:src|hooks|scripts)[/,]/m
+    const rootScan =
+      /\breaddir(?:Sync)?\(\s*(?:join\()?(?:process\.cwd\(\)|(?:REPO_ROOT|PROJECT_ROOT|SRC_ROOT|HOOKS_DIR|hooksDir)\b|["'](?:\.|src|hooks|scripts)["'])/
+    const globRoot = /\.scan(?:Sync)?\(\{\s*cwd:\s*(?:process\.cwd\(\)|REPO_ROOT|PROJECT_ROOT)/
+    const walker = /\breaddir(?:Sync)?\(.*\bdir\b/
+    const treeRoot = /\b(?:SRC_ROOT|SCAN_DIRS)\s*=/
+    const tests = new Bun.Glob("{src,hooks,scripts}/**/*.{spec,test}.{ts,tsx}")
+    for await (const file of tests.scan({ cwd: PROJECT_ROOT })) {
+      if (file === "scripts/get-test-scope.test.ts") continue // This test runs the marked suites.
+      const source = await Bun.file(join(PROJECT_ROOT, file)).text()
+      if (
+        treeGlob.test(source) ||
+        rootScan.test(source) ||
+        globRoot.test(source) ||
+        (walker.test(source) && treeRoot.test(source))
+      ) {
+        scans.push(file)
+      }
+    }
+    expect(scans).toContain("src/cli-subprocess-boundaries.test.ts")
+    expect(scans).toContain("src/subprocess-drain-pattern.test.ts")
+    const missing = scans.filter((file) => !rules.has(file))
+    expect(missing.sort(), "Mark fast, read-only scans with REPO_INVARIANT_TEST:").toEqual([])
+  })
+
+  test("the repository invariants run together in under two seconds", () => {
+    const rules = scope(PROJECT_ROOT, "README.md")
+    expect(rules).toContain("src/cli-subprocess-boundaries.test.ts")
+    expect(rules).not.toContain("scripts/get-test-scope.test.ts")
+    const start = performance.now()
+    const result = spawnSync(
+      process.execPath,
+      ["test", "--reporter=dots", "--parallel=4", ...rules.map((path) => `./${path}`)],
+      { cwd: PROJECT_ROOT }
+    )
+    const elapsed = performance.now() - start
+    expect(result.status, result.stderr).toBe(0)
+    expect(elapsed).toBeLessThan(2000)
   })
 })
 
@@ -429,67 +499,50 @@ describe("get-test-scope diff mode", () => {
     }
   })
 
-  test("a lockfile-only diff runs the full CI suite and the broad pre-push selection", async () => {
+  async function compareScopes(file: string, tests: string[], rules: string[] = []) {
     const dir = await tmp.create()
-    const scanner = "src/utils/source-write-detection.test.ts"
-    const hook = "hooks/pretooluse-scripted-source-edits.test.ts"
-    for (const file of [scanner, hook, "src/ordinary.test.ts", "src/commands/daemon.test.ts"]) {
-      await Bun.write(join(dir, file), "")
-    }
-    await Bun.write(join(dir, "bun.lock"), "before")
+    for (const path of tests) await Bun.write(join(dir, path), "")
+    for (const path of rules) await Bun.write(join(dir, path), "// REPO_INVARIANT_TEST: docs")
+    await Bun.write(join(dir, file), "before")
     expect(git(["init", "-q"], dir).status).toBe(0)
     expect(git(["add", "."], dir).status).toBe(0)
     expect(git(["commit", "-m", "baseline"], dir).status).toBe(0)
     const base = git(["rev-parse", "HEAD"], dir).stdout.trim()
-    await Bun.write(join(dir, "bun.lock"), "after")
-    expect(git(["commit", "-am", "update dependency"], dir).status).toBe(0)
+    await Bun.write(join(dir, file), "after")
+    expect(git(["commit", "-am", `edit ${file}`], dir).status).toBe(0)
     const head = git(["rev-parse", "HEAD"], dir).stdout.trim()
     const env = { ...process.env, HOME: dir, CI_BASE: base }
     const ci = spawnSync(process.execPath, [SCOPE_SCRIPT], { cwd: dir, env })
     expect(ci.status, ci.stderr).toBe(0)
-    expect(ci.stdout).toBe("")
     const push = spawnSync(process.execPath, [SCOPE_SCRIPT, "--pre-push"], {
       cwd: dir,
       env,
       input: `refs/heads/main ${head} refs/heads/main ${base}\n`,
     })
     expect(push.status, push.stderr).toBe(0)
-    expect(push.stdout.split("\n")).toEqual([hook, "src/ordinary.test.ts", scanner])
+    return { ci: ci.stdout, push: push.stdout }
+  }
+
+  test("a lockfile-only diff runs the full CI suite and the broad pre-push selection", async () => {
+    const scanner = "src/utils/source-write-detection.test.ts"
+    const hook = "hooks/pretooluse-scripted-source-edits.test.ts"
+    const tests = [scanner, hook, "src/ordinary.test.ts", "src/commands/daemon.test.ts"]
+    const result = await compareScopes("bun.lock", tests)
+    expect(result.ci).toBe("")
+    expect(result.push.split("\n")).toEqual([hook, "src/ordinary.test.ts", scanner])
   })
 
-  test("a docs-only diff emits no-tests-affected without args (CI path)", () => {
-    // CI invokes the script with no arguments, so the changed-file list comes
-    // from the diff rather than argv. Before this was fixed, the sentinel was
-    // gated on args alone, so CI could never reach it: a docs-only change
-    // produced empty stdout, which the workflow reads as "scope too broad"
-    // and escalates to the full flaky suite (#680). Every docs-only and
-    // deps-only PR therefore landed red regardless of its content.
-    const dir = join(
-      tmpdir(),
-      `swiz-scope-test-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    )
-    mkdirSync(join(dir, "src"), { recursive: true })
-    writeFileSync(join(dir, "README.md"), "# fixture\n")
-    writeFileSync(join(dir, "src", "thing.ts"), "// no sibling test\n")
-    git(["init"], dir)
-    git(["add", "."], dir)
-    git(["commit", "--allow-empty-message", "-m", "init"], dir)
-    const baseCommit = spawnSync("git", ["rev-parse", "HEAD"], {
-      cwd: dir,
-      encoding: "utf8",
-    }).stdout.trim()
+  test("a docs-only diff runs only the invariant suites in CI and pre-push", async () => {
+    const rules = ["hooks/rule.test.ts", "src/rule.test.ts"]
+    const result = await compareScopes("README.md", ["src/ordinary.test.ts"], rules)
+    expect(result).toEqual({ ci: rules.join(" "), push: rules.join("\n") })
+  })
 
-    writeFileSync(join(dir, "README.md"), "# fixture (documented)\n")
-    git(["add", "."], dir)
-    git(["commit", "-m", "docs only"], dir)
-
-    const proc = spawnSync("bun", ["run", SCOPE_SCRIPT], {
-      cwd: dir,
-      encoding: "utf8",
-      env: { ...process.env, CI_BASE: baseCommit },
+  test("a docs-only diff in a repo without invariants still emits no-tests-affected", async () => {
+    expect(await compareScopes("README.md", ["src/ordinary.test.ts"])).toEqual({
+      ci: "no-tests-affected",
+      push: "no-tests-affected",
     })
-    expect(proc.status).toBe(0)
-    expect((proc.stdout ?? "").trim()).toBe("no-tests-affected")
   })
 
   test("an unresolvable base still falls through to the full run", () => {
@@ -500,6 +553,7 @@ describe("get-test-scope diff mode", () => {
       `swiz-scope-test-${Date.now()}-${Math.random().toString(36).slice(2)}`
     )
     mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "rule.test.ts"), "// REPO_INVARIANT_TEST: unknown base")
     writeFileSync(join(dir, "README.md"), "# fixture\n")
     git(["init"], dir)
     git(["add", "."], dir)

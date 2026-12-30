@@ -1,3 +1,4 @@
+// REPO_INVARIANT_TEST: Piped child output is drained without sequential waits.
 import { describe, expect, it } from "bun:test"
 import type { Dirent } from "node:fs"
 import { readdir } from "node:fs/promises"

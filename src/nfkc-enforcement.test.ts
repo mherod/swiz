@@ -1,3 +1,4 @@
+// REPO_INVARIANT_TEST: Content-inspecting hooks normalize edit input.
 /**
  * Static analysis test: ensures all pretooluse hooks that read
  * `new_string`, `content`, or `old_string` from tool_input / toolInput use

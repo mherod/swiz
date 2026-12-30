@@ -1,3 +1,4 @@
+// REPO_INVARIANT_TEST: README hook counts and file names match the manifest.
 /**
  * README accuracy regression tests.
  *

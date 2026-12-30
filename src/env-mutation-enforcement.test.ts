@@ -1,3 +1,4 @@
+// REPO_INVARIANT_TEST: Tests that change HOME hold the shared environment lock.
 /**
  * Static analysis test: any test file that mutates the process-global
  * `process.env.HOME` must serialize that window with the shared env lock

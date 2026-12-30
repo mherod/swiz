@@ -1,3 +1,4 @@
+// REPO_INVARIANT_TEST: All skill task creators respect the actionPlanMerge setting.
 import { describe, expect, test } from "bun:test"
 import { readdir } from "node:fs/promises"
 import { join } from "node:path"

@@ -1,3 +1,4 @@
+// REPO_INVARIANT_TEST: CLI and hook subprocess tests document their process contracts.
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
 

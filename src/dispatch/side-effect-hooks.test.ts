@@ -1,3 +1,4 @@
+// REPO_INVARIANT_TEST: PostToolUse hooks that write state run during skills.
 import { describe, expect, test } from "bun:test"
 import { readdir } from "node:fs/promises"
 import { join } from "node:path"

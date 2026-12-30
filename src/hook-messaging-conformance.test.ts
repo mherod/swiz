@@ -1,3 +1,4 @@
+// REPO_INVARIANT_TEST: Hook refusals use the shared response helpers.
 /**
  * Hook messaging methodology conformance tests.
  *

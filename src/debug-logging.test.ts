@@ -1,3 +1,4 @@
+// REPO_INVARIANT_TEST: Source files use the approved logging channels.
 import { readdirSync, statSync } from "node:fs"
 import { join, relative } from "node:path"
 import { describe, expect, it } from "vitest"
