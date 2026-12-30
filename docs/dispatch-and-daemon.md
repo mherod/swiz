@@ -126,7 +126,7 @@ A long-lived `Bun.serve` process on port 7943. Its job is to make dispatch fast:
 | Sessions/tasks   | `POST /sessions/projects`, `/sessions/messages`, `/sessions/tasks`, `/projects/tasks`, `/tasks/create`, `/sessions/delete`                                              |
 | Settings         | `GET /settings/global`, `POST /settings/global/update`, `/settings/project`, `/settings/project/update`                                                                 |
 | Status line      | `POST /status-line/snapshot`, `POST /compliance/record`, `GET /compliance/current`                                                                                      |
-| Processes        | `GET /process/agents`, `POST /process/agents/kill`                                                                                                                      |
+| Processes        | `GET /process/agents`, `POST /process/agents/kill` (needs `pid` and `sessionId`, refuses with 409 unless that process is running that session)                          |
 | Web UI           | `GET /`, `/web/*` (transpiled on demand from `src/web/**` — browser-resolvable imports only), `/public/*`                                                               |
 
 Hooks should consume these via the helpers in `src/utils/daemon-git-state.ts` (`fetchGitStatusFromDaemon`, `fetchLastUserMessageFromDaemon`, `fetchSessionTasksFromDaemon`) rather than raw fetches; all return `null` quickly when the daemon is down so callers fall back to direct computation.
