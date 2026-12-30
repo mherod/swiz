@@ -1,6 +1,6 @@
 {
   "files": {
-    "includes": ["**", "!.swiz", "!.junie"]
+    "includes": ["**", "!.swiz", "!.junie", "!.pipeline", "!memory", "!.claude/agent-memory"]
   },
   "linter": {
     "enabled": true,
