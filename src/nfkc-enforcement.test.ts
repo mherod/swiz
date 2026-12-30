@@ -12,6 +12,7 @@
 import { describe, expect, test } from "bun:test"
 import { readdir } from "node:fs/promises"
 import { join } from "node:path"
+import { readSourceFiles } from "./test-utils/read-source-files.ts"
 
 const HOOKS_DIR = join(import.meta.dir, "..", "hooks")
 
@@ -69,15 +70,16 @@ describe("NFKC normalization enforcement", () => {
   test("all content-inspecting pretooluse hooks use fileEditHookInputSchema or explicit NFKC", async () => {
     const files = await readdir(HOOKS_DIR)
     const hooks = files.filter(
-      (f) => f.startsWith("pretooluse-") && f.endsWith(".ts") && !f.includes(".test.")
+      (f) =>
+        f.startsWith("pretooluse-") &&
+        f.endsWith(".ts") &&
+        !f.includes(".test.") &&
+        !EXEMPT_HOOKS.has(f)
     )
 
     const violations: string[] = []
 
-    for (const hook of hooks) {
-      if (EXEMPT_HOOKS.has(hook)) continue
-
-      const src = await Bun.file(join(HOOKS_DIR, hook)).text()
+    for await (const { path: hook, text: src } of readSourceFiles(hooks, HOOKS_DIR)) {
       if (!CONTENT_ACCESS_RE.test(src)) continue
 
       // Option 1: Uses fileEditHookInputSchema (has NFKC transform built in)

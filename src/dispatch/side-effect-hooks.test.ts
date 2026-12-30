@@ -4,6 +4,7 @@ import { readdir } from "node:fs/promises"
 import { join } from "node:path"
 import { isInlineHookDef } from "../hook-types.ts"
 import { bundledHookManifest } from "../manifest.ts"
+import { readSourceFiles } from "../test-utils/read-source-files.ts"
 import { keepSideEffectPostToolGroups, runsDuringSkills } from "./blockingStrategy.ts"
 
 /**
@@ -34,8 +35,7 @@ async function writeBearingHookNames(): Promise<string[]> {
     (file) => file.startsWith("posttooluse-") && file.endsWith(".ts") && !file.endsWith(".test.ts")
   )
   const names: string[] = []
-  for (const file of files) {
-    const source = await Bun.file(join(hooksDir, file)).text()
+  for await (const { text: source } of readSourceFiles(files, hooksDir)) {
     if (!WRITE_PATTERN.test(source)) continue
     for (const match of source.matchAll(/name: "(posttooluse-[\w-]+)"/g)) names.push(match[1]!)
   }

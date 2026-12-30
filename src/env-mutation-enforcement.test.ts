@@ -17,6 +17,7 @@
 import { describe, expect, test } from "bun:test"
 import { readdir } from "node:fs/promises"
 import { join } from "node:path"
+import { readSourceFiles } from "./test-utils/read-source-files.ts"
 
 const ROOT = join(import.meta.dir, "..")
 const SCAN_DIRS = ["src", "hooks"]
@@ -44,8 +45,7 @@ describe("process.env.HOME mutation enforcement", () => {
     const files = await collectTestFiles()
     const violations: string[] = []
 
-    for (const rel of files) {
-      const src = await Bun.file(join(ROOT, rel)).text()
+    for await (const { path: rel, text: src } of readSourceFiles(files, ROOT)) {
       if (!HOME_MUTATION_RE.test(src)) continue
       if (src.includes("acquireEnvLock")) continue
       if (EXEMPT_HOME_FILES.has(rel)) continue
