@@ -7,6 +7,7 @@ import {
 } from "../src/dispatch/preToolUseStrategy.ts"
 import { getHomeDir } from "../src/home.ts"
 import { commitFile, useTempDir } from "../src/utils/test-utils.ts"
+import { collectBlockedToolUseIds } from "../src/utils/transcript.ts"
 import { initGitRepo } from "./_test-git-init.ts"
 import hook, { parseScriptRun } from "./pretooluse-scripted-source-edits.ts"
 
@@ -66,6 +67,7 @@ describe("saving a script", () => {
     expect(decision).toBe("warn")
     expect(message).toContain("src/app.ts")
     expect(message).toContain("Edit tool")
+    expect(message).toContain("locks these files")
   })
 
   test.each(["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"])(
@@ -374,7 +376,16 @@ describe("patches after a denied source write", () => {
         ],
       },
     })
-    expect((await apply("src/../src/infill-data.js", [denied])).decision).toBe("deny")
+    const locked = await apply("src/../src/infill-data.js", [denied])
+    expect(locked.decision).toBe("deny")
+    for (const { message } of [denial, locked]) {
+      expect(message).toContain("will also refuse these files until the user's next message")
+      expect(message).toContain("asking them to reply")
+      expect(message).not.toContain("Do not try to stop again")
+      const result = { type: "tool_result", tool_use_id: "refused", content: message }
+      const line = JSON.stringify({ type: "user", message: { content: [result] } })
+      expect([...collectBlockedToolUseIds([line])]).toEqual(["refused"])
+    }
     expect((await apply("other/infill-data.js", [denied])).decision).toBe("quiet")
     expect((await apply(JSON_OUTPUT, [denied])).decision).toBe("quiet")
     const next = JSON.stringify({

@@ -14,7 +14,6 @@ import { getHomeDirOrNull } from "../src/home.ts"
 import {
   preToolUseAllow,
   preToolUseAllowWithContext,
-  preToolUseDeny,
   runSwizHookAsMain,
   type SwizHookOutput,
   type SwizToolHook,
@@ -28,7 +27,11 @@ import {
 } from "../src/tool-matchers.ts"
 import { shellInvocations } from "../src/utils/dependency-commands.ts"
 import { computeProjectedContent } from "../src/utils/edit-projection.ts"
-import { protectedSourceEdit, SCRIPT_DENIAL } from "../src/utils/scripted-source-targets.ts"
+import {
+  denyLocked,
+  protectedSourceEdit,
+  SCRIPT_DENIAL,
+} from "../src/utils/scripted-source-targets.ts"
 import { splitHeredocBodies } from "../src/utils/shell-heredocs.ts"
 import { findSourceWrites, type SourceWrite } from "../src/utils/source-write-detection.ts"
 import { isSafeTempPath } from "./pretooluse-banned-commands.ts"
@@ -222,21 +225,12 @@ const NATIVE_TOOL_STEPS = [
   "  • Write tool — create a file, or replace all of its content",
 ].join("\n")
 
-const OUTPUT_GUIDANCE = [
-  "Do not recreate this output in memory and submit it as a patch.",
-  "For generated data, change the generator to write a .json file and import that data.",
-  "Use the Edit or Write tool for ordinary source changes.",
-].join("\n")
-
 function denyRun(label: string, writes: SourceWrite[], cwd: string): SwizHookOutput {
-  return preToolUseDeny(
+  return denyLocked(
+    SCRIPT_DENIAL,
     [
-      SCRIPT_DENIAL,
-      "",
       `Detected in ${label}:`,
       listWrites(writes, cwd),
-      "",
-      OUTPUT_GUIDANCE,
       "",
       "Scripts may still write to temporary, build and generated folders.",
     ].join("\n")
@@ -248,6 +242,7 @@ function warnSave(label: string, writes: SourceWrite[]): SwizHookOutput {
     `Running ${label} will be blocked: it writes JavaScript or TypeScript files.`,
     [
       `${label} writes JavaScript or TypeScript files, so running it will be blocked.`,
+      "Trying to run it also locks these files to every edit tool until the user's next message.",
       "",
       listWrites(writes),
       "",
@@ -262,7 +257,7 @@ async function evaluateSave(input: unknown): Promise<SwizHookOutput> {
   const { cwd } = resolveShellCwd({ cwd: parsed.cwd })
   const targets = extractFileEditTargetPaths(tool).filter((target) => SCRIPT_FILE_RE.test(target))
   const blocked = await protectedSourceEdit(parsed, cwd, targets)
-  if (blocked) return preToolUseDeny(`${blocked}\n\n${OUTPUT_GUIDANCE}`)
+  if (blocked) return blocked
 
   if (!tool.file_path || !SCRIPT_FILE_RE.test(tool.file_path) || TEST_FILE_RE.test(tool.file_path))
     return preToolUseAllow("")
