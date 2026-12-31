@@ -1,4 +1,6 @@
 import { describe, expect, it } from "bun:test"
+import { join } from "node:path"
+import { useTempDir } from "../src/utils/test-utils.ts"
 import { evaluateClaudeMdUpdateMemoryGate } from "./pretooluse-claude-md-update-memory-gate.ts"
 import { summaryFromLines } from "./test-helpers/transcript-summary-fixture.ts"
 
@@ -9,6 +11,7 @@ import { summaryFromLines } from "./test-helpers/transcript-summary-fixture.ts"
 
 const skillInstalled = () => true
 const skillMissing = () => false
+const projects = useTempDir("swiz-guide-recency-")
 
 function assistantLine(content: unknown[], timestampMs = Date.now() - 1000): string {
   return JSON.stringify({
@@ -115,7 +118,7 @@ describe("pretooluse-claude-md-update-memory-gate", () => {
 
   const tag = "<command-name>/update-memory</command-name>"
   it.each([
-    ["expired", typedCommand("update-memory", Date.now() - 60 * 60_000)],
+    ["expired", typedCommand("update-memory", 0)],
     ["before compaction", `${userLine(tag)}\n{"type":"compacted"}`],
     ["another directory", userLine(tag, { cwd: "/other" })],
     ["another session", userLine(tag, { sessionId: "other" })],
@@ -128,19 +131,27 @@ describe("pretooluse-claude-md-update-memory-gate", () => {
     expect(decisionOf(await evaluateClaudeMdUpdateMemoryGate(payload, skillInstalled))).toBe("deny")
   })
 
-  it("applies the turn limit to typed commands outside the ten-minute grace period", async () => {
-    const decide = async (minutes: number) => {
-      const lines = [
-        typedCommand("update-memory", Date.now() - minutes * 60_000),
-        ...Array.from({ length: 31 }, () => userLine("next")),
-      ]
-      return decisionOf(
-        await evaluateClaudeMdUpdateMemoryGate(claudeMdEditPayload(lines), skillInstalled)
+  it.each([30, 100])(
+    "applies the %i-turn window to typed commands outside the ten-minute grace period",
+    async (maxTurns) => {
+      const cwd = await projects.create()
+      await Bun.write(
+        join(cwd, ".swiz/config.json"),
+        JSON.stringify({ skillRecencyMaxTurns: maxTurns, skillRecencyMaxAgeMinutes: 20 })
       )
+      const decide = async (minutes: number, laterTurns: number) => {
+        const lines = [
+          typedCommand("update-memory", Date.now() - minutes * 60_000),
+          ...Array.from({ length: laterTurns }, () => userLine("next")),
+        ]
+        const payload = { ...claudeMdEditPayload(lines, join(cwd, "AGENTS.md")), cwd }
+        return decisionOf(await evaluateClaudeMdUpdateMemoryGate(payload, skillInstalled))
+      }
+      expect(await decide(5, maxTurns)).toBe("allow")
+      expect(await decide(15, maxTurns - 1)).toBe("allow")
+      expect(await decide(15, maxTurns)).toBe("deny")
     }
-    expect(await decide(5)).toBe("allow")
-    expect(await decide(15)).toBe("deny")
-  })
+  )
 
   it("asks for a re-read once three other skills have followed /update-memory", async () => {
     const decide = async (...laterSkills: string[]) =>
