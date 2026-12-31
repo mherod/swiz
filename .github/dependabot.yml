@@ -16,6 +16,13 @@ updates:
         patterns:
           - "@commitlint/cli"
           - "@commitlint/config-conventional"
+      # React DOM rejects a different React runtime version at import time.
+      react:
+        patterns:
+          - "react"
+          - "react-dom"
+          - "@types/react"
+          - "@types/react-dom"
       # The UI and coverage packages require the exact runner version.
       vitest:
         patterns:
