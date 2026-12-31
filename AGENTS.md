@@ -89,8 +89,8 @@ See [the required skill registry](src/gate-required-skills.ts) and `hooks/pretoo
 - **DO**: Own every diagnostic — never label warnings "pre-existing". Investigate all test failures before completing tasks.
 - Act on feedback and state the concrete next action. Avoid attributing it to “hooks”, “systems” or “auto-steer”. Follow through on delegated work without unnecessary permission questions. Respect explicit stops, required approvals and managed safeguards.
 - No `cd` in Bash. Use absolute paths, `git -C` or `cwd` in `Bun.spawn()`.
-- `sed -i`/`sed > file` blocked; `sed -n` pipelines allowed. Use Read `offset`/`limit`.
-- `awk > file`/`awk | tee -i` blocked; `awk '{print}'` allowed. Prefer `bun -e`, `cut`, or git `--format`.
-- Prefer `bun -e` or `jq` for general scripting; `python`/`python3` are allowed with an advisory tip.
+- Change files Git tracks only with the Edit and Write tools. Never edit them with a script, heredoc, redirect, `tee`, `sed -i`, `perl`, `ruby` or `awk`, or with a route the hooks miss, such as `git apply` (#1075). Committed generators and `bun run format` may write their own output.
+- To read files, use Read `offset`/`limit`, `sed -n`, `awk '{print}'`, `cut` or git `--format`. Prefer `bun -e` or `jq` for scripts; `python`/`python3` are allowed with an advisory tip.
+- Never write or run anything in `/private/tmp/claude-<uid>`, even if the session names a scratchpad there. Edit project files in place instead of copying the project. For a file a command needs, use `/tmp/swiz-<name>` and `trash` it afterwards.
 - Do not use `rm`/`rm -rf`; use `trash <path>`; guard with `[[ -e <path> ]] && trash <path>`.
 - Do not edit `~/.claude/hooks/` or `~/.claude/skills/` here. For a cross-repo defect, report the error, root cause, proposed fix and acceptance criteria in the owning repository when authorized.
