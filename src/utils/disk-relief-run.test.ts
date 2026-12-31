@@ -68,7 +68,11 @@ async function fixture(options: Fixture = {}) {
     home,
     molePaths: [join(home, "missing"), mo],
     freeBytes: async () => (free.length > 1 ? free.shift()! : free[0]!),
-    scope: { tempRoots: [temp], cwd: null, usage: async () => ({ open: [], serving: [] }) },
+    scope: {
+      tempRoots: [temp],
+      cwd: null,
+      usage: async () => ({ open: [], serving: [], vitest: false }),
+    },
     log: (line) => log.push(line),
   }
   const readCalls = async () =>

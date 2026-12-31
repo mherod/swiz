@@ -28,6 +28,14 @@ const PROJECT_CACHES = [
   "node_modules/.cache",
   "node_modules/.vitest-cache",
 ]
+const VITEST_CACHE = /\/\.vitest-cache$/
+/**
+ * Daily use keeps these from ever being idle, and neither tool removes its old entries.
+ * Both treat a missing entry as one they have not cached yet.
+ */
+const EXPENDABLE = /\/(?:\.vitest-cache|node-compile-cache\/[^/]+)$/
+/** Claude keeps every session in here, two levels down. */
+const CLAUDE_TEMP = /\/claude-\d+$/
 
 const RECENT = ["-mmin", `-${IDLE_MINUTES}`]
 /** Checkouts and virtual machine disks are never disposable, wherever they are. */
@@ -43,11 +51,16 @@ const KEEP = [
   "*.sparsebundle",
 ].flatMap((name, i) => (i ? ["-o", "-name", name] : ["-name", name]))
 
-export interface Usage {
+interface OpenFiles {
   /** Open files and working directories. */
   open: string[]
   /** Working directories of web servers. */
   serving: string[]
+}
+
+export interface Usage extends OpenFiles {
+  /** Whether Vitest is running anywhere. Its workers open cached modules by path. */
+  vitest: boolean
 }
 
 /**
@@ -80,8 +93,8 @@ interface Candidate {
 const inside = (path: string, parent: string) => path === parent || path.startsWith(`${parent}/`)
 
 /** Parse `lsof -F pcfnT`: one field per line, grouped by process and then by file. */
-export function parseUsage(text: string): Usage {
-  const usage: Usage = { open: [], serving: [] }
+export function parseUsage(text: string): OpenFiles {
+  const usage: OpenFiles = { open: [], serving: [] }
   let command = ""
   let cwd = ""
   let fd = ""
@@ -99,13 +112,17 @@ export function parseUsage(text: string): Usage {
 }
 
 async function readUsage(): Promise<Usage | null> {
-  const args = ["-nP", "-u", String(process.getuid!()), "-F", "pcfnT"]
+  const user = ["-u", String(process.getuid!())]
+  const options = { timeoutMs: PROBE_TIMEOUT_MS }
+  const [files, vitest] = await Promise.all([
+    spawnWithTimeout(["/usr/sbin/lsof", "-nP", ...user, "-F", "pcfnT"], options),
+    spawnWithTimeout(["/usr/bin/pgrep", ...user, "-f", "vitest"], options),
+  ])
   // lsof exits 1 when any single file is unreadable, so judge it by what it listed.
-  const { stdout, timedOut } = await spawnWithTimeout(["/usr/sbin/lsof", ...args], {
-    timeoutMs: PROBE_TIMEOUT_MS,
-  })
-  const usage = parseUsage(stdout)
-  return timedOut || !usage.open.length ? null : usage
+  const usage = parseUsage(files.stdout)
+  if (files.timedOut || !usage.open.length) return null
+  // pgrep exits 1 only when it searched and found nothing.
+  return { ...usage, vitest: vitest.exitCode !== 1 }
 }
 
 /** The daemon and each shell can have a different TMPDIR, so ask the system instead. */
@@ -136,13 +153,26 @@ async function findCaches(dir: string, depth = 0): Promise<string[]> {
   return found
 }
 
+/** One busy Claude session must not protect what every other session left behind. */
+async function leftovers(root: string): Promise<string[]> {
+  const found: string[] = []
+  for (const path of await subdirectories(root)) {
+    if (!(await isOwnDirectory(path))) continue
+    if (!CLAUDE_TEMP.test(path)) {
+      found.push(path)
+      continue
+    }
+    for (const group of await subdirectories(path)) found.push(...(await subdirectories(group)))
+  }
+  return found
+}
+
 async function tempCaches(roots: string[]): Promise<Candidate[]> {
   const found: Candidate[] = []
   // One root is usually a link, and candidates must be real paths.
   const real = await Promise.all(roots.map((path) => realpath(path).catch(() => path)))
   for (const root of new Set(real)) {
-    for (const leftover of await subdirectories(root)) {
-      if (!(await isOwnDirectory(leftover))) continue
+    for (const leftover of await leftovers(root)) {
       // Node versions share one cache folder. An old version is idle while others are busy.
       const shared = leftover.endsWith("/node-compile-cache")
       for (const path of await findCaches(leftover)) {
@@ -219,12 +249,17 @@ async function mayBeTracked(path: string): Promise<boolean> {
   )
 }
 
+/** The checks that apply however recently a folder was used. */
+async function isDisposable(path: string): Promise<boolean> {
+  // lsof escapes unusual characters, so those paths could never match its output.
+  if (!/^[ -[\]-~]+$/.test(path)) return false
+  if (!(await isOwnDirectory(path)) || (await mayBeTracked(path))) return false
+  return !(await contains(path, KEEP))
+}
+
 async function isAbandoned(candidate: Candidate, scope: SweepScope): Promise<boolean> {
   const { path, idle, owner } = candidate
-  // lsof escapes unusual characters, so those paths could never match its output.
-  if (!/^[ -[\]-~]+$/.test(idle + path)) return false
-  if (!(await isOwnDirectory(path)) || (await mayBeTracked(path))) return false
-  if ((await contains(idle, RECENT)) || (await contains(path, KEEP))) return false
+  if ((await contains(idle, RECENT)) || !(await isDisposable(path))) return false
   // Last, so that as little time as possible passes before the folder is removed.
   const usage = await scope.usage()
   if (!usage) return false
@@ -234,22 +269,38 @@ async function isAbandoned(candidate: Candidate, scope: SweepScope): Promise<boo
   )
 }
 
+/** Only the tool that wrote it reads one of these, so a web server does not matter. */
+async function isExpendable(path: string, scope: SweepScope): Promise<boolean> {
+  if (!(await isDisposable(path))) return false
+  const usage = await scope.usage()
+  if (!usage || (usage.vitest && VITEST_CACHE.test(path))) return false
+  return !usage.open.some((file) => inside(file, path))
+}
+
+const largestFirst = (a: SweepTarget, b: SweepTarget) => b.bytes - a.bytes
+
 /**
  * Yield what can be removed now, largest first. Temp leftovers come before project
- * caches, which someone will have to rebuild. Each folder is checked as it is reached,
- * so a caller that stops early or removes as it goes sees current answers.
+ * caches, which someone will have to rebuild. Caches in daily use come last, because
+ * losing one slows the next run. Each folder is checked as it is reached, so a caller
+ * that stops early or removes as it goes sees current answers.
  */
 export async function* sweepTargets(scope: SweepScope): AsyncGenerator<SweepTarget> {
+  const inUse: SweepTarget[] = []
   for (const find of [() => tempCaches(scope.tempRoots), () => projectCaches(scope.cwd)]) {
     const candidates = await find()
     const sizes = await measure(candidates.map(({ path }) => path))
-    const size = ({ path }: Candidate) => sizes.get(path) ?? 0
-    const worthwhile = candidates.filter((candidate) => size(candidate) >= MIN_BYTES)
-    for (const candidate of worthwhile.sort((a, b) => size(b) - size(a))) {
-      if (await isAbandoned(candidate, scope)) {
-        yield { path: candidate.path, bytes: size(candidate) }
-      }
+    const worthwhile = candidates
+      .map((candidate) => ({ ...candidate, bytes: sizes.get(candidate.path) ?? 0 }))
+      .filter(({ bytes }) => bytes >= MIN_BYTES)
+    for (const candidate of worthwhile.sort(largestFirst)) {
+      const { path, bytes } = candidate
+      if (await isAbandoned(candidate, scope)) yield { path, bytes }
+      else if (EXPENDABLE.test(path)) inUse.push({ path, bytes })
     }
+  }
+  for (const target of inUse.sort(largestFirst)) {
+    if (await isExpendable(target.path, scope)) yield target
   }
 }
 

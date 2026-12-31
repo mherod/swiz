@@ -731,13 +731,14 @@ On macOS, a low disk denial also starts cleanup, so unattended agents can recove
 
 Cleanup permanently deletes folders that tools can recreate. It works through these steps in order, takes the largest folder first in each, and stops once 10 GiB is free:
 
-1. In folders left in `/tmp` and your macOS temp folder: `node_modules`, `.next`, `.turbo/cache`, `.vitest-cache`, package manager stores, `Library/Caches` and the Metro and Node compile caches. Everything else in a leftover stays, including reports and scripts.
+1. In folders left in `/tmp` and your macOS temp folder: `node_modules`, `.next`, `.turbo/cache`, `.vitest-cache`, package manager stores, `Library/Caches` and the Metro and Node compile caches. Everything else in a leftover stays, including reports and scripts. Each Claude session's folder counts as its own leftover.
 2. In the blocked project, its worktrees and the Git checkouts beside it: `.next`, `.turbo/cache`, `node_modules/.cache` and `node_modules/.vitest-cache`, at the top level and in `apps/*` and `packages/*`. Git must ignore the folder.
-3. If there is still less than 10 GiB free, `mo clean`. Swiz runs only a Homebrew install of [Mole](https://mole.fit) whose source still supports the settings that keep Trash, simulator devices and Claude VM bundles.
+3. The Vitest and Node compile caches that the first two steps left because they are in daily use. Neither tool removes its old entries, so these only grow. The next run is slower while it fills them again. Vitest's stays while any Vitest process is running.
+4. If there is still less than 10 GiB free, `mo clean`. Swiz runs only a Homebrew install of [Mole](https://mole.fit) whose source still supports the settings that keep Trash, simulator devices and Claude VM bundles.
 
-The first two steps skip anything under 50 MB, changed in the last 12 hours or open in a process. They also skip a folder that contains a Git checkout or a virtual machine disk, and every cache in a checkout where a Node, Bun or Deno server is running. If Swiz cannot list open files, it skips both steps.
+The first three steps skip anything under 50 MB or open in a process, and any folder that contains a Git checkout or a virtual machine disk. If Swiz cannot list open files, it skips all three. The first two also skip anything changed in the last 12 hours, and every cache in a checkout where a Node, Bun or Deno server is running.
 
-Run `swiz doctor disk` to see what the first two steps would remove now. It deletes nothing and works while other commands are blocked. State and output are in `~/.swiz/disk-relief.json` and `~/.swiz/disk-relief.log`. Disabling `pretooluse-low-disk-space.ts` disables cleanup too. A low RAM denial never starts it, and neither do this repository's Git hooks.
+Run `swiz doctor disk` to see what the first three steps would remove now. It deletes nothing and works while other commands are blocked. State and output are in `~/.swiz/disk-relief.json` and `~/.swiz/disk-relief.log`. Disabling `pretooluse-low-disk-space.ts` disables cleanup too. A low RAM denial never starts it, and neither do this repository's Git hooks.
 
 Swiz retries a failed RAM measurement once. Each macOS `vm_stat` attempt has a 500 ms timeout. A measured shortage, a failed disk check, or two failed memory samples block the launch. Cancellation stops the probe without another attempt.
 

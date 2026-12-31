@@ -10,7 +10,7 @@ import { initTestGitRepo, runGit, useTempDir } from "./test-utils.ts"
 const tmp = useTempDir("swiz-disk-sweep-")
 const HOUR = 3_600_000
 const KB = 1024
-const IDLE: Usage = { open: [], serving: [] }
+const IDLE: Usage = { open: [], serving: [], vitest: false }
 
 // Report each kilobyte as a megabyte, so that a fixture can pass the 50 MB minimum
 // without filling the disk that this feature protects.
@@ -109,12 +109,21 @@ describe("temp leftovers", () => {
     expect(await targets()).toEqual([])
   })
 
-  test("judges each Node version's compile cache separately", async () => {
+  test("judges each Claude session separately", async () => {
     const { temp, targets } = await fixture()
-    const cache = join(temp, "node-compile-cache")
-    await write(cache, { "v22/a": 64, "v26/a": 64 })
-    await age(join(cache, "v22"), 24)
-    expect(await targets()).toEqual(["temp/node-compile-cache/v22"])
+    const sessions = join(temp, "claude-501")
+    await write(sessions, {
+      "s/old/scratchpad/copy/apps/web/.next/server.js": 96,
+      "s/old/scratchpad/copy/model.glb": 200,
+      "s/live/scratchpad/node_modules/a.js": 64,
+      "-Users-me-app/older/scratchpad/node_modules/b.js": 64,
+    })
+    await age(sessions, 24)
+    await write(sessions, { "s/live/scratchpad/notes.md": 1 })
+    expect(await targets()).toEqual([
+      "temp/claude-501/s/old/scratchpad/copy/apps/web/.next",
+      "temp/claude-501/-Users-me-app/older/scratchpad/node_modules",
+    ])
   })
 
   test.each([
@@ -125,6 +134,7 @@ describe("temp leftovers", () => {
     const { temp, targets } = await fixture((root) => ({
       open: usage.open.map((path) => join(root, path)),
       serving: usage.serving.map((path) => join(root, path)),
+      vitest: false,
     }))
     await write(temp, { "old/node_modules/a.js": 64 })
     await age(join(temp, "old"), 24)
@@ -206,7 +216,7 @@ describe("project caches", () => {
 
   test("keeps every cache in a checkout that is being served", async () => {
     const { root, scope, targets } = await fixture((base) => ({
-      open: [],
+      ...IDLE,
       serving: [join(base, "work/served")],
     }))
     await checkout(join(root, "work/served"))
@@ -230,6 +240,60 @@ describe("project caches", () => {
     await age(join(root, "plain"), 24)
     scope.cwd = join(root, "plain")
     expect(await targets()).toEqual([])
+  })
+})
+
+describe("caches in daily use", () => {
+  /** Everything here was just written, except one idle build. */
+  async function busy(usage?: (root: string) => Usage | null) {
+    const result = await fixture(usage)
+    const project = join(result.root, "work/one")
+    await checkout(project)
+    await write(project, { "node_modules/.vitest-cache/entry": 200, ".turbo/cache/a.tar": 200 })
+    await write(result.temp, { "node-compile-cache/v26/entry": 300 })
+    result.scope.cwd = project
+    return result
+  }
+  const IDLE_BUILD = "work/one/apps/web/.next"
+  const NODE = "temp/node-compile-cache/v26"
+  const VITEST = "work/one/node_modules/.vitest-cache"
+
+  test("come after every idle folder, and other busy caches stay", async () => {
+    const { targets } = await busy()
+    expect(await targets()).toEqual([IDLE_BUILD, NODE, VITEST])
+  })
+
+  test("are offered once, among the idle folders, when nothing has used them", async () => {
+    const { root, temp, targets } = await busy()
+    await age(join(temp, "node-compile-cache/v26"), 24)
+    await age(join(root, VITEST), 24)
+    expect(await targets()).toEqual([NODE, VITEST, IDLE_BUILD])
+  })
+
+  test("keep Vitest's during a test run", async () => {
+    const { targets } = await busy(() => ({ ...IDLE, vitest: true }))
+    expect(await targets()).toEqual([IDLE_BUILD, NODE])
+  })
+
+  test("do not depend on a web server in the project", async () => {
+    const { targets } = await busy((root) => ({ ...IDLE, serving: [join(root, "work/one")] }))
+    expect(await targets()).toEqual([NODE, VITEST])
+  })
+
+  test("stay while a process has one open", async () => {
+    const { targets } = await busy((root) => ({ ...IDLE, open: [join(root, NODE, "entry")] }))
+    expect(await targets()).toEqual([IDLE_BUILD, VITEST])
+  })
+
+  test("stay when open files cannot be listed", async () => {
+    const { targets } = await busy(() => null)
+    expect(await targets()).toEqual([])
+  })
+
+  test("stay when Git does not ignore them", async () => {
+    const { root, targets } = await busy()
+    await Bun.write(join(root, "work/one/.gitignore"), ".next\n.turbo\n")
+    expect(await targets()).toEqual([IDLE_BUILD, NODE])
   })
 })
 
