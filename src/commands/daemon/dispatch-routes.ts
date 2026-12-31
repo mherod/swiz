@@ -75,6 +75,7 @@ export function buildDispatchRoutesContext(ctx: DaemonWebServerContext): Dispatc
     getProjectMetrics: ctx.getProjectMetrics,
     globalMetrics: ctx.globalMetrics,
     sessionActivity: ctx.sessionActivity,
+    sessionTerminals: ctx.sessionTerminals,
     sessionToolCalls: ctx.sessionToolCalls,
     sessionToolUsage: ctx.sessionToolUsage,
     sessionDivergence: ctx.sessionDivergence,

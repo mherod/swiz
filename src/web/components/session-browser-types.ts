@@ -14,6 +14,8 @@ export interface SessionPreview {
   startedAt?: number
   lastMessageAt?: number
   dispatches?: number
+  /** Terminal the session's latest hook event came from, such as `iTerm2`. */
+  terminal?: string
   activeDispatch?: ActiveHookDispatch
   /** True when this session is running, or might be because its provider's process is unmatched. */
   processAlive?: boolean

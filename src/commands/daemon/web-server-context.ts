@@ -67,6 +67,7 @@ export interface DaemonWebServerContext {
   touchProject: (cwd: string) => void
   registerProjectWatchers: (cwd: string) => void
   sessionActivity: Map<string, { lastSeen: number; dispatches: number }>
+  sessionTerminals: Map<string, string>
   sessionToolCalls: Map<string, CapturedToolCall[]>
   sessionToolUsage: Map<string, SessionToolUsageState>
   sessionDivergence: Map<string, SessionDivergenceState>
@@ -162,7 +163,7 @@ export function buildSessionRoutesContext(ctx: DaemonWebServerContext): SessionR
       return formatWebProjectStatusLine(snapshot)
     },
     listProjectSessions: (cwd: string, limit: number, pinnedSessionId?: string) =>
-      listProjectSessions(cwd, limit, ctx.sessionActivity, pinnedSessionId),
+      listProjectSessions(cwd, limit, ctx.sessionActivity, pinnedSessionId, ctx.sessionTerminals),
     getSessionData: (cwd: string, sessionId: string, limit: number) =>
       getSessionData(cwd, sessionId, limit, ctx.sessionToolCalls),
     getSessionTasks: async (sessionId: string, limit: number) => {

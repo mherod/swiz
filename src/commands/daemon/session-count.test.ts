@@ -58,6 +58,29 @@ describe("listProjectSessions sessionCount", () => {
     }
   })
 
+  test("adds the recorded terminal to its own session only", async () => {
+    await acquireEnvLock()
+    const originalHome = process.env.HOME
+    try {
+      process.env.HOME = await seedSessions(2)
+      const terminals = new Map([["session-1", "iTerm2"]])
+      const { sessions } = await listProjectSessions(
+        PROJECT_CWD,
+        5,
+        undefined,
+        undefined,
+        terminals
+      )
+      expect(Object.fromEntries(sessions.map(({ id, terminal }) => [id, terminal]))).toEqual({
+        "session-0": undefined,
+        "session-1": "iTerm2",
+      })
+    } finally {
+      process.env.HOME = originalHome
+      releaseEnvLockFn()
+    }
+  })
+
   test("two projects of different sizes do not report the same count", async () => {
     await acquireEnvLock()
     const originalHome = process.env.HOME

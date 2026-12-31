@@ -94,6 +94,8 @@ export interface SessionPreview {
   startedAt?: number
   lastMessageAt?: number
   dispatches?: number
+  /** Terminal the session's latest hook event came from, such as `iTerm2`. */
+  terminal?: string
 }
 
 interface SessionData {
@@ -745,7 +747,8 @@ export async function listProjectSessions(
   cwd: string,
   limit = 20,
   liveActivity?: Map<string, { lastSeen: number; dispatches: number }>,
-  pinnedSessionId?: string
+  pinnedSessionId?: string,
+  terminals?: ReadonlyMap<string, string>
 ): Promise<{ sessionCount: number; sessions: SessionPreview[] }> {
   const all = await providerSessionIndex.get(cwd)
   const candidates = all.slice(0, limit * 2)
@@ -797,6 +800,7 @@ export async function listProjectSessions(
       startedAt: scan.startedAt || undefined,
       lastMessageAt: effectiveLastMessage(session, scan) || undefined,
       dispatches: getRecentDispatches(session.id) || undefined,
+      terminal: terminals?.get(session.id),
     })),
   }
 }

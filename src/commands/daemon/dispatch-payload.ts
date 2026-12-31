@@ -8,6 +8,11 @@ export interface NormalizedDispatchPayload {
   toolInput?: Record<string, any>
   /** Claude Code subagent id; present only when the hook fired inside a subagent (#962). */
   agentId?: string | null
+  /**
+   * Display name of the terminal the agent runs in, such as `iTerm2`. Null when the caller looked
+   * and did not recognise one; absent when the payload says nothing about a terminal.
+   */
+  terminal?: string | null
 }
 
 export interface DispatchPayloadWorkerRequest {
@@ -38,6 +43,22 @@ function objectField(
   return fallback && typeof fallback === "object" ? (fallback as Record<string, any>) : undefined
 }
 
+const MAX_TERMINAL_NAME_LENGTH = 40
+
+/**
+ * Reads the `_terminal` that `swiz dispatch` adds, because the daemon cannot see the caller's.
+ *
+ * Ignored when the session ID was guessed: a Git hook run by hand is matched to the project's
+ * newest session, which may be running in a different terminal.
+ */
+function terminalField(parsed: Record<string, any>): string | null | undefined {
+  const terminal = objectField(parsed, "_terminal", "_terminal")
+  const inferred = parsed._inferredFields
+  if (!terminal || (Array.isArray(inferred) && inferred.includes("session_id"))) return undefined
+  if (terminal.app === "unknown" || typeof terminal.name !== "string") return null
+  return terminal.name.trim().slice(0, MAX_TERMINAL_NAME_LENGTH) || null
+}
+
 /** Shared normalization policy for worker execution and local recovery. */
 export function normalizeParsedDispatchPayload(
   parsed: Record<string, any>
@@ -50,6 +71,7 @@ export function normalizeParsedDispatchPayload(
     toolName: stringField(parsed, "tool_name", "toolName"),
     toolInput: objectField(parsed, "tool_input", "toolInput"),
     agentId: stringField(parsed, "agent_id"),
+    terminal: terminalField(parsed),
   }
 }
 

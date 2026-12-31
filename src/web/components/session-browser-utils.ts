@@ -107,6 +107,7 @@ export function mergeSessionPreview(
     lastMessageAt: mergeOptionalMax(base.lastMessageAt, incoming.lastMessageAt),
     mtime: Math.max(base.mtime, incoming.mtime),
     dispatches: mergeOptionalMax(base.dispatches, incoming.dispatches),
+    terminal: base.terminal ?? incoming.terminal,
     processAlive: base.processAlive || incoming.processAlive,
     processPids: [...new Set([...(base.processPids ?? []), ...(incoming.processPids ?? [])])],
   }

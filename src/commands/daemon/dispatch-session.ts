@@ -45,6 +45,8 @@ import type { DaemonWorkerRuntime } from "./worker-runtime.ts"
 export interface DispatchSessionContext {
   getProjectMetrics: (cwd: string) => DaemonMetrics
   sessionActivity: Map<string, { lastSeen: number; dispatches: number }>
+  /** Session ID to the terminal its latest hook event came from, such as `iTerm2`. */
+  sessionTerminals: Map<string, string>
   sessionToolCalls: Map<string, CapturedToolCall[]>
   sessionToolUsage: Map<string, SessionToolUsageState>
   sessionDivergence: Map<string, SessionDivergenceState>
@@ -247,6 +249,7 @@ export async function updateParsedPayloadMetrics(
   const projectMetrics = await metricsForParsedProject(ctx, parsed.cwd, scope.signal)
   if (!parsed.sessionId) return projectMetrics
   recordParsedSessionActivity(ctx, parsed.sessionId, canonicalEvent, nowMs)
+  recordSessionTerminal(ctx, parsed.sessionId, parsed.terminal)
   await captureParsedToolUse(ctx, parsed, canonicalEvent, nowMs, {
     payloadStr,
     signal: scope.signal,
@@ -278,6 +281,16 @@ function recordParsedSessionActivity(
   if (canonicalEvent === "userPromptSubmit") {
     ctx.lastUserMessageCache.recordFromHook(sessionId, nowMs)
   }
+}
+
+/** The latest event wins, because a session can be resumed in a different terminal. */
+function recordSessionTerminal(
+  ctx: DispatchSessionContext,
+  sessionId: string,
+  terminal: string | null | undefined
+): void {
+  if (terminal) ctx.sessionTerminals.set(sessionId, terminal)
+  else if (terminal === null) ctx.sessionTerminals.delete(sessionId)
 }
 
 type ParsedDispatchPayload = NonNullable<

@@ -153,6 +153,8 @@ export interface DaemonState {
   projectMetrics: CappedMap<string, DaemonMetrics>
   projectLastSeen: CappedMap<string, number>
   sessionActivity: CappedMap<string, { lastSeen: number; dispatches: number }>
+  /** Kept apart from `sessionActivity`, which forgets a session that sits idle for a while. */
+  sessionTerminals: CappedMap<string, string>
   sessionToolCalls: CappedMap<string, CapturedToolCall[]>
   sessionToolUsage: CappedMap<string, SessionToolUsageState>
   sessionDivergence: CappedMap<string, SessionDivergenceState>
@@ -182,6 +184,7 @@ export function createDaemonState(): DaemonState {
   const projectMetrics = new CappedMap<string, DaemonMetrics>(100)
   const projectLastSeen = new CappedMap<string, number>(50)
   const sessionActivity = new CappedMap<string, { lastSeen: number; dispatches: number }>(10)
+  const sessionTerminals = new CappedMap<string, string>(200)
   const sessionToolCalls = new CappedMap<string, CapturedToolCall[]>(10)
   const sessionToolUsage = new CappedMap<string, SessionToolUsageState>(30)
   const sessionDivergence = new CappedMap<string, SessionDivergenceState>(30)
@@ -220,6 +223,7 @@ export function createDaemonState(): DaemonState {
     projectMetrics,
     projectLastSeen,
     sessionActivity,
+    sessionTerminals,
     sessionToolCalls,
     sessionToolUsage,
     sessionDivergence,
@@ -674,6 +678,7 @@ async function startDaemonProcess(_args: string[], port: number): Promise<void> 
       touchProject: state.touchProject,
       registerProjectWatchers,
       sessionActivity: state.sessionActivity,
+      sessionTerminals: state.sessionTerminals,
       sessionToolCalls: state.sessionToolCalls,
       sessionToolUsage: state.sessionToolUsage,
       sessionDivergence: state.sessionDivergence,

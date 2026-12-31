@@ -59,6 +59,7 @@ const DISPATCH_CONTEXT_KEYS = [
   "getProjectMetrics",
   "globalMetrics",
   "sessionActivity",
+  "sessionTerminals",
   "sessionToolCalls",
   "sessionToolUsage",
   "sessionDivergence",
@@ -106,6 +107,7 @@ function createDispatchContext(manifest: HookGroup[] = []): DispatchRoutesContex
     },
     globalMetrics: createMetrics(),
     sessionActivity: new Map(),
+    sessionTerminals: new Map(),
     sessionToolCalls: new Map(),
     sessionToolUsage: new Map(),
     activeHookDispatches: new Map(),
@@ -337,6 +339,40 @@ describe("handleDispatchRoute", () => {
     await Promise.resolve()
     expect(registrations).toBe(0)
     expect(ctx.sessionActivity.size).toBe(0)
+  })
+
+  test("remembers the terminal of each session's latest event", async () => {
+    const ctx = createDispatchContext()
+    const dispatch = async (sessionId: string, terminal?: unknown, extra: object = {}) => {
+      const url = new URL("http://daemon/dispatch?event=postCompact&hookEventName=PostCompact")
+      const body = { cwd: tmpdir(), session_id: sessionId, _terminal: terminal, ...extra }
+      const response = await handleDispatchRoute(
+        new Request(url, { method: "POST", body: JSON.stringify(body) }),
+        url,
+        ctx
+      )
+      expect(response.status).toBe(200)
+    }
+    await dispatch("first", { app: "iterm2", name: "iTerm2", paneId: "pane" })
+    await dispatch("second", { app: "ghostty", name: "Ghostty" })
+    expect([...ctx.sessionTerminals]).toEqual([
+      ["first", "iTerm2"],
+      ["second", "Ghostty"],
+    ])
+
+    // An event that says nothing about a terminal keeps the last answer.
+    await dispatch("first")
+    expect(ctx.sessionTerminals.get("first")).toBe("iTerm2")
+    // A guessed session ID may belong to a session in a different terminal.
+    const guessed = { _inferredFields: ["session_id"] }
+    await dispatch("first", { app: "apple-terminal", name: "Terminal.app" }, guessed)
+    expect(ctx.sessionTerminals.get("first")).toBe("iTerm2")
+    // Resumed in another terminal, then in one swiz does not recognise.
+    await dispatch("first", { app: "wezterm", name: "WezTerm" })
+    expect(ctx.sessionTerminals.get("first")).toBe("WezTerm")
+    await dispatch("first", { app: "unknown", name: "Unknown" })
+    expect(ctx.sessionTerminals.has("first")).toBe(false)
+    expect(ctx.sessionTerminals.get("second")).toBe("Ghostty")
   })
 
   test("confirmed no-op outcomes preserve complete divergence after a pending attempt", async () => {

@@ -70,6 +70,35 @@ function session(id: string, extra: Partial<SessionPreview>): SessionPreview {
   return { id, provider: "claude", mtime: Date.now(), ...extra }
 }
 
+describe("SessionNav terminal label", () => {
+  it("names the terminal of a running session only", async () => {
+    await render([
+      session("running", { processAlive: true, terminal: "iTerm2" }),
+      session("elsewhere", { processAlive: true, terminal: "Ghostty" }),
+      session("unknown", { processAlive: true }),
+      session("finished", { processAlive: false, terminal: "iTerm2" }),
+    ])
+
+    const label = (id: string) => row(id).querySelector(".session-terminal")?.textContent
+    expect(label("running")).toBe("iTerm2")
+    expect(label("elsewhere")).toBe("Ghostty")
+    expect(label("unknown")).toBeUndefined()
+    expect(label("finished")).toBeUndefined()
+    const spoken = (id: string) => row(id).querySelector(".session-btn")!.getAttribute("aria-label")
+    expect(spoken("running")).toContain("active in iTerm2, updated")
+    expect(spoken("finished")).not.toContain("iTerm2")
+  })
+
+  it("keeps the terminal when duplicate rows for one session are merged", async () => {
+    await render([
+      session("same", { processAlive: true }),
+      session("same", { processAlive: true, terminal: "iTerm2" }),
+    ])
+    expect(container.querySelectorAll(".session-row")).toHaveLength(1)
+    expect(row("same").querySelector(".session-terminal")!.textContent).toBe("iTerm2")
+  })
+})
+
 describe("SessionNav kill button", () => {
   it("kills the process of the row that was clicked", async () => {
     await render([

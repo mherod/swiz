@@ -64,6 +64,11 @@ function resolveSessionAction(
   return { actionLabel, actionDisabled, actionIcon, actionTitle }
 }
 
+/** A finished session is no longer in any terminal, so only a running one has a label. */
+function runningTerminal(session: SessionPreview): string | undefined {
+  return session.processAlive ? session.terminal : undefined
+}
+
 function SessionRowHeader({
   session,
   provider,
@@ -117,6 +122,8 @@ function SessionRowButton({
   const sessionTime = session.lastMessageAt ?? session.mtime
   const processSummary = processPids.length > 0 ? `, process IDs ${processPids.join(", ")}` : ""
   const dispatchSummary = session.dispatches ? `, ${session.dispatches} dispatches` : ""
+  const terminal = runningTerminal(session)
+  const terminalSummary = terminal ? ` in ${terminal}` : ""
 
   return (
     <button
@@ -127,7 +134,7 @@ function SessionRowButton({
         session.id === selectedSessionId && "selected"
       )}
       aria-pressed={session.id === selectedSessionId}
-      aria-label={`Open ${provider} session ${session.id}, ${stateSummary}, updated ${relativeTime}${dispatchSummary}${processSummary}`}
+      aria-label={`Open ${provider} session ${session.id}, ${stateSummary}${terminalSummary}, updated ${relativeTime}${dispatchSummary}${processSummary}`}
       onClick={() => {
         if (!selectedProjectCwd) return
         onSelectSession(selectedProjectCwd, session.id)
@@ -165,6 +172,7 @@ function SessionDetailsRow({
   processPids: number[]
   processLabel: string
 }) {
+  const terminal = runningTerminal(session)
   return (
     <div className="session-details">
       {processPids.length > 0 ? (
@@ -172,6 +180,11 @@ function SessionDetailsRow({
           <span className="agent-process-dot" aria-hidden="true" />
           <span className="sr-only">Process IDs </span>
           {processLabel}
+        </span>
+      ) : null}
+      {terminal ? (
+        <span className="session-terminal" title={`Running in ${terminal}`}>
+          {terminal}
         </span>
       ) : null}
       {session.activeDispatch ? (
@@ -732,6 +745,7 @@ function matchesFilter(session: SessionPreview, query: string): boolean {
   const fields = [
     session.id,
     session.provider,
+    runningTerminal(session),
     session.activeDispatch?.toolName,
     session.activeDispatch?.canonicalEvent,
     session.activeDispatch?.toolInputSummary,
@@ -884,7 +898,7 @@ function SessionListEmptyState({
       </p>
       <p className="session-list-empty-description">
         {filterQuery
-          ? "Try another session ID, provider, or tool."
+          ? "Try another session ID, provider, terminal, or tool."
           : "Sessions will appear when an agent starts working in this project."}
       </p>
       {filterQuery ? (
@@ -940,7 +954,7 @@ function SelectedProjectPanel({
         id="session-filter"
         type="search"
         className="session-filter-input"
-        placeholder="ID, provider, or tool"
+        placeholder="ID, provider, terminal, or tool"
         value={filterQuery}
         onChange={(e) => onFilterChange(e.target.value)}
       />
