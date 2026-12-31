@@ -174,13 +174,13 @@ describe("isSafeReadOnlyShellCommand", () => {
 })
 
 describe("pretooluse-protect-sandbox hidden-home exceptions", () => {
-  async function runSandboxHook(home: string, command: string) {
+  async function runSandboxHook(home: string, command: string, cwd = join(home, "project")) {
     await acquireEnvLock()
     const previousHome = process.env.HOME
     process.env.HOME = home
     try {
       return await pretoolUseProtectSandbox.run({
-        cwd: join(home, "project"),
+        cwd,
         tool_name: "Bash",
         tool_input: { command },
       })
@@ -298,6 +298,40 @@ describe("pretooluse-protect-sandbox hidden-home exceptions", () => {
 
       expect(JSON.stringify(result)).toContain('"permissionDecision":"deny"')
       expect(JSON.stringify(result)).toContain("Hidden home-directory path references")
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it("allows shell access inside ~/.cache while blocking symlink escapes and traversal", async () => {
+    const home = await mkdtemp(join(tmpdir(), "swiz-cache-home-"))
+    try {
+      await mkdir(join(home, ".cache", "basic_pitch"), { recursive: true })
+      await mkdir(join(home, ".ssh"), { recursive: true })
+      await writeFile(join(home, ".ssh", "config"), "Host example\n")
+      await symlink(join(home, ".ssh"), join(home, ".cache", "escape"))
+      await mkdir(join(home, "project"), { recursive: true })
+
+      for (const command of [
+        "ls -la ~/.cache/basic_pitch",
+        "mkdir -p ~/.cache/basic_pitch && touch ~/.cache/basic_pitch/model.onnx",
+        `touch ${join(home, ".cache", "basic_pitch", "weights.bin")}`,
+      ]) {
+        const allowed = await runSandboxHook(home, command)
+        expect(allowed, command).toEqual({})
+      }
+      expect(
+        await runSandboxHook(home, "touch model.onnx", join(home, ".cache", "basic_pitch"))
+      ).toEqual({})
+
+      for (const command of [
+        "tee ~/.cache/escape/config",
+        "tee ~/.cache/../.ssh/config",
+        "tee ~/.cache-evil/file",
+      ]) {
+        const blocked = await runSandboxHook(home, command)
+        expect(JSON.stringify(blocked), command).toContain('"permissionDecision":"deny"')
+      }
     } finally {
       await rm(home, { recursive: true, force: true })
     }

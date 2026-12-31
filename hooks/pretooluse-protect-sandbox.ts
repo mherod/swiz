@@ -35,6 +35,7 @@ import {
   isCodexHomePath,
   isConfiguredSkillPath,
   isHiddenTopLevelHomePath,
+  isHomeCachePath,
   isPathWithin,
   isProtectedTaskStoragePath,
   isSafeReadOnlyShellCommand,
@@ -172,6 +173,7 @@ async function isHiddenHomePathInCommand(
   // The session's own persisted tool-result/output files live under a hidden
   // home dir but are the agent's own working data — never block reading them.
   if (isSessionToolResultsPath(resolved)) return false
+  if (isHomeCachePath(resolved, homeDir)) return false
   if (allowCodexHome && isCodexHomePath(resolved, homeDir)) return false
   if (!isHiddenTopLevelHomePath(resolved, homeDir)) return false
 

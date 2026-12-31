@@ -35,6 +35,7 @@ import {
   buildProtectedTaskStorageDenyReason,
   isCodexHomePath,
   isHiddenTopLevelHomePath,
+  isHomeCachePath,
   isProtectedTaskStoragePath,
   resolveCanonical,
   SAFE_READ_ONLY_INSPECTION_HINT,
@@ -244,6 +245,17 @@ async function checkAgentOwnedExternalPath(
   )
 }
 
+async function checkHomeCachePath(target: string): Promise<SwizHookOutput | null> {
+  const homeDir = getHomeDirOrNull()
+  if (!homeDir) return null
+  const canonicalHome = await resolveCanonical(homeDir)
+  if (!isHomeCachePath(target, canonicalHome)) return null
+  return preToolUseAllowWithContext(
+    "Home cache-directory edit allowed: within ~/.cache.",
+    SAFE_READ_ONLY_INSPECTION_HINT
+  )
+}
+
 type SandboxTargetResolution = { ok: true; target: string } | { ok: false; output: SwizHookOutput }
 
 async function resolveSandboxTarget(filePath: string): Promise<SandboxTargetResolution> {
@@ -272,6 +284,9 @@ async function evaluateActiveSandbox(
   const allowCodexHome = detectCurrentAgentFromHookPayload(parsed)?.id === "codex"
   const ownedPathResult = await checkAgentOwnedExternalPath(target, allowCodexHome)
   if (ownedPathResult) return ownedPathResult
+
+  const homeCacheResult = await checkHomeCachePath(target)
+  if (homeCacheResult) return homeCacheResult
 
   const hiddenHomePathResult = await checkHiddenHomePath(target, cwd)
   if (hiddenHomePathResult) return hiddenHomePathResult

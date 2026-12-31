@@ -654,9 +654,17 @@ export function isHiddenTopLevelHomePath(target: string, homeDir: string): boole
   return firstSegment.startsWith(".")
 }
 
-export function isCodexHomePath(target: string, homeDir: string): boolean {
+function isHomeSubdirPath(target: string, homeDir: string, subdir: string): boolean {
   const normalizedTarget = target.replace(/\\/g, "/")
   const normalizedHome = homeDir.replace(/\\/g, "/").replace(/\/$/, "")
-  const codexRoot = `${normalizedHome}/.codex`
-  return normalizedTarget === codexRoot || normalizedTarget.startsWith(`${codexRoot}/`)
+  const root = `${normalizedHome}/${subdir}`
+  return normalizedTarget === root || normalizedTarget.startsWith(`${root}/`)
+}
+
+export function isCodexHomePath(target: string, homeDir: string): boolean {
+  return isHomeSubdirPath(target, homeDir, ".codex")
+}
+
+export function isHomeCachePath(target: string, homeDir: string): boolean {
+  return isHomeSubdirPath(target, homeDir, ".cache")
 }

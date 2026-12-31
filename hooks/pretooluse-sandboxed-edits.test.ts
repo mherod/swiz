@@ -239,6 +239,61 @@ describe("pretooluse-sandboxed-edits", () => {
     expect(hso?.permissionDecision).toBe("deny")
   })
 
+  test("allows edits within ~/.cache", async () => {
+    const cwd = await createTempDir()
+    const fakeHome = await createTempDir()
+    const cachePath = join(fakeHome, ".cache", "basic_pitch", "config.json")
+    const result = await runHook(cwd, "Write", cachePath, { fakeHomeOverride: fakeHome })
+    expect(result.exitCode).toBe(0)
+    const hso = result.json?.hookSpecificOutput as Record<string, any> | undefined
+    expect(hso?.permissionDecision).toBe("allow")
+  })
+
+  test("still blocks sibling prefix collisions and symlink escapes from ~/.cache", async () => {
+    const cwd = await createTempDir()
+    const fakeHome = await createTempDir()
+    await mkdir(join(fakeHome, ".cache"), { recursive: true })
+    await mkdir(join(fakeHome, ".ssh"), { recursive: true })
+    await symlink(join(fakeHome, ".ssh"), join(fakeHome, ".cache", "escape"))
+
+    const prefixResult = await runHook(
+      cwd,
+      "Write",
+      join(fakeHome, ".cache-other", "config.json"),
+      { fakeHomeOverride: fakeHome }
+    )
+    expect((prefixResult.json?.hookSpecificOutput as Record<string, any>)?.permissionDecision).toBe(
+      "deny"
+    )
+
+    const escapeResult = await runHook(cwd, "Write", join(fakeHome, ".cache", "escape", "config"), {
+      fakeHomeOverride: fakeHome,
+    })
+    expect((escapeResult.json?.hookSpecificOutput as Record<string, any>)?.permissionDecision).toBe(
+      "deny"
+    )
+
+    const swizConfigResult = await runHook(
+      cwd,
+      "Write",
+      join(fakeHome, ".cache", "nested", ".swiz", "config.json"),
+      { fakeHomeOverride: fakeHome }
+    )
+    expect(
+      (swizConfigResult.json?.hookSpecificOutput as Record<string, any>)?.permissionDecision
+    ).toBe("deny")
+
+    const taskResult = await runHook(
+      cwd,
+      "Write",
+      join(fakeHome, ".cache", ".claude", "tasks", "session", "1.json"),
+      { fakeHomeOverride: fakeHome }
+    )
+    expect((taskResult.json?.hookSpecificOutput as Record<string, any>)?.permissionDecision).toBe(
+      "deny"
+    )
+  })
+
   test("allows hidden home-directory edits when dispatch is inside that hidden root", async () => {
     const fakeHome = await createTempDir()
     const cwd = join(fakeHome, ".claude")

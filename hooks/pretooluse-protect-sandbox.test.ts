@@ -374,6 +374,33 @@ describe("pretooluse-protect-sandbox (shell commands)", () => {
     const result = await runPinnedHomeBashHook(`echo hi; git log -1; tail -25 ${toolResultsPath}`)
     expect(result.decision).toBeUndefined()
   })
+
+  test("allows read-only and mutating shell commands under ~/.cache silently", async () => {
+    for (const command of [
+      "ls -la ~/.cache",
+      "ls -la ~/.cache/basic_pitch",
+      "cat $HOME/.cache/basic_pitch/info.json",
+      "mkdir -p ~/.cache/basic_pitch && touch ~/.cache/basic_pitch/model.onnx",
+      'echo "$(cat ~/.cache/basic_pitch/info.json)"',
+      `node -e "const path=require('path'),os=require('os');console.log(path.join(os.homedir(),'.cache','basic_pitch'));"`,
+    ]) {
+      const result = await runPinnedHomeBashHook(command)
+      expect(result.decision, command).toBeUndefined()
+      expect(result.stdout, command).toBe("")
+    }
+  })
+
+  test("still blocks prefix collisions, traversal, and task storage around ~/.cache", async () => {
+    for (const command of [
+      "echo hi > ~/.cache2/secret",
+      "echo hi > ~/.cache-other/secret",
+      "echo hi > ~/.cache/basic_pitch/../../.ssh/config",
+      "cat ~/.cache/.claude/tasks/session/1.json",
+    ]) {
+      const result = await runPinnedHomeBashHook(command)
+      expect(result.decision, command).toBe("deny")
+    }
+  })
 })
 
 describe("pretooluse-protect-sandbox (recoverable Trash moves #775)", () => {
