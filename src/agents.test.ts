@@ -293,6 +293,18 @@ describe("agents.ts", () => {
       const result = translateToolNamesInText("Run TaskList to check state.", codex)
       expect(result).toBe("Run TaskList to check state.")
     })
+
+    it.each(["antigravity", "gemini", "codex"])(
+      "keeps hyphenated words but translates standalone names for %s",
+      (id) => {
+        const agent = getAgent(id)!
+        const prose = "Read-only inspection command, pre-Edit and Task-based."
+        expect(translateToolNamesInText(prose, agent)).toBe(prose)
+        expect(translateToolNamesInText(`${prose} Use Read, \`Read\` or (Read).`, agent)).toBe(
+          `${prose} Use read_file, \`read_file\` or (read_file).`
+        )
+      }
+    )
   })
 
   describe("agentSupportsTool", () => {

@@ -601,9 +601,14 @@ function collapseAdjacentDuplicateAliases(text: string, aliasValues: Set<string>
  * aliases and task-tool aliases resolve in one pass. Tokens with no agent
  * equivalent (translateTaskToolName returns null, e.g. Codex TaskList) are left
  * unchanged — prose cannot cleanly drop a word the way an action-plan line can.
+ * A hyphen joins prose like "Read-only" or "pre-Edit" into a single word, so
+ * the parts of a hyphenated word are never treated as tool names.
  */
 export function translateToolNamesInText(text: string, agent: AgentDef): string {
-  const translated = text.replace(/\b\w+\b/g, (tok) => translateTaskToolName(tok, agent) ?? tok)
+  const translated = text.replace(
+    /(?<![\w-])\w+(?![\w-])/g,
+    (tok) => translateTaskToolName(tok, agent) ?? tok
+  )
   return collapseAdjacentDuplicateAliases(translated, agentAliasValues(agent))
 }
 
