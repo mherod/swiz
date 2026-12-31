@@ -22,6 +22,7 @@ import { resolveGitContext } from "./context.ts"
 import { collectDetachedWorktreeStop } from "./detached-recovery.ts"
 import { buildCommitStopAction, buildGitStopAction } from "./next-action.ts"
 import { isPushCooldownActive, markPushPrompted } from "./push-cooldown-validator.ts"
+import { reportedPushRange, reviewPush } from "./push-handoff.ts"
 import { buildTaskDesc, describeRemoteState, selectTaskSubject } from "./remote-state-validator.ts"
 import type { GitContext, GitWorkflowCollectResult } from "./types.ts"
 import { buildUncommittedReason } from "./uncommitted-changes-validator.ts"
@@ -54,7 +55,8 @@ async function checkPushCooldownOrInFlight(input: StopHookInput): Promise<SwizHo
       )
     }
     if (await isPushCooldownActive(sessionId, cwd, branch, pushCooldownMinutes)) {
-      return {}
+      // A changed range needs fresh review even while the previous prompt cools down.
+      if (!(await reportedPushRange(input).catch(() => undefined))) return {}
     }
   }
 
@@ -108,6 +110,9 @@ async function collectGitWorkflowStopAfterDetachedCheck(
   if (!ctx) return { kind: "ok" }
   if (!hasOutstandingGitWork(ctx, deliveryOnly)) return satisfiedGitResult(ctx)
 
+  const { action, pending } = await reviewPush(input, ctx, buildGitStopAction(ctx))
+  if (pending) return { kind: "ok", context: pending }
+
   const {
     hasUncommitted,
     hasRemote,
@@ -145,7 +150,7 @@ async function collectGitWorkflowStopAfterDetachedCheck(
     hookPayload: input as Record<string, unknown>,
     ownership: ctx.ownership,
   })
-  const action = buildGitStopAction(ctx)
+  if (action?.pushRange) steps.push(action.instruction)
   const { willNeedPush, taskSubject } = deliveryTask(ctx, action)
   const taskDesc = buildTaskDesc({ cwd, hasUncommitted, branch, upstream, behind, ahead })
 
@@ -251,13 +256,16 @@ async function evaluateFullGitWorkflow(
   if (r.kind === "hookOutput") return r.output
 
   if (r.willNeedPush) await markPushPrompted(r.sessionId)
-  await createSessionTask(
-    r.sessionId,
-    "stop-git-workflow-task-created",
-    r.taskSubject,
-    r.taskDesc,
-    r.cwd
-  )
+  // Do not leave an impossible publication task after a permitted local handoff.
+  if (!r.action?.pushRange) {
+    await createSessionTask(
+      r.sessionId,
+      "stop-git-workflow-task-created",
+      r.taskSubject,
+      r.taskDesc,
+      r.cwd
+    )
+  }
   return withStopAction(blockStopObj(r.summary + formatActionPlan(r.steps)), r.action)
 }
 

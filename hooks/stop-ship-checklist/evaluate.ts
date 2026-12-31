@@ -80,9 +80,9 @@ export async function prepareBlockingChecklistTasks(
     cwd
   )
   const next = nextChecklistStep(result.steps)
-  // The checklist task itself tracks a startup handoff. Do not leave a
-  // second, impossible repair task after the session reports the blocker.
-  if (!next || next.startup) return
+  // The checklist task alone tracks a handoff. A separate repair or publication
+  // task would keep blocking after the session reports why it cannot proceed.
+  if (!next || next.startup || next.action?.pushRange) return
   await mergeChecklistStepsIntoTasks(next, sessionId, cwd)
   if (next.kind === "issues") {
     await updateCooldown(sessionId, cwd)
@@ -210,7 +210,7 @@ function githubDeferralNotice(
   return undefined
 }
 
-/** A reported provider failure settles the handoff, never the failed check. */
+/** Completing the local checklist never certifies a pending push or an unavailable run. */
 export async function settleShipChecklistTask(
   input: StopHookInput,
   result: ShipChecklistResult | null,
@@ -226,10 +226,9 @@ export async function settleShipChecklistTask(
     return false
   }
 
+  const handoff = result.context || result.unavailableCi
   return await completeTask(input.session_id, SHIP_CHECKLIST_TASK_SUBJECT, {
     cwd: input.cwd ?? process.cwd(),
-    evidence: result.unavailableCi
-      ? `note:${result.unavailableCi}`
-      : SHIP_CHECKLIST_COMPLETION_EVIDENCE,
+    evidence: handoff ? `note:${handoff}` : SHIP_CHECKLIST_COMPLETION_EVIDENCE,
   })
 }

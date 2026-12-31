@@ -25,6 +25,8 @@ export const stopActionSchema = z.object({
   reason: z.string().trim().min(1),
   instruction: z.string().trim().min(1),
   doneWhen: z.string().trim().min(1),
+  /** Identifies the reviewed outgoing range. Never authorizes publication. */
+  pushRange: z.string().min(1).optional(),
   /** Observed state, used only to compare actions in the same category. */
   state: z.enum(["hold", "failed", "unverified", "waiting"]).optional(),
 })
