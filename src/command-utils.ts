@@ -6,6 +6,7 @@
 
 import { type ShellHeredoc, splitHeredocBodies } from "./utils/shell-heredocs.ts"
 import {
+  LITERAL_SHELL_WORD_RE,
   type ParsedGitInvocationTokens,
   parseGitInvocationTokens,
   splitShellSegments,
@@ -56,6 +57,23 @@ const UNKNOWN_FILE_COUNT_RE = /[*?[{`]|\$\(/
 const BUN_TEST_VALUE_FLAG_RE =
   /^(?:-[tcdr]|--(?:test-name-pattern|reporter|reporter-outfile|coverage-reporter|coverage-dir|path-ignore-patterns|shard|timings|preload|config|cwd|env-file|define|conditions|tsconfig-override))$/
 
+/** Only exempt a literal help option. Bun can consume `--help` as a filter or test argument. */
+export function isBunTestHelp(segment: string): boolean {
+  let expectsValue = false
+  for (const { value, start, end } of tokenizeShellSegmentWithSpans(segment)) {
+    const raw = segment.slice(start, end)
+    if (raw.startsWith("#") || !LITERAL_SHELL_WORD_RE.test(raw)) return false
+    if (expectsValue) {
+      expectsValue = false
+      continue
+    }
+    if (value === "--") return false
+    if (value === "--help" || value === "-h") return true
+    expectsValue = BUN_TEST_VALUE_FLAG_RE.test(value)
+  }
+  return false
+}
+
 /** The paths and name filters that select which test files `bun test` runs. */
 function bunTestSelectors(segment: string): string[] {
   const tokens = tokenizeShellSegment(segment)
@@ -100,7 +118,7 @@ function separateTestWorkers(words: string[]): { kept: string[]; workers: string
 /** Format a retry when a directory or filter refusal precedes the Bun worker check. */
 export function withDefaultBunTestWorkers(command: string): string {
   const args = command.match(/^bun\s+test(?=\s|$)(.*)$/)?.[1]
-  if (args === undefined) return command
+  if (args === undefined || isBunTestHelp(args)) return command
 
   // Keep quoting and redirections intact. Only change actual worker flags.
   const words = tokenizeShellSegmentWithSpans(args).map(({ start, end }) => args.slice(start, end))

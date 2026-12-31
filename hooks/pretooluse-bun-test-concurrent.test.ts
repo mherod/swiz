@@ -15,6 +15,28 @@ describe("pretooluse-bun-test-concurrent", () => {
     expect(result.reason).toContain("--parallel=4")
   })
 
+  test.each(["--help", "-h", "--reporter=dots --help"])(
+    "allows help without workers: bun test %s (#1087)",
+    async (args) => {
+      expect((await runHook(`bun test ${args}`)).decision).toBe("allow")
+    }
+  )
+
+  test("still checks a multi-file run chained after help", async () => {
+    const result = await runHook("bun test --help && bun test src/foo.test.ts src/bar.test.ts")
+    expect(result.decision).toBe("deny")
+    expect(result.reason).toContain("bun test src/foo.test.ts src/bar.test.ts --parallel=4")
+  })
+
+  test.each(["-t --help", '--test-name-pattern "prints --help text"', "-- --help", "> --help"])(
+    "requires workers when help is data: %s",
+    async (args) => {
+      const result = await runHook(`bun test src/foo.test.ts src/bar.test.ts ${args}`)
+      expect(result.decision).toBe("deny")
+      expect(result.reason).toContain("--parallel=4")
+    }
+  )
+
   test("allows bun test with a single test file", async () => {
     const result = await runHook("bun test hooks/foo.test.ts --reporter=dots")
     expect(result.decision).toBe("allow")

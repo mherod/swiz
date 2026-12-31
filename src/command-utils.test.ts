@@ -3,6 +3,7 @@ import {
   bunTestArgSegments,
   findNonCanonicalGitInvocation,
   isSingleFileBunTestArgs,
+  withDefaultBunTestWorkers,
 } from "./command-utils.ts"
 
 describe("bunTestArgSegments", () => {
@@ -20,6 +21,20 @@ describe("bunTestArgSegments", () => {
   test("normalizes backslash-newline continuations", () => {
     expect(bunTestArgSegments("bun \\\n  test --concurrent")).toEqual([" --concurrent"])
   })
+})
+
+describe("withDefaultBunTestWorkers", () => {
+  test("keeps help requests intact in retry suggestions", () => {
+    const command = "bun test --help"
+    expect(withDefaultBunTestWorkers(command)).toBe(command)
+  })
+
+  test.each(["-t --help", "-- --help", "# --help", "--helper"])(
+    "still suggests bounded workers for %s",
+    (args) => {
+      expect(withDefaultBunTestWorkers(`bun test ${args}`)).toBe(`bun test --parallel=4 ${args}`)
+    }
+  )
 })
 
 describe("isSingleFileBunTestArgs", () => {

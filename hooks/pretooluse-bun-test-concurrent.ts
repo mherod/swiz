@@ -10,7 +10,7 @@
  * Dual-mode: exports a SwizShellHook for inline dispatch and remains
  * executable as a standalone script for backwards compatibility and testing.
  */
-import { bunTestArgSegments, isSingleFileBunTestArgs } from "../src/command-utils.ts"
+import { bunTestArgSegments, isBunTestHelp, isSingleFileBunTestArgs } from "../src/command-utils.ts"
 import {
   preToolUseAllow,
   preToolUseDeny,
@@ -72,6 +72,8 @@ function denyMissingParallel(segment: string) {
 }
 
 function evaluateBunTestSegment(segment: string) {
+  if (isBunTestHelp(segment)) return null
+
   const hasConcurrentFlag = /(?:^|\s)--concurrent(?:\s|=|$)/.test(segment)
   const parallelMatch = segment.match(/(?:^|\s)--parallel(?:=|\s+)(\d+)(?:\s|$)/)
   const hasParallelFlag = /(?:^|\s)--parallel(?:\s|=|$)/.test(segment)
@@ -79,8 +81,7 @@ function evaluateBunTestSegment(segment: string) {
   const singleFile = isSingleFileBunTestArgs(segment)
 
   if (hasConcurrentFlag) return denyConcurrent(segment, singleFile)
-  if (singleFile && hasParallelFlag) return denySingleFileParallel(segment)
-  if (singleFile) return null
+  if (singleFile) return hasParallelFlag ? denySingleFileParallel(segment) : null
   if (parallelWorkers === null || parallelWorkers < 1 || parallelWorkers > 8) {
     return hasParallelFlag ? denyInvalidParallel(segment) : denyMissingParallel(segment)
   }
