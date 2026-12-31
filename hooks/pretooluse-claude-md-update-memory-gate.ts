@@ -39,7 +39,7 @@ import {
   skillExistsForHookPayload,
 } from "../src/skill-utils.ts"
 import { extractFileEditTargetPaths, isFileEditTool } from "../src/tool-matchers.ts"
-import { getSuccessfulToolCalls, toolLoadsSkill } from "../src/transcript-summary.ts"
+import { getRecentSessionEvidence } from "../src/transcript-summary.ts"
 import { formatActionPlan } from "../src/utils/inline-hook-helpers.ts"
 import { resolveSessionLines } from "../src/utils/transcript.ts"
 
@@ -108,7 +108,7 @@ export async function evaluateClaudeMdUpdateMemoryGate(
   const { recencyOptions, windowText } = await resolveSkillRecencyOptions(cwd)
 
   const skillPath = resolveSkillFilePathForHookPayload(UPDATE_MEMORY_SKILL, rawInput, cwd)
-  const calls = getSuccessfulToolCalls(
+  const evidence = getRecentSessionEvidence(
     await resolveSessionLines(rawInput),
     rawInput,
     recencyOptions
@@ -116,9 +116,7 @@ export async function evaluateClaudeMdUpdateMemoryGate(
   const ref = formatSkillReferenceForAgent(UPDATE_MEMORY_SKILL)
 
   if (
-    calls.some((call) =>
-      toolLoadsSkill(call.name ?? "", call.input, UPDATE_MEMORY_SKILL, skillPath)
-    ) &&
+    evidence.loadedSkill(UPDATE_MEMORY_SKILL, skillPath) &&
     !(await isSkillDisplacedByNewerSkills(rawInput, UPDATE_MEMORY_SKILL, recencyOptions))
   ) {
     return preToolUseAllow(

@@ -41,7 +41,30 @@ const SWIZ_SKILL_MANAGEMENT_FLAG_RE =
   /(?:^|\s)--(?:sync|sync-gemini|convert|to-command)(?:[=\s]|$)/i
 const SKILL_NAME_RE = /^[a-z][a-z0-9-]*$/
 
-const COMMAND_NAME_RE = /<command-name>([a-z][a-z0-9-]*)<\/command-name>/g
+// Claude may put the command message before the name. Never scan examples or arguments for tags.
+const COMMAND_NAME_RE =
+  /^\s*(?:<command-message>[^<]*<\/command-message>\s*)?<command-name>\/?([a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)?)<\/command-name>(?=\s*(?:$|<command-(?:message|args)>|Base directory\b))/
+// Local controls use the same tags and queue entries but must not evict recent skills.
+const BUILTIN_SLASH_COMMANDS = new Set([
+  "clear",
+  "compact",
+  "config",
+  "context",
+  "cost",
+  "effort",
+  "exit",
+  "help",
+  "hooks",
+  "login",
+  "logout",
+  "mcp",
+  "model",
+  "permissions",
+  "resume",
+  "stats",
+  "status",
+  "theme",
+])
 const QUEUED_SKILL_PROMPT_RE = /^\s*[/$]([a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)?)\b/
 const CODEX_ATTACHED_SKILL_LINK_RE = /\[\$([a-z][a-z0-9-]*)\]\(\s*<?([^\n)>]+SKILL\.md)>?\s*\)/gi
 const CODEX_INJECTED_SKILL_RE =
@@ -203,13 +226,9 @@ export function extractSkillNameFromCapturedSkillDetail(detail: string): string 
   return skill || null
 }
 
-function extractSkillNamesFromLegacyCommandTags(text: string): string[] {
-  if (!text) return []
-  const skills: string[] = []
-  for (const match of text.matchAll(COMMAND_NAME_RE)) {
-    if (match[1]) skills.push(match[1])
-  }
-  return skills
+export function extractSkillNameFromCommandTag(text: string): string | null {
+  const name = COMMAND_NAME_RE.exec(text)?.[1]
+  return name && !BUILTIN_SLASH_COMMANDS.has(name) ? name : null
 }
 
 const pluginManifestSchema = z.object({ name: z.string().min(1) })
@@ -267,8 +286,9 @@ function extractSkillNamesFromCodexAttachments(text: string): string[] {
 
 export function extractSkillNameFromSlashPrompt(text: string | undefined | null): string | null {
   if (!text) return null
-  const match = QUEUED_SKILL_PROMPT_RE.exec(text)
-  return match?.[1] ?? null
+  const name = QUEUED_SKILL_PROMPT_RE.exec(text)?.[1]
+  if (name && text.trimStart().startsWith("/") && BUILTIN_SLASH_COMMANDS.has(name)) return null
+  return name ?? null
 }
 
 export function stripUserQueryWrapper(text: string): string {
@@ -303,7 +323,7 @@ export function extractSkillNamesFromUserText(text: string): string[] {
   const skills: string[] = []
   for (const skill of extractSkillNamesFromCodexAttachments(text)) pushUniqueSkill(skills, skill)
   for (const skill of extractSkillNamesFromActivationBanner(text)) pushUniqueSkill(skills, skill)
-  for (const skill of extractSkillNamesFromLegacyCommandTags(text)) pushUniqueSkill(skills, skill)
+  pushUniqueSkill(skills, extractSkillNameFromCommandTag(text) ?? undefined)
   const promptedSkill = extractSkillNameFromSlashPrompt(text)
   pushUniqueSkill(skills, promptedSkill ?? undefined)
   return skills

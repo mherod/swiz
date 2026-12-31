@@ -8,6 +8,7 @@ import { normalizeCommand } from "./command-utils.ts"
 import { extractSkillNameFromSkillQuery, extractSkillQueryNames } from "./skill-query-usage.ts"
 import {
   extractPathValuesFromToolInput,
+  extractSkillNameFromCommandTag,
   extractSkillNameFromSlashPrompt,
   extractSkillNameFromToolInput,
   extractSkillNamesFromCodexExecCode,
@@ -157,10 +158,6 @@ const DOCS_ONLY_PATTERNS = [/\.md$/i, /README/i, /CHANGELOG/i, /docs\//i, /\.mdx
 /** Extract ISO timestamp from transcript JSONL entry. */
 function timestampFromEntry(entry: unknown): string | null {
   return (entry as { timestamp?: string } | undefined)?.timestamp ?? null
-}
-
-function extractTimestamp(line: string): string | null {
-  return timestampFromEntry(tryParseJsonLine(line))
 }
 
 /** Count successful test/build runs in bash output. */
@@ -483,17 +480,30 @@ export function getSuccessfulToolCalls(
   source: { session_id?: string; cwd?: string } = {},
   options: CurrentSessionUsageRecencyOptions = {}
 ): ToolBlock[] {
+  return getRecentSessionEvidence(lines, source, options).calls
+}
+
+/** Typed Claude commands have no tool result. Scope and age them alongside completed calls. */
+export function getRecentSessionEvidence(
+  lines: string[],
+  source: { session_id?: string; cwd?: string },
+  options: CurrentSessionUsageRecencyOptions
+): { calls: ToolBlock[]; loadedSkill(name: string, path: string | null): boolean } {
   const calls = new Map<string, { block: ToolBlock; event: CurrentSessionUsageEvent }>()
   const results = new Map<string, boolean>()
+  const commands: CurrentSessionUsageEvent[] = []
   let turnIndex = 0
   for (const line of scopedEvidenceLines(lines, source)) {
     const entry = tryParseJsonLine(line) as ToolResultEntry
     if (isUserTurnEntry(entry)) turnIndex++
-    for (const block of parseAssistantToolBlocks(line)) {
+    const timestamp = timestampFromEntry(entry)
+    const skill = typedSkillCommandFromEntry(entry)
+    if (skill) commands.push({ kind: "skill", value: skill, turnIndex, timestamp })
+    for (const block of toolBlocksFromEntry(entry)) {
       if (block.type !== "tool_use" || !block.id) continue
       calls.set(block.id, {
         block,
-        event: { kind: "tool", value: block.id, turnIndex, timestamp: extractTimestamp(line) },
+        event: { kind: "tool", value: block.id, turnIndex, timestamp },
       })
     }
     for (const [id, success] of resultStates(entry)) {
@@ -507,9 +517,19 @@ export function getSuccessfulToolCalls(
       options
     ).map((event) => event.value)
   )
-  return [...calls.entries()]
+  const successful = [...calls.entries()]
     .filter(([id]) => results.get(id) === true && recentIds.has(id))
     .map(([, { block }]) => block)
+  const recentCommands = filterRecentUsageEvents(commands, turnIndex, options)
+  return {
+    calls: successful,
+    loadedSkill(name: string, path: string | null): boolean {
+      return (
+        recentCommands.some((event) => event.value === name) ||
+        successful.some((call) => toolLoadsSkill(call.name ?? "", call.input, name, path))
+      )
+    },
+  }
 }
 
 /** Match native invocation or an actual read of the resolved skill file. */
@@ -728,6 +748,12 @@ function extractUserEntryText(entry: ParsedTranscriptEntry): string {
     extractTextFromUserMessage(entry.content),
   ].filter(Boolean)
   return texts.join("\n")
+}
+
+/** Only the host's command tag is evidence here, never a mention or a tool result. */
+export function typedSkillCommandFromEntry(entry: ParsedTranscriptEntry): string | null {
+  if (entry.type !== "user" && entry.type !== "human") return null
+  return extractSkillNameFromCommandTag(extractUserEntryText(entry))
 }
 
 function extractSlashPromptSkill(

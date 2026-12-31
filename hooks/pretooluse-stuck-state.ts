@@ -13,6 +13,7 @@ import {
   isShellTool,
   isSkillTool,
 } from "../src/tool-matchers.ts"
+import { typedSkillCommandFromEntry } from "../src/transcript-summary.ts"
 import { parseTimestampMs } from "../src/utils/timestamp.ts"
 import { resolveSessionLines } from "../src/utils/transcript.ts"
 import { mayContainTranscriptMessage } from "../src/utils/transcript-prefilter.ts"
@@ -214,22 +215,6 @@ function appendSkillEvents(
   events.push({ kind: "progress", timestampMs })
 }
 
-function extractHumanSkillExpansions(entry: Record<string, any>): string[] {
-  if (entry.type !== "human") return []
-  const content = entry.message?.content
-  const text =
-    typeof content === "string"
-      ? content
-      : Array.isArray(content)
-        ? content.map((block) => textFromUnknown(block)).join("\n")
-        : ""
-  const skills: string[] = []
-  for (const match of text.matchAll(/<command-name>([a-z][a-z0-9-]*)<\/command-name>/g)) {
-    if (match[1]) skills.push(match[1])
-  }
-  return skills
-}
-
 export function parseStuckStateEvents(lines: string[]): TranscriptEvent[] {
   const results = collectResults(lines)
   const events: TranscriptEvent[] = []
@@ -246,11 +231,10 @@ function appendHumanSkillEvents(
   events: TranscriptEvent[],
   timestampMs: number | null
 ): void {
-  for (const skillName of extractHumanSkillExpansions(entry)) {
-    if (skillName !== UNBLOCK_SKILL) continue
-    events.push({ kind: "skill", skillName, timestampMs })
-    events.push({ kind: "progress", timestampMs })
-  }
+  const skillName = typedSkillCommandFromEntry(entry)
+  if (skillName !== UNBLOCK_SKILL) return
+  events.push({ kind: "skill", skillName, timestampMs })
+  events.push({ kind: "progress", timestampMs })
 }
 
 function appendToolUseEvent(

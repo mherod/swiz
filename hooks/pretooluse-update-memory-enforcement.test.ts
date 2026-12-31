@@ -178,6 +178,31 @@ describe("pretooluse-update-memory-enforcement", () => {
     expect(String(hso?.permissionDecisionReason)).toContain("the /update-memory skill")
   })
 
+  test.each(["complete", "before reminder", "missing write"])(
+    "typed /update-memory after a reminder: %s",
+    async (evidence) => {
+      const dir = await createEnforcementProjectDir(createTempDir)
+      const command = {
+        type: "user",
+        timestamp: new Date().toISOString(),
+        message: { role: "user", content: "<command-name>/update-memory</command-name>" },
+      }
+      const reminder = hookFeedback(REMINDER_FRAGMENT)
+      const transcript = await createTranscript(dir, [
+        ...(evidence === "before reminder" ? [command, reminder] : [reminder, command]),
+        ...(evidence === "missing write" ? [] : toolUse("Write", { file_path: "CLAUDE.md" })),
+      ])
+      const result = await runHook({
+        cwd: dir,
+        transcript_path: transcript,
+        tool_name: "Edit",
+        tool_input: { file_path: "src/app.ts" },
+      })
+      if (evidence === "complete") expect(result.stdout).toBe("")
+      else expect(result.json?.hookSpecificOutput?.permissionDecision).toBe("deny")
+    }
+  )
+
   test("allows reading the update-memory skill after the reminder", async () => {
     const dir = await createTempDir()
     const transcript = await createTranscript(dir, [

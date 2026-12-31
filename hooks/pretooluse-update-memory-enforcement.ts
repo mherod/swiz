@@ -32,7 +32,7 @@ import {
   isShellTool,
   isWriteTool,
 } from "../src/tool-matchers.ts"
-import { getSuccessfulToolCalls, toolLoadsSkill } from "../src/transcript-summary.ts"
+import { getRecentSessionEvidence, toolLoadsSkill } from "../src/transcript-summary.ts"
 import {
   extractTextFromUnknownContent,
   isHookFeedback,
@@ -252,12 +252,14 @@ async function evaluatePendingMemoryReminder(
 
   const skillPath = resolveSkillFilePathForHookPayload(UPDATE_MEMORY_SKILL, input, cwd)
   const { recencyOptions } = await resolveSkillRecencyOptions(cwd)
-  const calls = getSuccessfulToolCalls(lines.slice(lastTriggerIndex + 1), input, recencyOptions)
+  const evidence = getRecentSessionEvidence(
+    lines.slice(lastTriggerIndex + 1),
+    input,
+    recencyOptions
+  )
   const state: EnforcementState = {
-    skillReadComplete: calls.some((call) =>
-      toolLoadsSkill(call.name ?? "", call.input, UPDATE_MEMORY_SKILL, skillPath)
-    ),
-    markdownWriteComplete: calls.some((call) =>
+    skillReadComplete: evidence.loadedSkill(UPDATE_MEMORY_SKILL, skillPath),
+    markdownWriteComplete: evidence.calls.some((call) =>
       toolWritesMarkdown(call.name ?? "", call.input, cwd, location)
     ),
   }

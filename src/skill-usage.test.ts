@@ -83,6 +83,26 @@ describe("skill usage detection", () => {
     expect(extractSkillNameFromSlashPrompt("$refine-issue 123")).toBe("refine-issue")
   })
 
+  it("recognizes Claude command tags only at the start of a command", () => {
+    const tag = "<command-name>/update-memory</command-name>"
+    expect(extractSkillNamesFromUserText(tag)).toEqual(["update-memory"])
+    expect(extractSkillNamesFromUserText(`${tag}\n<command-args>rule</command-args>`)).toEqual([
+      "update-memory",
+    ])
+    expect(extractSkillNamesFromUserText(`For example:\n${tag}`)).toEqual([])
+    expect(extractSkillNamesFromUserText(["```", tag, "```"].join("\n"))).toEqual([])
+    expect(
+      extractSkillNamesFromUserText(
+        `<command-name>/commit</command-name><command-args>${tag}</command-args>`
+      )
+    ).toEqual(["commit"])
+  })
+
+  it.each(["clear", "compact", "model", "effort"])("excludes the /%s built-in", (name) => {
+    expect(extractSkillNamesFromUserText(`<command-name>/${name}</command-name>`)).toEqual([])
+    expect(extractSkillNameFromSlashPrompt(`/${name}`)).toBeNull()
+  })
+
   it("resolves the owning plugin from the activation banner path", () => {
     const banner = (path: string) =>
       extractSkillNamesFromUserText(`Base directory for this skill: ${path}`)

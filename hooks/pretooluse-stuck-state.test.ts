@@ -4,7 +4,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { attemptKey } from "../src/infractions.ts"
 import { runHookInProcess } from "../src/utils/test-utils.ts"
-import pretooluseStuckState, { commandKey } from "./pretooluse-stuck-state.ts"
+import pretooluseStuckState, {
+  commandKey,
+  parseStuckStateEvents,
+} from "./pretooluse-stuck-state.ts"
 
 const HOOK = join(import.meta.dir, "pretooluse-stuck-state.ts")
 const NOW_MS = Date.parse("2026-05-09T12:00:00.000Z")
@@ -167,6 +170,17 @@ describe("pretooluse-stuck-state", () => {
       expect(result.reason).toBe("")
       expect(result.systemMessage).toContain("25 minutes")
     })
+  })
+
+  test("only a typed unblock command resets the loop when a tag appears in user text", () => {
+    const tag = "<command-name>/unblock-myself</command-name>"
+    const skills = (content: unknown) =>
+      parseStuckStateEvents([
+        JSON.stringify({ type: "user", timestamp: atMinutesAgo(1), message: { content } }),
+      ]).filter((event) => event.kind === "skill")
+    expect(skills([{ type: "text", text: tag }])).toHaveLength(1)
+    expect(skills([{ type: "tool_result", content: tag }])).toHaveLength(0)
+    expect(skills(`Example: ${tag}`)).toHaveLength(0)
   })
 
   test("recent unblock skill invocation allows", async () => {
