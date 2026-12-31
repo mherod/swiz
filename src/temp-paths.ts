@@ -83,6 +83,20 @@ export function claudeTaskOutputPath(uid: number, cwdKey: string, taskId: string
   return `${TMP_ROOT}/claude-${uid}/${cwdKey}/tasks/${taskId}.output`
 }
 
+/** Claude Code's folder for task output and session scratchpads. A wildcard can replace the user ID. */
+const CLAUDE_TEMP_PATH_RE = /^(?:\/private)?\/tmp\/claude-(?:\d+|[^/]*[*?[][^/]*)(?:\/|$)/i
+const CLAUDE_TEMP_MENTION_RE = /(?:\/private)?\/tmp\/claude-\d+(?![\w-])/i
+
+/** Expects an absolute path. On macOS `/tmp` links to `/private/tmp`, so both spellings match. */
+export function isClaudeTempPath(path: string): boolean {
+  return CLAUDE_TEMP_PATH_RE.test(path)
+}
+
+/** Whether text, such as a script, names a path in Claude Code's temp folder. */
+export function mentionsClaudeTemp(text: string): boolean {
+  return CLAUDE_TEMP_MENTION_RE.test(text)
+}
+
 export function swizPushResultPath(repoKey: string): string {
   return `${TMP_ROOT}/swiz-push-result-${repoKey}.json`
 }

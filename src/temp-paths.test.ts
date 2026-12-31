@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { tmpdir } from "node:os"
 import {
+  isClaudeTempPath,
+  mentionsClaudeTemp,
   PUBLIC_TMP_ROOT,
   SWIZ_INCOMING_ROOT,
   SWIZ_MCP_CHANNEL_DRAIN_INTERVAL_MS,
@@ -36,6 +38,30 @@ describe("PUBLIC_TMP_ROOT", () => {
     expect(taskListSyncSentinelPath("session-x")).toBe(
       "/tmp/swiz-tasklist-sync-session-x.timestamp"
     )
+  })
+})
+
+describe("Claude's temp folder", () => {
+  test.each([
+    "/private/tmp/claude-501",
+    "/tmp/claude-501/s/1/scratchpad/a.ts",
+    "/private/tmp/claude-*/s",
+  ])("isClaudeTempPath accepts %s", (path) => {
+    expect(isClaudeTempPath(path)).toBe(true)
+  })
+
+  test.each([
+    "/tmp/claude-notes.md",
+    "/tmp/claude-501.log",
+    "/repo/tmp/claude-501/a.ts",
+    "/private/tmp/other/claude-501",
+  ])("isClaudeTempPath rejects %s", (path) => {
+    expect(isClaudeTempPath(path)).toBe(false)
+  })
+
+  test("mentionsClaudeTemp finds the folder inside a script", () => {
+    expect(mentionsClaudeTemp('open("/private/tmp/claude-501/a.js", "w")')).toBe(true)
+    expect(mentionsClaudeTemp('open("/tmp/claude-501-notes.md", "w")')).toBe(false)
   })
 })
 

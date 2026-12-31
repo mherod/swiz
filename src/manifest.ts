@@ -70,6 +70,7 @@ import pretooluseBunApiEnforce from "../hooks/pretooluse-bun-api-enforce.ts"
 import pretooluseBunTestConcurrent from "../hooks/pretooluse-bun-test-concurrent.ts"
 import pretooluseClaudeMdUpdateMemoryGate from "../hooks/pretooluse-claude-md-update-memory-gate.ts"
 import pretooluseClaudeMdWordLimit from "../hooks/pretooluse-claude-md-word-limit.ts"
+import pretooluseClaudeTempFolder from "../hooks/pretooluse-claude-temp-folder.ts"
 import pretooluseClaudeWordLimit from "../hooks/pretooluse-claude-word-limit.ts"
 import pretooluseCollaborateSkillGate from "../hooks/pretooluse-collaborate-skill-gate.ts"
 import pretooluseConcurrentSessionEdits from "../hooks/pretooluse-concurrent-session-edits.ts"
@@ -380,7 +381,11 @@ export const bundledHookManifest: HookGroup[] = [
   {
     event: "preToolUse",
     matcher: "Edit|Write|NotebookEdit|Bash",
-    hooks: [{ hook: pretooluseOffensiveLanguage }, { hook: pretooluseUpdateMemoryEnforcement }],
+    hooks: [
+      { hook: pretooluseOffensiveLanguage },
+      { hook: pretooluseClaudeTempFolder },
+      { hook: pretooluseUpdateMemoryEnforcement },
+    ],
   },
   {
     event: "preToolUse",

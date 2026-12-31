@@ -148,7 +148,7 @@ export function normalizePreToolDenyReason(
  * How file-edit denies are softened for the current call:
  * - "skill-active": ordinary edit gates become advisory to avoid blocking the skill.
  * - "edit-protected": skill-enforcement gates also keep their mandates.
- * Both modes preserve the scripted source rule on the destination file.
+ * Both modes keep the denies of ALWAYS_DENYING_HOOKS.
  */
 export type FileEditDenyDowngrade = "skill-active" | "edit-protected" | null
 
@@ -229,9 +229,17 @@ function collectInputRewrite(resp: Record<string, any> | null, acc: PreToolAccum
   }
 }
 
+/**
+ * Hooks whose file-edit denies always hold. A script can pass its generated output to a native
+ * edit instead of writing it directly, and a project copied to a temp folder can be edited there.
+ */
+const ALWAYS_DENYING_HOOKS = new Set([
+  "pretooluse-claude-temp-folder",
+  "pretooluse-scripted-source-edits",
+])
+
 function downgradesDeny(mode: FileEditDenyDowngrade, hookFile: string): boolean {
-  // A script can pass its generated output to a native edit instead of writing it directly.
-  if (hookFile === "pretooluse-scripted-source-edits") return false
+  if (ALWAYS_DENYING_HOOKS.has(hookFile)) return false
   if (mode === "skill-active") return true
   if (mode === "edit-protected") return !isSkillGateHook(hookFile)
   return false

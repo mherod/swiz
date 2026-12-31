@@ -114,6 +114,8 @@ export interface ShellInvocation {
   env: Map<string, string>
   /** Folder set by `env -C`, as typed. */
   directory?: string
+  /** Files written by output redirects, as typed. Absent when there are none. */
+  outputs?: string[]
 }
 
 export interface PackageInstall {
@@ -131,20 +133,45 @@ function withoutComments(command: string): string {
   )
 }
 
+interface Redirect {
+  argument: string
+  operator: string
+  /** Target attached to the operator, as in `>file`. Empty when it is the next word. */
+  target: string
+}
+
 /** Redirect destinations are shell data, even when their filename looks like an option. */
-function redirectParts(raw: string): { argument: string; needsTarget: boolean } | null {
+function redirectParts(raw: string): Redirect | null {
   const syntax = /("(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S])|([<>]+[&|]?)/g
   const redirect = [...raw.matchAll(syntax)].find((match) => match[2])
   if (!redirect) return null
   const prefix = raw.slice(0, redirect.index)
   return {
     argument: /^\d*$/.test(prefix) ? "" : prefix,
-    needsTarget: redirect.index + redirect[0].length === raw.length,
+    operator: redirect[0],
+    target: raw.slice(redirect.index + redirect[0].length),
   }
 }
 
-function commandTokens(segment: string): string[] {
+/** The file an output redirect writes. `2>&1` and `>&-` name no file. */
+function outputFile(operator: string, target: string): string | null {
+  if (!operator.includes(">")) return null
+  if (operator.endsWith("&") && /^(?:\d+|-)$/.test(target)) return null
+  return target.replace(/\)+$/, "") || null
+}
+
+/** Drop `if`, `{`, `(` and similar syntax around a command. */
+function withoutGrouping(words: string[]): string[] {
+  const start = words.findIndex((word) => !SHELL_PREFIXES.has(word))
+  const tokens = start < 0 ? [] : words.slice(start)
+  if (tokens[0]) tokens[0] = tokens[0].replace(/^\(+/, "")
+  if (tokens.length) tokens[tokens.length - 1] = tokens.at(-1)!.replace(/\)+$/, "")
+  return tokens
+}
+
+function commandWords(segment: string): { tokens: string[]; outputs: string[] } {
   const tokens: string[] = []
+  const outputs: string[] = []
   const spans = tokenizeShellSegmentWithSpans(segment)
   for (let index = 0; index < spans.length; index++) {
     const span = spans[index]!
@@ -152,15 +179,19 @@ function commandTokens(segment: string): string[] {
     const redirect = redirectParts(raw)
     if (redirect) {
       tokens.push(...tokenizeShellSegment(redirect.argument))
-      if (redirect.needsTarget) index++
+      const attached = tokenizeShellSegment(redirect.target)[0]
+      const output = outputFile(redirect.operator, attached ?? spans[index + 1]?.value ?? "")
+      if (output) outputs.push(output)
+      if (!redirect.target) index++
     } else {
       tokens.push(span.value)
     }
   }
-  while (SHELL_PREFIXES.has(tokens[0] ?? "")) tokens.shift()
-  if (tokens[0]) tokens[0] = tokens[0].replace(/^\(+/, "")
-  if (tokens.length) tokens[tokens.length - 1] = tokens.at(-1)!.replace(/\)+$/, "")
-  return tokens
+  return { tokens: withoutGrouping(tokens), outputs }
+}
+
+function commandTokens(segment: string): string[] {
+  return commandWords(segment).tokens
 }
 
 function updateWrapperEnvironment(flag: string, value: string, env: Map<string, string>): void {
@@ -516,6 +547,19 @@ function heredocCommands(heredoc: ShellHeredoc): string[] {
   )
 }
 
+/** A redirect on a nested shell applies to all of its commands, so record it on the first. */
+function segmentInvocations(
+  segment: string,
+  depth: number,
+  inheritedEnv?: Map<string, string>
+): ShellInvocation[] {
+  const { tokens, outputs } = commandWords(segment)
+  const [first, ...rest] = inspectTokens(tokens, depth, inheritedEnv)
+  if (!first) return []
+  if (outputs.length === 0) return [first, ...rest]
+  return [{ ...first, outputs: [...(first.outputs ?? []), ...outputs] }, ...rest]
+}
+
 /** Inspect actual invocations; quoted examples, comments and heredoc data stay inert. */
 export function shellInvocations(
   command: string,
@@ -532,7 +576,7 @@ export function shellInvocations(
   return [
     ...bodies.flatMap((body) => shellInvocations(body, depth + 1, inheritedEnv)),
     ...splitShellSegments(normalized).flatMap((segment) =>
-      inspectTokens(commandTokens(segment), depth, inheritedEnv)
+      segmentInvocations(segment, depth, inheritedEnv)
     ),
   ]
 }

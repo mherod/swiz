@@ -153,7 +153,7 @@ export function parseScriptRun(argv: string[]): ScriptRun | null {
 }
 
 /** Expand `~`, `$HOME`, `$TMPDIR`, `$(mktemp)` and variables assigned in the same command. */
-function expandWord(word: string, variables: Map<string, string>): string {
+export function expandWord(word: string, variables: Map<string, string>): string {
   const home = getHomeDirOrNull() ?? "~"
   return word
     .replace(/^~(?=\/)/, () => home)
@@ -163,7 +163,7 @@ function expandWord(word: string, variables: Map<string, string>): string {
     .replace(/^(?:\$\(mktemp\b[^)]*\)|`mktemp\b[^`]*`)/, "/tmp/mktemp")
 }
 
-function collectVariables(command: string): Map<string, string> {
+export function collectVariables(command: string): Map<string, string> {
   const variables = new Map([
     ["HOME", getHomeDirOrNull() ?? "~"],
     ["TMPDIR", "/tmp"],
