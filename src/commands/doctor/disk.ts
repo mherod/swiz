@@ -14,17 +14,23 @@ export async function describeDiskRelief(scope: SweepScope, free: number | null)
     lines.push(`  ${formatBytes(bytes).padStart(8)}  ${path}`)
     total += bytes
   }
-  const summary = [`Up to ${formatBytes(total)} in total. Nothing was removed.`]
+  const goal = formatBytes(RELIEF_GOAL_BYTES)
+  const found = lines.length > 0
+  const summary = found ? [`Up to ${formatBytes(total)} in total. Nothing was removed.`] : []
   if (free !== null && free < RELIEF_GOAL_BYTES) {
-    summary.push("To remove them now, run: swiz doctor disk --fix")
+    if (found) summary.push("To remove them now, run: swiz doctor disk --fix")
+    // Mole chooses its own files, so an empty list does not mean `--fix` removes nothing.
+    summary.push(
+      `If less than ${goal} is still free, --fix also runs \`mo clean\` when Mole is installed. That can remove more than this list shows.`
+    )
   }
   return [
     `Free now: ${free === null ? "unknown" : formatBytes(free)}`,
-    lines.length
-      ? `When a command is blocked below ${MIN_FREE_DISK_SPACE}, Swiz removes these in order and stops at ${formatBytes(RELIEF_GOAL_BYTES)} free:`
-      : "Swiz found nothing it can safely remove.",
+    found
+      ? `When a command is blocked below ${MIN_FREE_DISK_SPACE}, Swiz removes these in order and stops at ${goal} free:`
+      : "Swiz found no old temp files or caches to remove.",
     ...lines,
-    ...(lines.length ? summary : []),
+    ...summary,
   ].join("\n")
 }
 

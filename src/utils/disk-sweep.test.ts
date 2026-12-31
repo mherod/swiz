@@ -482,7 +482,8 @@ describe("the preview", () => {
     expect(text).toContain("Free now: 7.00GB")
     expect(text).toContain(join(temp, "old/node_modules"))
     expect(text).toContain("Nothing was removed.")
-    expect(text).toEndWith("run: swiz doctor disk --fix")
+    expect(text).toContain("run: swiz doctor disk --fix")
+    expect(text).toContain("--fix also runs `mo clean`")
     // The cleanup would stop at once, so do not suggest it.
     expect(await describeDiskRelief(scope, 10 * 1024 ** 3)).not.toContain("--fix")
     expect(await Bun.file(join(temp, "old/node_modules/a.js")).exists()).toBe(true)
@@ -490,6 +491,16 @@ describe("the preview", () => {
 
   test("says when there is nothing to remove", async () => {
     const { scope } = await fixture()
-    expect(await describeDiskRelief(scope, null)).toContain("nothing it can safely remove")
+    const text = await describeDiskRelief(scope, null)
+    expect(text).toContain("no old temp files or caches to remove")
+    expect(text).not.toContain("--fix")
+  })
+
+  test("says that an empty list can still lead to a Mole clean", async () => {
+    const { scope } = await fixture()
+    const text = await describeDiskRelief(scope, 7 * 1024 ** 3)
+    expect(text).toContain("no old temp files or caches to remove")
+    expect(text).toContain("--fix also runs `mo clean`")
+    expect(text).not.toContain("To remove them now")
   })
 })
