@@ -482,6 +482,9 @@ describe("the preview", () => {
     expect(text).toContain("Free now: 7.00GB")
     expect(text).toContain(join(temp, "old/node_modules"))
     expect(text).toContain("Nothing was removed.")
+    expect(text).toEndWith("run: swiz doctor disk --fix")
+    // The cleanup would stop at once, so do not suggest it.
+    expect(await describeDiskRelief(scope, 10 * 1024 ** 3)).not.toContain("--fix")
     expect(await Bun.file(join(temp, "old/node_modules/a.js")).exists()).toBe(true)
   })
 

@@ -122,8 +122,8 @@ function isSwizInspection(tokens: string[]): boolean {
   if (tokens[1] === "settings" && tokens[2] === "show") {
     return tokens.slice(3).every((arg) => ["--project", "--global", "--json"].includes(arg))
   }
-  // The relief preview only reads. It is most useful while other commands are blocked.
-  if (tokens.slice(1).join(" ") === "doctor disk") return true
+  // The relief preview and cleanup matter most while other commands are blocked.
+  if (["doctor disk", "doctor disk --fix"].includes(tokens.slice(1).join(" "))) return true
   return (
     tokens.length === 4 &&
     tokens[1] === "hooks" &&

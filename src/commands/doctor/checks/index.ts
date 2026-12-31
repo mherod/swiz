@@ -8,6 +8,7 @@ import { codexMemoryCheck } from "./codex-memory.ts"
 import { codexPluginTimeoutCheck } from "./codex-plugin-timeout.ts"
 import { configScriptsCheck } from "./config-scripts.ts"
 import { daemonLaunchAgentEnvCheck } from "./daemon-launch-agent-env.ts"
+import { diskSpaceCheck } from "./disk-space.ts"
 import { enforcementCheck } from "./enforcement.ts"
 import { gateRequiredSkillsCheck } from "./gate-required-skills.ts"
 import { ghAuthCheck } from "./gh-auth.ts"
@@ -25,6 +26,7 @@ import { ttsBackendCheck } from "./tts-backend.ts"
 /** All pluggable diagnostic checks. Order determines display order. */
 export const DIAGNOSTIC_CHECKS: DiagnosticCheck[] = [
   bunRuntimeCheck,
+  diskSpaceCheck,
   ghAuthCheck,
   ttsBackendCheck,
   daemonLaunchAgentEnvCheck,

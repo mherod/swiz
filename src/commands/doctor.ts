@@ -32,6 +32,7 @@ import {
 } from "./doctor/checks/shared-scripts.ts"
 import { autoCleanup, runCleanupCommand } from "./doctor/cleanup.ts"
 import type { CodexProcessRuntime } from "./doctor/cleanup-codex-processes.ts"
+import type { fixLowDisk } from "./doctor/disk.ts"
 import {
   displayPath,
   fixInvalidSkillEntries,
@@ -443,6 +444,7 @@ export interface DoctorCommandOptions {
   fixCodexHookSources?: typeof fixCodexHookSources
   fixCleanupLaunchAgent?: typeof fixCleanupLaunchAgent
   allChecks?: DiagnosticCheck[]
+  fixLowDisk?: typeof fixLowDisk
   autoCleanup?: typeof autoCleanup
   fixStaleConfigs?: typeof fixStaleConfigs
   replaceAgentHooksWithSwiz?: typeof replaceAgentHooksWithSwiz
@@ -459,16 +461,18 @@ function resolveAutoFixDependencies(options: DoctorCommandOptions = {}): AutoFix
   }
 }
 
+const writeStdout = (chunk: string | Uint8Array) => void process.stdout.write(chunk)
+
 export const doctorCommand: Command<DoctorCommandOptions> = {
   name: "doctor",
   description: "Check environment health, fix issues, and clean up old session data",
   usage:
-    "swiz doctor [--fix] [--aggressive] [--verbose] | swiz doctor --codex-hooks [--fix] | swiz doctor clean [--older-than <time>] [--dry-run] | swiz doctor disk",
+    "swiz doctor [--fix] [--aggressive] [--verbose] | swiz doctor --codex-hooks [--fix] | swiz doctor clean [--older-than <time>] [--dry-run] | swiz doctor disk [--fix]",
   options: [
     {
       flags: "--fix",
       description:
-        "Repair Codex hooks, OpenAI plugin timeouts, stale configs, and the cleanup LaunchAgent",
+        "Repair Codex hooks, OpenAI plugin timeouts, stale configs, and the cleanup LaunchAgent. Below 5 GiB free, run disk --fix first (macOS)",
     },
     {
       flags: "--codex-hooks",
@@ -482,7 +486,8 @@ export const doctorCommand: Command<DoctorCommandOptions> = {
     { flags: "--verbose", description: "Show every diagnostic row instead of grouped summaries" },
     {
       flags: "disk",
-      description: "List what automatic disk relief would remove, without removing it (macOS)",
+      description:
+        "List what automatic disk relief would remove. Add --fix to delete it permanently now (macOS)",
     },
     { flags: "--clean", description: "Alias for swiz doctor clean" },
     {
@@ -513,13 +518,17 @@ export const doctorCommand: Command<DoctorCommandOptions> = {
       )
     }
     if (args[0] === "disk") {
-      const { previewDiskRelief } = await import("./doctor/disk.ts")
-      console.log(await previewDiskRelief())
-      return
+      const { runDiskDoctor } = await import("./doctor/disk.ts")
+      return runDiskDoctor(args.slice(1), writeStdout)
     }
     if (args[0] === "clean" || args[0] === "--clean") {
       await runCleanupCommand(args.slice(1), options?.codexCleanupRuntime)
       return
+    }
+    if (args.includes("--fix")) {
+      // Outside the time limit below, because freeing space can take minutes.
+      const relieve = options?.fixLowDisk ?? (await import("./doctor/disk.ts")).fixLowDisk
+      await relieve(writeStdout)
     }
     await runWithTimeout("diagnostic checks", DOCTOR_CHECK_TIMEOUT_MS, () =>
       runDoctorChecks(args, {

@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
+import { fixLowDisk, runDiskDoctor } from "../commands/doctor/disk.ts"
 import { preToolUseDeny } from "../SwizHook.ts"
-import { type ReliefRuntime, startDiskRelief, withDiskRelief } from "./disk-relief.ts"
+import {
+  type ReliefRuntime,
+  runDiskRelief,
+  startDiskRelief,
+  withDiskRelief,
+} from "./disk-relief.ts"
 import { MIN_FREE_DISK_BYTES } from "./disk-space.ts"
 import type { ResourceReadings } from "./launch-resources.ts"
 import { useTempDir } from "./test-utils.ts"
@@ -19,6 +25,7 @@ async function fixture({ hold = false } = {}) {
     script,
     [
       `echo "$#|$1" >> "${calls}"`,
+      "echo started",
       // Keep the stand-in alive until this file exists.
       hold ? `until [ -e "${release}" ]; do sleep 0.05; done` : "",
       "echo cleaned",
@@ -97,6 +104,119 @@ describe("automatic disk relief", () => {
   test("the live runtime is disabled under test", async () => {
     expect(process.env.NODE_ENV).toBe("test")
     expect(await startDiskRelief("/work")).toBeNull()
+  })
+})
+
+/** Collects what a command prints. */
+function screen() {
+  const decoder = new TextDecoder()
+  let text = ""
+  const write = (chunk: string | Uint8Array) => {
+    text += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true })
+  }
+  return { write, text: () => text }
+}
+
+describe("a requested cleanup", () => {
+  test("shows progress while it runs, and is the only run", async () => {
+    const { runtime, readCalls, release } = await fixture({ hold: true })
+    const { write, text } = screen()
+    const run = runDiskRelief(runtime, "/work/my app", write)
+    try {
+      await waitFor(async () => text().includes("started"))
+      expect(text()).not.toContain("cleaned")
+      expect(await startDiskRelief("/work", runtime)).toContain("already freeing disk space")
+      const second = runDiskRelief(runtime, "/work", write)
+      await expect(second).rejects.toThrow("already freeing disk space")
+    } finally {
+      await release()
+    }
+    await run
+    expect(text()).toBe("started\ncleaned\n")
+    expect(await readCalls()).toEqual(["1|/work/my app"])
+  })
+
+  test("ignores the cooldown and the minimum, then starts a new cooldown", async () => {
+    const { runtime, readCalls } = await fixture()
+    const roomy = { ...runtime, freeBytes: async () => MIN_FREE_DISK_BYTES * 1.5 }
+    await runDiskDoctor(["--fix"], screen().write, roomy)
+    await runDiskDoctor(["--fix"], screen().write, roomy)
+    expect(await startDiskRelief("/work", runtime)).toContain("0 min ago and space is still low")
+    expect(await readCalls()).toHaveLength(2)
+  })
+
+  test("reports a run that stopped early", async () => {
+    const { runtime } = await fixture()
+    const stopped = (script: string) =>
+      runDiskRelief({ ...runtime, command: ["/bin/bash", "-c", script] }, "/work", screen().write)
+    await expect(stopped("exit 3")).rejects.toThrow("stopped early (exit 3)")
+    await expect(stopped("kill -TERM $$")).rejects.toThrow("stopped early (SIGTERM)")
+  })
+})
+
+describe("swiz doctor disk", () => {
+  test("--fix runs the cleanup for this project", async () => {
+    const { runtime, readCalls } = await fixture()
+    const { write, text } = screen()
+    await runDiskDoctor(["--fix"], write, runtime)
+    expect(text()).toContain("cleaned")
+    expect(await readCalls()).toEqual([`1|${process.cwd()}`])
+  })
+
+  test("--fix with enough space leaves the automatic cleanup ready to start", async () => {
+    const { runtime } = await fixture()
+    const { write, text } = screen()
+    const roomy = { ...runtime, freeBytes: async () => 2 * MIN_FREE_DISK_BYTES }
+    await runDiskDoctor(["--fix"], write, roomy)
+    expect(text()).toBe("Removed nothing. 10.00GB is free, and cleanup stops at 10.00GB.\n")
+    expect(await startDiskRelief("/work", runtime)).toContain("Swiz started")
+  })
+
+  test("--fix stops when free space cannot be read", async () => {
+    const { runtime, readCalls } = await fixture()
+    const unreadable = { ...runtime, freeBytes: async () => null }
+    const run = runDiskDoctor(["--fix"], screen().write, unreadable)
+    await expect(run).rejects.toThrow("nothing was removed")
+    expect(await readCalls()).toEqual([])
+  })
+
+  test.each([[["--dry-run"]], [["--fix", "--dry-run"]], [["--fix", "--fix"]], [["fix"]]])(
+    "refuses %j without removing anything",
+    async (args) => {
+      const { runtime, readCalls } = await fixture()
+      await expect(runDiskDoctor(args, screen().write, runtime)).rejects.toThrow("Usage:")
+      expect(await readCalls()).toEqual([])
+    }
+  )
+
+  test.each([[[]], [["--fix"]]])("%j stops when the cleanup is unavailable", async (args) => {
+    await expect(runDiskDoctor(args, screen().write)).rejects.toThrow("only on macOS")
+  })
+})
+
+describe("swiz doctor --fix", () => {
+  test("cleans up first when space is low", async () => {
+    const { runtime, readCalls } = await fixture()
+    const { write, text } = screen()
+    await fixLowDisk(write, runtime)
+    expect(text()).toContain("free. Removing old temp files and caches first.")
+    expect(text()).toEndWith("cleaned\n")
+    expect(await readCalls()).toHaveLength(1)
+  })
+
+  test.each([MIN_FREE_DISK_BYTES, null])("leaves the disk alone at %p", async (free) => {
+    const { runtime, readCalls } = await fixture()
+    const { write, text } = screen()
+    await fixLowDisk(write, { ...runtime, freeBytes: async () => free })
+    expect(text()).toBe("")
+    expect(await readCalls()).toEqual([])
+  })
+
+  test("carries on when the cleanup fails", async () => {
+    const { runtime } = await fixture()
+    const { write, text } = screen()
+    await fixLowDisk(write, { ...runtime, command: ["/bin/bash", "-c", "exit 3"] })
+    expect(text()).toContain("Could not free disk space")
   })
 })
 

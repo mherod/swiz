@@ -738,7 +738,7 @@ Cleanup permanently deletes old temp files and folders that tools can recreate. 
 
 The first three steps skip anything under 50 MB or open in a process, and never delete a Git repository or a virtual machine disk. If Swiz cannot list open files, it skips all three. The first two also skip anything in a folder where a Node, Bun or Deno server is running.
 
-Run `swiz doctor disk` to see what the first three steps would remove now. It deletes nothing and works while other commands are blocked. State and output are in `~/.swiz/disk-relief.json` and `~/.swiz/disk-relief.log`. Disabling `pretooluse-low-disk-space.ts` disables cleanup too. A low RAM denial never starts it, and neither do this repository's Git hooks.
+Run `swiz doctor disk` to see what the first three steps would remove now. It deletes nothing. Run `swiz doctor disk --fix` to do the whole cleanup yourself and watch its progress. **It deletes permanently without asking first.** You can run it at any time: it ignores the 5 GiB minimum and the 30-minute wait, but still stops at 10 GiB free. It will not start while another cleanup is running, and Ctrl-C stops it. Both commands work while other commands are blocked. `swiz doctor --fix` does the same cleanup before its repairs if less than 5 GiB is free. State and output are in `~/.swiz/disk-relief.json` and `~/.swiz/disk-relief.log`. Disabling `pretooluse-low-disk-space.ts` disables cleanup too. A low RAM denial never starts it, and neither do this repository's Git hooks.
 
 Swiz retries a failed RAM measurement once. Each macOS `vm_stat` attempt has a 500 ms timeout. A measured shortage, a failed disk check, or two failed memory samples block the launch. Cancellation stops the probe without another attempt.
 
@@ -1234,16 +1234,18 @@ Check environment health and prerequisites. Reports the status of each detected 
 ```bash
 swiz doctor                                 # show health report
 swiz doctor --fix                          # auto-fix stale configs + move lower-priority duplicate skills aside
+swiz doctor disk                           # list what disk cleanup would remove (macOS)
+swiz doctor disk --fix                     # permanently remove it now, until 10 GiB is free
 swiz doctor --codex-hooks                  # check Codex hook sources and the OpenAI plugin timeout
 swiz doctor --codex-hooks --fix            # repair these warnings and recheck
 swiz doctor --aggressive                   # replace every existing agent hook entry with swiz hooks
 ```
 
-| Flag            | Description                                                                                                                                    |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--fix`         | Auto-fix stale agent configs by running `swiz install`, fix invalid skill entries, and report skill conflicts                                  |
-| `--codex-hooks` | Check hook sources in `$CODEX_HOME` (default `~/.codex`) and the current directory's `.codex` folder, plus the OpenAI plugin in the user cache |
-| `--aggressive`  | Back up agent config files, remove all existing hook entries, and install only swiz hooks                                                      |
+| Flag            | Description                                                                                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--fix`         | Auto-fix stale agent configs by running `swiz install`, fix invalid skill entries, and report skill conflicts. On macOS with less than 5 GiB free, run `swiz doctor disk --fix` first |
+| `--codex-hooks` | Check hook sources in `$CODEX_HOME` (default `~/.codex`) and the current directory's `.codex` folder, plus the OpenAI plugin in the user cache                                        |
+| `--aggressive`  | Back up agent config files, remove all existing hook entries, and install only swiz hooks                                                                                             |
 
 If Codex warns that it is loading hooks from both `hooks.json` and `config.toml`, run `swiz doctor --codex-hooks --fix`. For each affected directory, Swiz backs up both files as `.bak`, moves distinct hook groups into `hooks.json`, and keeps trust records in `config.toml`. Repeating the repair after an installer adds the same groups again leaves a single copy. Reload Codex and review moved hooks in `/hooks`. To preview one directory first, run `swiz manage hooks repair --codex --dry-run` and add `--project` for the current directory.
 

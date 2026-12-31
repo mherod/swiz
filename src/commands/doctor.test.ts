@@ -79,6 +79,29 @@ function buildExpectedHooks() {
 }
 
 describe("swiz doctor", () => {
+  test("frees disk space only with --fix and before the checks", async () => {
+    const home = await createTempHome()
+    const calls: string[] = []
+    const check = async () => {
+      calls.push("check")
+      return { name: "Any check", status: "pass" as const, detail: "ok" }
+    }
+    const commandOptions: DoctorCommandOptions = {
+      ...DOCTOR_TEST_OPTIONS,
+      allChecks: [{ name: "any-check", run: check }],
+      fixLowDisk: async () => {
+        calls.push("free space")
+      },
+    }
+    const options = { commandOptions, cwd: home, env: { HOME: home, AI_TEST_NO_BACKEND: "1" } }
+    await runCommandInProcess(doctorCommand, [], options)
+    expect(calls).not.toContain("free space")
+    calls.length = 0
+    await runCommandInProcess(doctorCommand, ["--fix"], options)
+    expect(calls.slice(0, 2)).toEqual(["free space", "check"])
+    expect(calls.filter((call) => call === "free space")).toHaveLength(1)
+  })
+
   test("repairs cleanup scheduling only with --fix and after automatic cleanup", async () => {
     const home = await createTempHome()
     const calls: string[] = []
