@@ -16,6 +16,11 @@ updates:
         patterns:
           - "@commitlint/cli"
           - "@commitlint/config-conventional"
+      # The UI and coverage packages require the exact runner version.
+      vitest:
+        patterns:
+          - "vitest"
+          - "@vitest/*"
     # ESLint, test selection and scripted edit detection need the classic API.
     # Upgrade the native compiler separately through @typescript/native.
     ignore:
