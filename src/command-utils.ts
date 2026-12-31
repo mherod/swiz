@@ -138,6 +138,7 @@ export type NonCanonicalGitInvocationKind =
 export interface NonCanonicalGitInvocation {
   kind: NonCanonicalGitInvocationKind
   invocation: string
+  shellKeyword?: string
 }
 
 type GitInvocation =
@@ -149,29 +150,26 @@ type GitInvocation =
 
 const MAX_GIT_INVOCATION_DEPTH = 5
 const SHELL_EXECUTABLES = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"])
+const GIT_SHELL_KEYWORDS = new Set(["do", "if", "then", "until", "while"])
 const GIT_COMMAND_WRAPPERS = new Set([
+  ...GIT_SHELL_KEYWORDS,
   "!",
   "{",
   "builtin",
   "chronic",
   "command",
-  "do",
   "doas",
   "env",
   "exec",
-  "if",
   "ionice",
   "nice",
   "nohup",
   "parallel",
   "stdbuf",
   "sudo",
-  "then",
   "time",
   "timeout",
-  "until",
   "watch",
-  "while",
   "xargs",
   "xcrun",
 ])
@@ -423,6 +421,9 @@ function commandWrapperGitUsage(
   const nestedShell = nestedShellUsageInTokens(tokens, depth)
   if (nestedShell) return nestedShell
   const gitToken = firstGitToken(tokens, 1)
+  if (gitToken && GIT_SHELL_KEYWORDS.has(tokens[0]!)) {
+    return { kind: "command-wrapper", invocation: gitToken, shellKeyword: tokens[0] }
+  }
   return gitToken ? { kind: "command-wrapper", invocation: gitToken } : null
 }
 

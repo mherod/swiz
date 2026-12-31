@@ -401,7 +401,7 @@ function buildShellToolRules(payload: Record<string, unknown>): Rule[] {
       match: (c) => GREP_CMD_RE.test(c),
       severity: "warn",
       message:
-        "Tip: prefer `rg` (ripgrep) over `grep` — it's faster and respects .gitignore.\n  rg 'pattern'  |  rg -l 'pattern'  |  rg --type ts 'pattern'",
+        "Prefer `rg` (ripgrep) over `grep`. It respects .gitignore.\n  rg 'pattern'  |  rg -l 'pattern'  |  rg --type ts 'pattern'",
     },
     {
       match: (c) => CD_CMD_RE.test(c),
@@ -411,7 +411,7 @@ function buildShellToolRules(payload: Record<string, unknown>): Rule[] {
       match: (c) => FIND_CMD_RE.test(c),
       severity: "warn",
       message:
-        "Tip: prefer `fd` or the Glob tool over `find` — faster and respects .gitignore.\n  fd 'pattern'  |  fd -e ts  |  Glob tool for codebase file discovery",
+        "Prefer `fd` over `find`. It respects .gitignore.\n  fd 'pattern'  |  fd -e ts  |  Glob tool for codebase file discovery",
     },
     {
       match: (c) => AWK_REDIRECT_RE.test(c) || AWK_TEE_INPLACE_RE.test(c),
@@ -611,8 +611,23 @@ function checkBunTestReporter(command: string): SwizHookOutput | null {
   return null
 }
 
-function buildNonCanonicalGitMessage(invocation: NonCanonicalGitInvocation): string {
+function buildNonCanonicalGitMessage(
+  invocation: NonCanonicalGitInvocation,
+  command: string
+): string {
+  if (invocation.shellKeyword) {
+    return (
+      `The shell keyword \`${invocation.shellKeyword}\` puts Git inside a compound command.\n\n` +
+      "Invoke Git directly as `git` in a separate command so the profile can check it."
+    )
+  }
   if (invocation.kind === "unsafe-environment") {
+    if (/^GIT_EDITOR=true[ \t]+git[ \t]+rebase[ \t]+--continue$/.test(command.trim())) {
+      return (
+        "Git editor overrides through GIT_EDITOR are blocked.\n\n" +
+        "To continue this rebase without opening an editor, use `git -c core.editor=true rebase --continue`."
+      )
+    }
     return `Git environment override ${invocation.invocation} can replace executable or repository configuration. Remove the override and invoke Git directly; exporting it is also blocked.`
   }
   if (invocation.kind === "isolated-keyring-prefix") {
@@ -864,7 +879,7 @@ function commandRulesOutput(
   if (!ruleResult.ok) return ruleResult.output
 
   const nonCanonicalGit = findNonCanonicalGitInvocation(command)
-  if (nonCanonicalGit) return preToolUseDeny(buildNonCanonicalGitMessage(nonCanonicalGit))
+  if (nonCanonicalGit) return preToolUseDeny(buildNonCanonicalGitMessage(nonCanonicalGit, command))
   if (ruleResult.warnings.length > 0) return preToolUseAllow(ruleResult.warnings.join("\n\n"))
   return null
 }

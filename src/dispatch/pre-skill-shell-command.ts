@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { hookBaseSchema } from "../schemas.ts"
+import { stripActionRequiredFooter } from "../stop-feedback.ts"
 
 export const PRE_SKILL_SHELL_COMMAND = "PreSkillShellCommand"
 export const PRE_SKILL_MINIMUM_CLAUDE_VERSION = "2.1.332"
@@ -17,12 +18,19 @@ export const preSkillShellCommandInputSchema = hookBaseSchema.extend({
 
 export type PreSkillShellCommandInput = z.infer<typeof preSkillShellCommandInputSchema>
 
+const SKIPPED_COMMAND =
+  "This command did not run, so its result is unknown. The skill author can revise the command."
+
 export function preSkillShellCommandDeny(reason: string): Record<string, any> {
+  // The policy, dispatch strategy and wire adapter can all format the same denial.
+  const detail = stripActionRequiredFooter(reason)
   return {
     hookSpecificOutput: {
       hookEventName: PRE_SKILL_SHELL_COMMAND,
       permissionDecision: "deny",
-      permissionDecisionReason: reason,
+      permissionDecisionReason: detail.endsWith(SKIPPED_COMMAND)
+        ? detail
+        : `${detail}\n\n${SKIPPED_COMMAND}`,
     },
   }
 }

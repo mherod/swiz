@@ -93,11 +93,17 @@ const ACTION_REQUIRED_FOOTER =
 const STOP_SHIP_CHECKLIST_PREAMBLE =
   "You cannot stop until everything below is resolved. Follow the single action plan in order."
 
-function findingLines(hook: string, text: string): FindingLines {
-  let report = Bun.stripANSI(text).trim()
+/** Remove the trailing action mandate when a hook's reason is reused in another context. */
+export function stripActionRequiredFooter(text: string): string {
+  let report = text.trimEnd()
   while (report.endsWith(ACTION_REQUIRED_FOOTER)) {
     report = report.slice(0, -ACTION_REQUIRED_FOOTER.length).trimEnd()
   }
+  return report
+}
+
+function findingLines(hook: string, text: string): FindingLines {
+  let report = stripActionRequiredFooter(Bun.stripANSI(text).trimStart())
   if (report.startsWith(STOP_SHIP_CHECKLIST_PREAMBLE)) {
     report = report.slice(STOP_SHIP_CHECKLIST_PREAMBLE.length)
   }

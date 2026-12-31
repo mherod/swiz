@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import commandPolicy from "../../hooks/preskillshellcommand-command-policy.ts"
-import type { SwizHook, SwizHookOutput } from "../SwizHook.ts"
+import { preToolUseDeny, type SwizHook, type SwizHookOutput } from "../SwizHook.ts"
 import { useTempDir } from "../utils/test-utils.ts"
 import {
   formatPreSkillShellCommandOutput,
@@ -46,13 +46,17 @@ function hook(run: SwizHook["run"], overrides: Partial<SwizHook> = {}): SwizHook
   return { name: "pre-skill-contract", event: "preSkillShellCommand", run, ...overrides }
 }
 
-function expectDenied(output: Record<string, any>, reason?: string): void {
+function expectDenied(output: Record<string, any>, reason?: string): string {
   expect(output.hookSpecificOutput).toMatchObject({
     hookEventName: "PreSkillShellCommand",
     permissionDecision: "deny",
   })
-  if (reason) expect(output.hookSpecificOutput.permissionDecisionReason).toContain(reason)
+  const detail = output.hookSpecificOutput.permissionDecisionReason
+  expect(detail).toBeString()
+  expect(detail).not.toContain("Do not try to stop again")
+  if (reason) expect(detail).toContain(reason)
   expect(output.hookSpecificOutput.updatedInput).toBeUndefined()
+  return detail
 }
 
 describe("PreSkillShellCommand contract", () => {
@@ -113,6 +117,22 @@ describe("PreSkillShellCommand contract", () => {
       formatPreSkillShellCommandOutput({ continue: false, stopReason: "Stop the skill." })
     ).toEqual({ continue: false, stopReason: "Stop the skill." })
   })
+
+  test("adapts the ordinary denial once without changing the original tool guidance", () => {
+    const ordinary = preToolUseDeny("Policy refused the command.")
+    const result = formatPreSkillShellCommandOutput(ordinary)
+    const reason = expectDenied(result, "Policy refused the command.")
+    expect(reason).not.toContain("You must act on this now")
+    expect(reason).toContain("did not run")
+    expect(reason).toContain("unknown")
+    expect(reason).toContain("skill author")
+    expect(formatPreSkillShellCommandOutput(result)).toEqual(result)
+    expect(ordinary).toMatchObject({
+      hookSpecificOutput: {
+        permissionDecisionReason: expect.stringContaining("Do not try to stop again"),
+      },
+    })
+  })
 })
 
 describe("injected command policy", () => {
@@ -120,6 +140,7 @@ describe("injected command policy", () => {
     "git status --short",
     "printf ready",
     "rg --files",
+    'GIT_DIR=$(git rev-parse --path-format=absolute --git-dir); echo "$GIT_DIR"',
     `S=$(git stash list --format="%gd %cr: %gs" 2>/dev/null) && { if [ -n "$S" ]; then printf '%s\\n' "$S" | head -10; else echo "none"; fi; } || echo "Unknown (not a git repo)"`,
   ])("allows context command %s without tasks or prior skills", async (command) => {
     expect(await commandPolicy.run({ ...input(command), cwd: await temp.create() })).toEqual({})
@@ -133,6 +154,65 @@ describe("injected command policy", () => {
     'S=$(git stash pop 2>/dev/null) && echo "$S"',
   ])("retains the command ban for %s", async (command) => {
     expectDenied(await commandPolicy.run({ ...input(command), cwd: await temp.create() }))
+  })
+
+  test.each(["GIT_DIR=/x git log", "export GIT_DIR=/x; git log", "GIT_DIR=/x; git log"])(
+    "keeps the repository override blocked for %s",
+    async (command) => {
+      expectDenied(await commandPolicy.run(input(command)), "GIT_DIR")
+    }
+  )
+
+  test.each([
+    [
+      'if git rev-parse --verify --quiet "@{upstream}"; then git log --oneline "@{upstream}..HEAD"; fi',
+      "if",
+    ],
+    ["if true; then git status; fi", "then"],
+    ["while git status; do echo ok; done", "while"],
+    ["until git status; do echo waiting; done", "until"],
+    ["for item in one; do git status; done", "do"],
+  ])("identifies the shell keyword in %s", async (command, keyword) => {
+    const result = await commandPolicy.run(input(command))
+    const reason = expectDenied(result, `\`${keyword}\``)
+    expect(reason).toContain("directly as `git`")
+  })
+
+  test("suggests the scoped editor only for the reported rebase continuation", async () => {
+    const correction = "git -c core.editor=true rebase --continue"
+    const refused = await commandPolicy.run(input("GIT_EDITOR=true git rebase --continue"))
+    expectDenied(refused, correction)
+    expect(await commandPolicy.run(input(correction))).toEqual({})
+    for (const command of [
+      "GIT_EDITOR=other git rebase --continue",
+      "GIT_EDITOR=true git commit",
+      "GIT_EDITOR=true git rebase --continue && git status",
+    ]) {
+      const reason = expectDenied(await commandPolicy.run(input(command)), "GIT_EDITOR")
+      expect(reason).not.toContain(correction)
+    }
+  })
+
+  test.each([
+    ["grep needle src", "rg"],
+    ["find . -name AGENTS.md", "fd"],
+  ])("keeps the .gitignore hint in the preview for %s", async (command, tool) => {
+    const result = await commandPolicy.run(input(command))
+    const preview = "systemMessage" in result ? result.systemMessage : undefined
+    expect(preview).toContain(`\`${tool}\``)
+    expect(preview).toContain(".gitignore")
+    expect(result).toEqual({ systemMessage: preview })
+  })
+
+  test("separates the quoted --jq filter from protected paths inside skill context", async () => {
+    const cwd = await temp.create()
+    const command =
+      'RESULT=$(sh "${SKILLS_ROOT:-$HOME/.claude/skills}/scripts/<helper>.sh" gh issue list ' +
+      `--state open --limit 20 --json number,title,labels --jq '.[] | "#\\(.number): \\(.title) [\\(.labels | map(.name) | join(", "))]"') ` +
+      `&& printf '%s\\n' "$RESULT" || echo "Unknown (exit $?)"`
+    expect(await commandPolicy.run({ ...input(command), cwd })).toEqual({})
+    const denied = await commandPolicy.run({ ...input(`${command} > $HOME/.ssh/config`), cwd })
+    expectDenied(denied, ".ssh/config")
   })
 
   test("defers stash retirement without requesting a recursive skill invocation", async () => {
