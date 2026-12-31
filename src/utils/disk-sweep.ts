@@ -1,3 +1,4 @@
+import type { Dirent } from "node:fs"
 import { lstat, mkdir, readdir, realpath, rename, rm, stat, utimes } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { PUBLIC_TMP_ROOT } from "../temp-paths.ts"
@@ -5,9 +6,10 @@ import { gitAt, listWorktrees } from "./git-worktree-state.ts"
 import { spawnWithTimeout } from "./process-utils.ts"
 import { workspaceRoots } from "./worktree-disk-relief.ts"
 
-/** Long enough that a folder is not part of the work someone is doing today. */
-const IDLE_MINUTES = 12 * 60
-/** Smaller folders cost a rebuild without making a difference. */
+const TEMP_IDLE_MINUTES = 6 * 60
+/** Long enough that a build is not part of the work someone is doing today. */
+const PROJECT_IDLE_MINUTES = 12 * 60
+/** Anything smaller is not worth the rebuild or the risk. */
 const MIN_BYTES = 50 * 1024 ** 2
 const MAX_DEPTH = 6
 /** This runs in the background, and the largest folders are the slowest to measure. */
@@ -15,9 +17,9 @@ const PROBE_TIMEOUT_MS = 5 * 60_000
 const DU_BATCH = 200
 
 /**
- * Only folders that a package manager, bundler or runtime recreates without help.
- * Everything else in an old temp folder stays, because a report or script there can
- * be the only copy. `.turbo` itself is missing because it can hold a team link.
+ * Folders that a package manager, bundler or runtime recreates without help. These can
+ * go from a temp leftover that has to stay, such as one with a Git checkout in it.
+ * `.turbo` itself is missing because it can hold a team link.
  */
 const TEMP_CACHE =
   /\/(?:node_modules|\.next|\.turbo\/cache|\.vitest-cache|\.pnpm-store|metro-cache|node-compile-cache\/[^/]+|Library\/Caches|Library\/pnpm\/store|\.npm\/_cacache|\.bun\/install\/cache)$/
@@ -36,19 +38,36 @@ const VITEST_CACHE = /\/\.vitest-cache$/
 const EXPENDABLE = /\/(?:\.vitest-cache|node-compile-cache\/[^/]+)$/
 /** Claude keeps every session in here, two levels down. */
 const CLAUDE_TEMP = /\/claude-\d+$/
+/** A running macOS service expects its own folder to stay. */
+const SYSTEM_TEMP = /\/(?:com\.apple\.[^/]+|TemporaryItems)$/
 
-const RECENT = ["-mmin", `-${IDLE_MINUTES}`]
-/** Checkouts and virtual machine disks are never disposable, wherever they are. */
+const changedWithin = (minutes: number) => ["-mmin", `-${minutes}`]
+/**
+ * A whole leftover can be the only copy of something, so its modification dates are not
+ * enough. Unpacking or moving a file keeps its old one. A socket or pipe has no useful
+ * date at all, and a program may be waiting on it.
+ */
+const TOUCHED = [
+  ...changedWithin(TEMP_IDLE_MINUTES),
+  ...["-o", "-cmin", `-${TEMP_IDLE_MINUTES}`],
+  ...["-o", "-type", "f", "-amin", `-${TEMP_IDLE_MINUTES}`],
+  ...["-o", "-type", "s", "-o", "-type", "p"],
+]
+/** Repositories and virtual machine disks are never disposable, wherever they are. */
 const KEEP = [
-  ".git",
+  "*.git",
   "*.avd",
   "*.img",
+  "*.pvm",
   "*.qcow2",
   "*.raw",
   "*.vdi",
+  "*.vhd",
+  "*.vhdx",
   "*.vmdk",
   "*.sparseimage",
   "*.sparsebundle",
+  "diffdisk",
 ].flatMap((name, i) => (i ? ["-o", "-name", name] : ["-name", name]))
 
 interface OpenFiles {
@@ -84,8 +103,10 @@ export interface SweepTarget {
 
 interface Candidate {
   path: string
-  /** Nothing in here may be open or recently changed. */
+  /** Nothing in here may be open or match `recent`. */
   idle: string
+  /** `find` tests for a sign of recent use. */
+  recent: string[]
   /** A server started in here can read the folder without holding it open. */
   owner: string
 }
@@ -134,16 +155,21 @@ export async function liveSweepScope(cwd: string | null): Promise<SweepScope> {
   return { tempRoots, cwd, usage: () => readUsage().catch(() => null) }
 }
 
-async function isOwnDirectory(path: string): Promise<boolean> {
+/** A file or folder of this user's that no link leads to. */
+async function isOwn(path: string): Promise<boolean> {
   const info = await lstat(path).catch(() => null)
-  if (!info?.isDirectory() || info.uid !== process.getuid?.()) return false
+  if (!info || !(info.isDirectory() || info.isFile())) return false
+  if (info.uid !== process.getuid?.()) return false
   return (await realpath(path).catch(() => null)) === path
 }
 
-async function subdirectories(dir: string): Promise<string[]> {
+async function list(dir: string, wanted: (entry: Dirent) => boolean): Promise<string[]> {
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
-  return entries.filter((entry) => entry.isDirectory()).map((entry) => join(dir, entry.name))
+  return entries.filter(wanted).map((entry) => join(dir, entry.name))
 }
+
+const subdirectories = (dir: string) => list(dir, (entry) => entry.isDirectory())
+const contents = (dir: string) => list(dir, (entry) => entry.isDirectory() || entry.isFile())
 
 async function findCaches(dir: string, depth = 0): Promise<string[]> {
   if (TEMP_CACHE.test(dir)) return [dir]
@@ -154,31 +180,37 @@ async function findCaches(dir: string, depth = 0): Promise<string[]> {
 }
 
 /** One busy Claude session must not protect what every other session left behind. */
-async function leftovers(root: string): Promise<string[]> {
+async function leftovers(roots: string[]): Promise<string[]> {
   const found: string[] = []
-  for (const path of await subdirectories(root)) {
-    if (!(await isOwnDirectory(path))) continue
-    if (!CLAUDE_TEMP.test(path)) {
-      found.push(path)
-      continue
+  // One root is usually a link, and candidates must be real paths.
+  const real = await Promise.all(roots.map((path) => realpath(path).catch(() => path)))
+  for (const root of new Set(real)) {
+    for (const path of await contents(root)) {
+      if (SYSTEM_TEMP.test(path) || !(await isOwn(path))) continue
+      if (!CLAUDE_TEMP.test(path)) {
+        found.push(path)
+        continue
+      }
+      for (const group of await subdirectories(path)) found.push(...(await contents(group)))
     }
-    for (const group of await subdirectories(path)) found.push(...(await subdirectories(group)))
   }
   return found
 }
 
+async function wholeLeftovers(roots: string[]): Promise<Candidate[]> {
+  const paths = await leftovers(roots)
+  return paths.map((path) => ({ path, idle: path, recent: TOUCHED, owner: path }))
+}
+
 async function tempCaches(roots: string[]): Promise<Candidate[]> {
   const found: Candidate[] = []
-  // One root is usually a link, and candidates must be real paths.
-  const real = await Promise.all(roots.map((path) => realpath(path).catch(() => path)))
-  for (const root of new Set(real)) {
-    for (const leftover of await leftovers(root)) {
-      // Node versions share one cache folder. An old version is idle while others are busy.
-      const shared = leftover.endsWith("/node-compile-cache")
-      for (const path of await findCaches(leftover)) {
-        const idle = shared ? path : leftover
-        found.push({ path, idle, owner: idle })
-      }
+  const recent = changedWithin(TEMP_IDLE_MINUTES)
+  for (const leftover of await leftovers(roots)) {
+    // Node versions share one cache folder. An old version is idle while others are busy.
+    const shared = leftover.endsWith("/node-compile-cache")
+    for (const path of await findCaches(leftover)) {
+      const idle = shared ? path : leftover
+      found.push({ path, idle, recent, owner: idle })
     }
   }
   return found
@@ -197,13 +229,14 @@ async function checkouts(cwd: string): Promise<Set<string>> {
 async function projectCaches(cwd: string | null): Promise<Candidate[]> {
   if (!cwd) return []
   const found: Candidate[] = []
+  const recent = changedWithin(PROJECT_IDLE_MINUTES)
   for (const root of await checkouts(cwd).catch(() => [])) {
     const info = await lstat(root).catch(() => null)
     if (!info) continue
     for (const folder of await workspaceRoots(root, info.dev, Number.POSITIVE_INFINITY)) {
       for (const cache of PROJECT_CACHES) {
         const path = join(root, folder, cache)
-        if (await isOwnDirectory(path)) found.push({ path, idle: path, owner: root })
+        if (await isOwn(path)) found.push({ path, idle: path, recent, owner: root })
       }
     }
   }
@@ -226,9 +259,9 @@ async function measure(paths: string[]): Promise<Map<string, number>> {
 }
 
 /** An unreadable folder or a slow search proves nothing, so it counts as a match. */
-async function contains(dir: string, tests: string[]): Promise<boolean> {
+async function contains(path: string, tests: string[]): Promise<boolean> {
   const { exitCode, stdout } = await spawnWithTimeout(
-    ["/usr/bin/find", dir, "(", ...tests, ")", "-print", "-quit"],
+    ["/usr/bin/find", path, "(", ...tests, ")", "-print", "-quit"],
     { timeoutMs: PROBE_TIMEOUT_MS }
   )
   return exitCode !== 0 || stdout !== ""
@@ -249,17 +282,17 @@ async function mayBeTracked(path: string): Promise<boolean> {
   )
 }
 
-/** The checks that apply however recently a folder was used. */
+/** The checks that apply however recently something was used. */
 async function isDisposable(path: string): Promise<boolean> {
   // lsof escapes unusual characters, so those paths could never match its output.
   if (!/^[ -[\]-~]+$/.test(path)) return false
-  if (!(await isOwnDirectory(path)) || (await mayBeTracked(path))) return false
+  if (!(await isOwn(path)) || (await mayBeTracked(path))) return false
   return !(await contains(path, KEEP))
 }
 
 async function isAbandoned(candidate: Candidate, scope: SweepScope): Promise<boolean> {
-  const { path, idle, owner } = candidate
-  if ((await contains(idle, RECENT)) || !(await isDisposable(path))) return false
+  const { path, idle, recent, owner } = candidate
+  if ((await contains(idle, recent)) || !(await isDisposable(path))) return false
   // Last, so that as little time as possible passes before the folder is removed.
   const usage = await scope.usage()
   if (!usage) return false
@@ -282,32 +315,54 @@ const largestFirst = (a: SweepTarget, b: SweepTarget) => b.bytes - a.bytes
 /**
  * Yield what can be removed now, largest first. Temp leftovers come before project
  * caches, which someone will have to rebuild. Caches in daily use come last, because
- * losing one slows the next run. Each folder is checked as it is reached, so a caller
+ * losing one slows the next run. Each one is checked as it is reached, so a caller
  * that stops early or removes as it goes sees current answers.
  */
 export async function* sweepTargets(scope: SweepScope): AsyncGenerator<SweepTarget> {
+  const passes = [
+    () => wholeLeftovers(scope.tempRoots),
+    () => tempCaches(scope.tempRoots),
+    () => projectCaches(scope.cwd),
+  ]
+  // A preview removes nothing, so a later pass can find something already offered.
+  const offered: string[] = []
+  const isNew = ({ path }: SweepTarget) => !offered.some((parent) => inside(path, parent))
   const inUse: SweepTarget[] = []
-  for (const find of [() => tempCaches(scope.tempRoots), () => projectCaches(scope.cwd)]) {
+  for (const find of passes) {
     const candidates = await find()
     const sizes = await measure(candidates.map(({ path }) => path))
     const worthwhile = candidates
       .map((candidate) => ({ ...candidate, bytes: sizes.get(candidate.path) ?? 0 }))
-      .filter(({ bytes }) => bytes >= MIN_BYTES)
+      .filter((candidate) => candidate.bytes >= MIN_BYTES && isNew(candidate))
     for (const candidate of worthwhile.sort(largestFirst)) {
       const { path, bytes } = candidate
-      if (await isAbandoned(candidate, scope)) yield { path, bytes }
-      else if (EXPENDABLE.test(path)) inUse.push({ path, bytes })
+      if (await isAbandoned(candidate, scope)) {
+        offered.push(path)
+        yield { path, bytes }
+      } else if (EXPENDABLE.test(path)) inUse.push({ path, bytes })
     }
   }
   for (const target of inUse.sort(largestFirst)) {
-    if (await isExpendable(target.path, scope)) yield target
+    if (!isNew(target) || !(await isExpendable(target.path, scope))) continue
+    offered.push(target.path)
+    yield target
   }
 }
 
+/** Some package managers write-protect their folders, which stops a plain removal. */
+export async function erase(path: string): Promise<void> {
+  const locked = ["-type", "d", "!", "-perm", "-200"]
+  await spawnWithTimeout(
+    ["/usr/bin/find", path, ...locked, "-exec", "/bin/chmod", "u+w", "{}", "+"],
+    { timeoutMs: PROBE_TIMEOUT_MS }
+  )
+  await rm(path, { recursive: true, force: true })
+}
+
 /**
- * Move the folder aside in one step, so a build that starts now finds no cache instead
- * of half of one. A rename cannot leave the volume, and freeing another volume would not
- * help. The next sweep finishes a removal that was interrupted.
+ * Move it aside in one step, so a build that starts now finds no cache instead of half
+ * of one. A rename cannot leave the volume, and freeing another volume would not help.
+ * The next sweep finishes a removal that was interrupted.
  */
 export async function discard(path: string, holding: string): Promise<void> {
   await mkdir(holding, { recursive: true })
@@ -317,5 +372,5 @@ export async function discard(path: string, holding: string): Promise<void> {
   await rename(path, moved)
   // Otherwise this removal would make the rest of the leftover look recently used.
   await utimes(parent, atime, mtime).catch(() => {})
-  await rm(moved, { recursive: true, force: true })
+  await erase(moved)
 }

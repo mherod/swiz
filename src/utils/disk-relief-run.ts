@@ -2,11 +2,11 @@
  * The background half of automatic disk relief. `disk-relief.ts` starts it detached with
  * the blocked project as its only argument, and its output becomes the relief log.
  */
-import { realpath, rm } from "node:fs/promises"
+import { realpath } from "node:fs/promises"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { getFreeDiskBytes, MIN_FREE_DISK_BYTES } from "./disk-space.ts"
-import { discard, liveSweepScope, type SweepScope, sweepTargets } from "./disk-sweep.ts"
+import { discard, erase, liveSweepScope, type SweepScope, sweepTargets } from "./disk-sweep.ts"
 import { formatBytes } from "./format.ts"
 import { spawnWithTimeout } from "./process-utils.ts"
 
@@ -106,8 +106,10 @@ async function runMole(home: string, paths: string[], log: RunRuntime["log"]): P
 
 async function sweep(runtime: RunRuntime, done: () => Promise<boolean>): Promise<void> {
   const holding = join(runtime.home, ".swiz/disk-relief-discard")
-  // Finish a removal that an earlier run did not.
-  await rm(holding, { recursive: true, force: true })
+  // One stubborn file must not stop every later run.
+  await erase(holding).catch((error) =>
+    runtime.log(`Could not finish an earlier removal: ${error}`)
+  )
   for await (const { path, bytes } of sweepTargets(runtime.scope)) {
     try {
       await discard(path, holding)

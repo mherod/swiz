@@ -130,8 +130,22 @@ describe("a relief run", () => {
     const { home, runtime } = await fixture()
     const abandoned = join(home, ".swiz/disk-relief-discard/abandoned")
     await Bun.write(join(abandoned, "data"), "x")
+    // A plain removal fails on this, and every later run would fail with it.
+    await chmod(abandoned, 0o555)
     await relieveDisk(runtime)
     expect(await Bun.file(join(abandoned, "data")).exists()).toBe(false)
+  })
+
+  test("still sweeps when an earlier removal cannot be finished", async () => {
+    const { home, runtime, log, remaining } = await fixture({ leftovers: ["one"] })
+    const swiz = join(home, ".swiz")
+    await Bun.write(join(swiz, "disk-relief-discard/abandoned/data"), "x")
+    // The holding folder empties but cannot itself be removed.
+    await chmod(swiz, 0o555)
+    await relieveDisk(runtime)
+    await chmod(swiz, 0o755)
+    expect(log[0]).toContain("Could not finish an earlier removal")
+    expect(await remaining()).toEqual([])
   })
 
   test.each([

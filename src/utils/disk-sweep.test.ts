@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test"
-import { lstat, lutimes, mkdir, readdir, realpath, symlink } from "node:fs/promises"
+import { chmod, lstat, lutimes, mkdir, readdir, realpath, symlink, utimes } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { describeDiskRelief } from "../commands/doctor/disk.ts"
 import { discard, parseUsage, type SweepScope, sweepTargets, type Usage } from "./disk-sweep.ts"
@@ -12,12 +12,17 @@ const HOUR = 3_600_000
 const KB = 1024
 const IDLE: Usage = { open: [], serving: [], vitest: false }
 
+/** Nothing can backdate the time a file arrived, so this drops that one check. */
+let ignoreArrival = false
+
 // Report each kilobyte as a megabyte, so that a fixture can pass the 50 MB minimum
 // without filling the disk that this feature protects.
 const spawnReal = processUtils.spawnWithTimeout
 beforeAll(() => {
   spyOn(processUtils, "spawnWithTimeout").mockImplementation(async (cmd, options) => {
-    const result = await spawnReal(cmd, options)
+    const arrival = cmd.indexOf("-cmin")
+    const skip = ignoreArrival && arrival > 0
+    const result = await spawnReal(skip ? cmd.toSpliced(arrival - 1, 3) : cmd, options)
     if (!cmd[0]?.endsWith("/du")) return result
     const stdout = result.stdout.replace(/^\d+/gm, (kb) => String(Number(kb) * KB))
     return { ...result, stdout }
@@ -69,7 +74,117 @@ async function checkout(path: string): Promise<void> {
   await age(join(path, "apps/web/.next"), 24)
 }
 
-describe("temp leftovers", () => {
+describe("whole temp leftovers", () => {
+  beforeAll(() => {
+    ignoreArrival = true
+  })
+  afterAll(() => {
+    ignoreArrival = false
+  })
+
+  /** One old leftover that holds a cache and a file nobody could recreate. */
+  async function old(usage?: (root: string) => Usage | null) {
+    const result = await fixture(usage)
+    await write(result.temp, { "old/model.blend": 64, "old/node_modules/a.js": 64 })
+    await age(result.temp, 7)
+    return result
+  }
+
+  test("go after six hours, loose files included, each listed once", async () => {
+    const { temp, targets } = await old()
+    await write(temp, { "dump.log": 200, "small.log": 1 })
+    await age(temp, 7)
+    expect(await targets()).toEqual(["temp/dump.log", "temp/old"])
+    await age(temp, 5)
+    expect(await targets()).toEqual([])
+  })
+
+  test("come before project caches, whatever their size", async () => {
+    const { root, scope, targets } = await old()
+    await checkout(join(root, "work/one"))
+    await write(root, { "work/one/apps/web/.next/big.js": 900 })
+    await age(join(root, "work/one/apps/web/.next"), 24)
+    scope.cwd = join(root, "work/one")
+    expect(await targets()).toEqual(["temp/old", "work/one/apps/web/.next"])
+  })
+
+  test.each([
+    "checkout/.git/HEAD",
+    "mirror.git/HEAD",
+    "Pixel_9.avd/userdata",
+    "disk.img",
+    "colima/diffdisk",
+  ])("lose only their caches when they hold %s", async (file) => {
+    const { temp, targets } = await old()
+    await write(temp, { [`old/${file}`]: 1 })
+    await age(temp, 7)
+    expect(await targets()).toEqual(["temp/old/node_modules"])
+  })
+
+  test("stay whole after a recent read", async () => {
+    const { temp, targets } = await old()
+    const file = join(temp, "old/model.blend")
+    await utimes(file, new Date(), (await lstat(file)).mtime)
+    // Only the cache can go, because it needs no protection from this.
+    expect(await targets()).toEqual(["temp/old/node_modules"])
+  })
+
+  test("stay whole when they arrived recently with old dates", async () => {
+    const { targets } = await old()
+    ignoreArrival = false
+    const kept = await targets()
+    ignoreArrival = true
+    expect(kept).toEqual(["temp/old/node_modules"])
+    expect(await targets()).toEqual(["temp/old"])
+  })
+
+  test("stay whole when they hold a pipe", async () => {
+    const { temp, targets } = await old()
+    await spawnReal(["mkfifo", join(temp, "old/control")])
+    await age(join(temp, "old"), 7)
+    expect(await targets()).toEqual(["temp/old/node_modules"])
+  })
+
+  test.each([
+    [
+      "one of their files is open",
+      (root: string) => ({ ...IDLE, open: [join(root, "temp/old/x")] }),
+    ],
+    ["open files cannot be listed", () => null],
+  ])("stay when %s", async (_, usage) => {
+    const { targets } = await old(usage)
+    expect(await targets()).toEqual([])
+  })
+
+  test("never include a folder that macOS manages", async () => {
+    const { temp, targets } = await old()
+    await write(temp, { "com.apple.CloudDocs/upload": 200, "TemporaryItems/part": 200 })
+    await age(temp, 7)
+    expect(await targets()).toEqual(["temp/old"])
+  })
+
+  test("are judged one Claude session at a time", async () => {
+    const { temp, targets } = await fixture()
+    await write(temp, {
+      "claude-501/s/old/scratchpad/model.glb": 200,
+      "claude-501/s/live/scratchpad/model.glb": 200,
+    })
+    await age(temp, 7)
+    await write(temp, { "claude-501/s/live/scratchpad/notes.md": 1 })
+    expect(await targets()).toEqual(["temp/claude-501/s/old"])
+  })
+
+  test("never follow a link out of the temp folder", async () => {
+    const { root, temp, targets } = await old()
+    await write(root, { "real/video.mov": 200 })
+    await symlink(join(root, "real"), join(temp, "folder"))
+    await symlink(join(root, "real/video.mov"), join(temp, "file"))
+    await age(join(root, "real"), 7)
+    expect(await targets()).toEqual(["temp/old"])
+  })
+})
+
+describe("caches in temp leftovers that stay", () => {
   test("offers only the folders that tools recreate, largest first", async () => {
     const { temp, targets } = await fixture()
     await write(temp, {
@@ -99,13 +214,13 @@ describe("temp leftovers", () => {
     expect(await targets()).toEqual(["temp/old/app/node_modules"])
   })
 
-  test("keeps everything in a leftover that changed in the last 12 hours", async () => {
+  test("keeps everything in a leftover that changed in the last six hours", async () => {
     const { temp, targets } = await fixture()
     await write(temp, { "old/node_modules/a.js": 64, "old/notes.md": 1 })
-    await age(join(temp, "old"), 13)
+    await age(join(temp, "old"), 7)
     expect(await targets()).toHaveLength(1)
     // The cache itself is still old.
-    await age(join(temp, "old/notes.md"), 11)
+    await age(join(temp, "old/notes.md"), 5)
     expect(await targets()).toEqual([])
   })
 
@@ -203,6 +318,16 @@ describe("project caches", () => {
     await age(join(root, "elsewhere/tree/.next"), 24)
     scope.cwd = main
     expect(await targets()).toContain("elsewhere/tree/.next")
+  })
+
+  test("wait longer than temp leftovers", async () => {
+    const { root, scope, targets } = await fixture()
+    await checkout(join(root, "work/one"))
+    scope.cwd = join(root, "work/one")
+    await age(join(root, "work/one/apps/web/.next"), 11)
+    expect(await targets()).toEqual([])
+    await age(join(root, "work/one/apps/web/.next"), 13)
+    expect(await targets()).toEqual(["work/one/apps/web/.next"])
   })
 
   test("keeps a cache that Git does not ignore or that holds a tracked file", async () => {
@@ -309,6 +434,16 @@ describe("removal", () => {
     expect(await Bun.file(join(temp, "old/notes.md")).exists()).toBe(true)
     // The second folder is still reachable, because the first removal left no trace.
     expect(await targets()).toHaveLength(1)
+  })
+
+  test("handles loose files and write-protected folders", async () => {
+    const { root, temp } = await fixture()
+    await write(temp, { "dump.log": 1, "go/pkg/mod/a.go": 1 })
+    await chmod(join(temp, "go/pkg/mod"), 0o555)
+    const holding = join(root, "holding")
+    for (const name of ["dump.log", "go"]) await discard(join(temp, name), holding)
+    expect(await readdir(temp)).toEqual([])
+    expect(await readdir(holding)).toEqual([])
   })
 })
 

@@ -729,14 +729,14 @@ On macOS, if free pages alone fall short, Swiz estimates available RAM from free
 
 On macOS, a low disk denial also starts cleanup, so unattended agents can recover. If the home volume is short, Swiz frees space in the background and tells the agent to wait and retry. The command stays blocked until 5 GiB is free. All agents share one cleanup, and a new one starts no sooner than 30 minutes after the last.
 
-Cleanup permanently deletes folders that tools can recreate. It works through these steps in order, takes the largest folder first in each, and stops once 10 GiB is free:
+Cleanup permanently deletes old temp files and folders that tools can recreate. It works through these steps in order, takes the largest item first in each, and stops once 10 GiB is free:
 
-1. In folders left in `/tmp` and your macOS temp folder: `node_modules`, `.next`, `.turbo/cache`, `.vitest-cache`, package manager stores, `Library/Caches` and the Metro and Node compile caches. Everything else in a leftover stays, including reports and scripts. Each Claude session's folder counts as its own leftover.
-2. In the blocked project, its worktrees and the Git checkouts beside it: `.next`, `.turbo/cache`, `node_modules/.cache` and `node_modules/.vitest-cache`, at the top level and in `apps/*` and `packages/*`. Git must ignore the folder.
+1. Anything in `/tmp` and your macOS temp folder that nothing has added, changed or read for 6 hours. **This includes work you or an agent left there, so commit anything worth keeping.** Each Claude session's folder counts as one item, even if that session is still open. An item stays if it contains a Git repository, a virtual machine disk, a socket or a pipe. Folders that macOS manages also stay. Items that stay can still lose `node_modules`, `.next`, `.turbo/cache`, `.vitest-cache`, package manager stores, `Library/Caches` and the Metro and Node compile caches once nothing in them has changed for 6 hours.
+2. In the blocked project, its worktrees and the Git checkouts beside it: `.next`, `.turbo/cache`, `node_modules/.cache` and `node_modules/.vitest-cache`, at the top level and in `apps/*` and `packages/*`. Git must ignore the folder, and nothing in it may have changed for 12 hours.
 3. The Vitest and Node compile caches that the first two steps left because they are in daily use. Neither tool removes its old entries, so these only grow. The next run is slower while it fills them again. Vitest's stays while any Vitest process is running.
 4. If there is still less than 10 GiB free, `mo clean`. Swiz runs only a Homebrew install of [Mole](https://mole.fit) whose source still supports the settings that keep Trash, simulator devices and Claude VM bundles.
 
-The first three steps skip anything under 50 MB or open in a process, and any folder that contains a Git checkout or a virtual machine disk. If Swiz cannot list open files, it skips all three. The first two also skip anything changed in the last 12 hours, and every cache in a checkout where a Node, Bun or Deno server is running.
+The first three steps skip anything under 50 MB or open in a process, and never delete a Git repository or a virtual machine disk. If Swiz cannot list open files, it skips all three. The first two also skip anything in a folder where a Node, Bun or Deno server is running.
 
 Run `swiz doctor disk` to see what the first three steps would remove now. It deletes nothing and works while other commands are blocked. State and output are in `~/.swiz/disk-relief.json` and `~/.swiz/disk-relief.log`. Disabling `pretooluse-low-disk-space.ts` disables cleanup too. A low RAM denial never starts it, and neither do this repository's Git hooks.
 
