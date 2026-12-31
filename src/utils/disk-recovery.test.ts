@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test"
+import { getDaemonPort } from "../commands/daemon/daemon-admin.ts"
 import { commandDirectories, isDiskRecoveryCommand } from "./disk-recovery.ts"
 
 describe("disk recovery at low space", () => {
   const emptyTrash = `osascript -e 'tell application "Finder" to empty trash'`
+  const port = getDaemonPort()
+  const memory = `http://localhost:${port}/memory`
 
   test.each([
     emptyTrash,
@@ -43,6 +46,14 @@ describe("disk recovery at low space", () => {
     "du -sh dist 2>/dev/null; df -k .",
     "du -sh . 2>&1|sort -hr",
     'ps -axo pid,etime,comm | rg "/(go|gopls)$" | head -20',
+    "top -l 1",
+    "/usr/bin/top -o mem -l 1 -n 10 | head -20",
+    "pgrep -f 'bun test|tsc|next build'",
+    `curl -fsS http://127.0.0.1:${port}/health`,
+    `/usr/bin/curl --silent --show-error '${memory}'`,
+    `curl -X GET ${memory}`,
+    `curl -sS --get ${memory}`,
+    `curl -XGET ${memory}`,
     "swiz settings show --project | rg trunk",
     "swiz doctor disk",
     "swiz doctor disk --fix",
@@ -100,6 +111,32 @@ describe("disk recovery at low space", () => {
     "swiz settings set global disabled",
     "rg --pre=./build.sh pattern",
     "sort --compress-program=./build",
+    "top",
+    "top -o mem -n 1",
+    "top -l 0",
+    "top -l 2",
+    "top -l 1 -l 0",
+    "top -o -l 1",
+    "top -l 1 -stats -l0",
+    "top -l 1 > report",
+    "pgrep -f 'bun test' | bun test",
+    'pgrep -fl "$(bun run build)"',
+    `curl -o snapshot.json ${memory}`,
+    `curl ${memory} --output=snapshot.json`,
+    `curl -sO ${memory}`,
+    `curl -s ${memory} > snapshot.json`,
+    `curl -L ${memory}`,
+    `curl -X POST ${memory}`,
+    `curl -XGET -oout.json ${memory}`,
+    `curl --data query ${memory}`,
+    `curl -K config ${memory}`,
+    `curl ${memory} http://example.com`,
+    `curl http://localhost:${port}@example.com/memory`,
+    `curl http://localhost.example.com:${port}/health`,
+    `curl http://localhost:${port + 1}/memory`,
+    `curl http://localhost:${port}/metrics`,
+    `curl ${memory}?extra=1`,
+    `curl ${memory} && bun run lint`,
     "du -sh . > /tmp/huge.log",
     "env PATH=./custom-bin df",
     "sleep 25 && bun run build",

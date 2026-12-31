@@ -1,4 +1,5 @@
 import { basename, resolve } from "node:path"
+import { getDaemonPort } from "../commands/daemon/daemon-admin.ts"
 import { isHookDetailId } from "../dispatch/dispatch-id.ts"
 import {
   isReadOnlyInspectionCommand,
@@ -37,6 +38,7 @@ const INSPECTION = new Set([
   "uniq",
   "tr",
   "ps",
+  "pgrep",
   "lsof",
   // A blocked agent needs a way to wait while cleanup or another process finishes.
   "sleep",
@@ -149,7 +151,53 @@ function printsLineRange(tokens: string[]): boolean {
   )
 }
 
+const TOP_DISPLAY_OPTIONS = new Set(["-o", "-O", "-n", "-stats", "-pid", "-user"])
+
+/** Parse option pairs so a display argument cannot masquerade as the sample limit. */
+function isSingleTopSample(tokens: string[]): boolean {
+  let limited = false
+  for (let i = 1; i < tokens.length; i += 2) {
+    const option = tokens[i]!
+    const value = tokens[i + 1]
+    if (option === "-l") {
+      if (limited || value !== "1") return false
+      limited = true
+    } else if (!TOP_DISPLAY_OPTIONS.has(option) || !value || !/^[\w,+]+$/.test(value)) {
+      return false
+    }
+  }
+  return limited
+}
+
+const DAEMON_SNAPSHOT = /^http:\/\/(?:localhost|127\.0\.0\.1):(\d+)\/(?:memory|health)$/
+const CURL_GET_FLAGS = new Set([
+  "--fail",
+  "--silent",
+  "--show-error",
+  "--get",
+  "-XGET",
+  "--request=GET",
+])
+
+/** One local GET to stdout. Only permit flags that leave the transfer unchanged. */
+function isDaemonSnapshot(tokens: string[]): boolean {
+  let found = false
+  for (let i = 1; i < tokens.length; i++) {
+    const arg = tokens[i]!
+    if (/^-[fsSG]+$/.test(arg) || CURL_GET_FLAGS.has(arg)) continue
+    if (arg === "-X" || arg === "--request") {
+      if (tokens[++i] !== "GET") return false
+      continue
+    }
+    if (found || DAEMON_SNAPSHOT.exec(arg)?.[1] !== String(getDaemonPort())) return false
+    found = true
+  }
+  return found
+}
+
 function inspectionAllowed(bin: string, tokens: string[], segment: string): boolean {
+  if (bin === "top") return isSingleTopSample(tokens)
+  if (bin === "curl") return isDaemonSnapshot(tokens)
   if (bin === "sort") return tokens.slice(1).every((arg) => /^-[hnrbuVf]+$/.test(arg))
   if (bin === "sed") return printsLineRange(tokens)
   if (["bat", "less", "more"].includes(bin)) return false

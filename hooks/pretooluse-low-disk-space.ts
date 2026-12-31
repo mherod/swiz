@@ -1100,6 +1100,11 @@ async function diskShortageMessage(
   }
   const match = command ? findDiskHeavyCommand(command) : null
   const review: string[] = await worktreeInspection(dir, concise).catch(() => [])
+  if (process.platform === "darwin") {
+    review.unshift(
+      "Check swap with `sysctl vm.swapusage`. macOS reclaims it as memory pressure falls."
+    )
+  }
   if (EMPTY_TRASH_ADVICE) review.push(EMPTY_TRASH_ADVICE)
   if (concise) {
     const target = match?.category ?? "command"

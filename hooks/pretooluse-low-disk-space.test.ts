@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
+import { getDaemonPort } from "../src/commands/daemon/daemon-admin.ts"
 import { spawnWithTimeout } from "../src/utils/process-utils.ts"
 import { runBashHook, useTempDir } from "../src/utils/test-utils.ts"
 import {
@@ -379,7 +380,7 @@ describe("pretooluse-low-disk-space", () => {
   })
 
   describe("evaluateLowDiskSpace — minimum and recovery access", () => {
-    test.each(["codex", "claude"])("shows usable macOS Trash advice for %s", async (agent) => {
+    test.each(["codex", "claude"])("shows macOS recovery advice for %s", async (agent) => {
       const input = { ...shellInput("bun run build"), _agent: agent }
       const result = await evaluateLowDiskSpace(
         input,
@@ -389,11 +390,20 @@ describe("pretooluse-low-disk-space", () => {
       const reason =
         "hookSpecificOutput" in result ? result.hookSpecificOutput?.permissionDecisionReason : ""
       expect(reason).toContain("df -h")
+      expect(reason?.includes("sysctl vm.swapusage")).toBe(process.platform === "darwin")
       expect(reason?.includes(emptyTrash)).toBe(process.platform === "darwin")
       if (process.platform === "darwin") {
         expect(reason).toContain("permanently")
         expect(reason).toContain("explicit approval")
       }
+    })
+
+    test.each([
+      "top -l 1 -o mem -n 14 -stats pid,mem,cmprs,command",
+      "pgrep -fl 'next|vitest|tsc|blender|playwright|bun test' | cut -c1-170",
+      `curl -s http://localhost:${getDaemonPort()}/memory`,
+    ])("allows %s to diagnose low disk space", async (command) => {
+      expect(await evaluateWithDisk(command, LOW_DISK_BYTES)).toEqual({})
     })
 
     test("allows only the recovery action in a Codex command at zero disk and RAM", async () => {
@@ -502,6 +512,8 @@ describe("pretooluse-low-disk-space", () => {
       'pnpm run "$TARGET"',
       'sh -c "$COMMAND"',
       "df -h && pnpm run verify",
+      "pgrep -fl 'bun test' && bun test",
+      "top -l 1 | tsc --noEmit",
       'echo "$(tsc)"',
       "build-tool --help",
       "node -e 'cp.spawn(task, args)'",
