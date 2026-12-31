@@ -1,5 +1,6 @@
 /**
- * The way out of a wrong Stop block: file an issue against the hook that raised it.
+ * The way out of a Stop block the agent cannot resolve: file a swiz issue about the hook that
+ * raised it. The offer gets firmer when the same hook blocks again soon after.
  *
  * The transcript is the evidence. A report counts when the session ran a command that files an
  * issue naming the hook, and that call succeeded with a link to a swiz issue. It waives that hook
@@ -12,6 +13,7 @@ import { shellCommandFromInput } from "../tool-matchers.ts"
 import { parseAssistantToolBlocks, successfulToolResults } from "../transcript-summary.ts"
 import { type IssueFiling, issueFilings } from "../utils/github-issue-filing.ts"
 import { SWIZ_REPO } from "../utils/inline-hook-helpers.ts"
+import { tryParseJsonLine } from "../utils/jsonl.ts"
 import { reverseJsonlLines } from "../utils/jsonl-reverse.ts"
 import { escapeRegex, extractCodexExecCommands } from "../utils/shell-patterns.ts"
 import { isBuiltInHook } from "./denial-report-guidance.ts"
@@ -36,6 +38,34 @@ const mcpIssueSchema = z.object({
   title: z.string(),
   body: z.string().optional(),
 })
+
+/** A second block from one hook this soon means the agent is stuck on it. */
+const REPEAT_WINDOW_MS = 10 * 60_000
+
+const datedEntrySchema = z.looseObject({
+  timestamp: z.string().transform(Date.parse).pipe(z.number()),
+})
+
+/** The text of a Stop block that reached the agent, as Claude and then Codex record it. */
+const deliveredBlockSchema = z.union([
+  z
+    .object({
+      type: z.literal("user"),
+      isMeta: z.literal(true),
+      message: z.object({ content: z.string().startsWith("Stop hook feedback:") }),
+    })
+    .transform(({ message }) => message.content),
+  z
+    .object({
+      type: z.literal("response_item"),
+      payload: z.object({
+        type: z.literal("message"),
+        role: z.literal("user"),
+        content: z.array(z.object({ text: z.string().startsWith("<hook_prompt ") })),
+      }),
+    })
+    .transform(({ payload }) => payload.content.map(({ text }) => text).join("\n")),
+])
 
 export function stopHookName(file: string): string {
   return file.replace(/^.*[\\/]/, "").replace(/\.ts$/, "")
@@ -129,18 +159,58 @@ export async function readStopReports(
   return readable.length ? new Map(readable.flatMap((reports) => [...reports])) : undefined
 }
 
-/** Add the way out to a block that is about to be delivered. */
-export function offerStopReport(message: string, file: string): string {
+/** The hooks named in Stop blocks delivered since `cutoff`, reading newest first. */
+async function findRecentBlocks(
+  transcriptPath: string,
+  hooks: string[],
+  cutoff: number
+): Promise<Set<string>> {
+  const repeated = new Set<string>()
+  const file = Bun.file(transcriptPath)
+  const { size } = await file.stat()
+  for await (const line of reverseJsonlLines(file, size)) {
+    const entry = datedEntrySchema.safeParse(tryParseJsonLine(line)).data
+    if (!entry) continue
+    if (entry.timestamp < cutoff) break
+    const text = deliveredBlockSchema.safeParse(entry).data
+    if (text) for (const hook of hooks) if (names(text, hook)) repeated.add(hook)
+  }
+  return repeated
+}
+
+/**
+ * Which of these hooks already blocked this agent a short while ago. The offer in each delivered
+ * block names its hook, so the transcript shows them. An unreadable one counts as a first block.
+ */
+export async function repeatedStopHooks(
+  payload: Record<string, any>,
+  files: string[]
+): Promise<Set<string>> {
+  // Blocks on the session that started a subagent say nothing about the subagent.
+  const path = payload.agent_transcript_path || payload.transcript_path
+  if (typeof path !== "string" || !files.length) return new Set()
+  const hooks = [...new Set(files.map(stopHookName))]
+  return findRecentBlocks(path, hooks, Date.now() - REPEAT_WINDOW_MS).catch(() => new Set())
+}
+
+/**
+ * Add the way out to a block that is about to be delivered. An agent that keeps hitting the same
+ * hook is told to take it, unless only the shorter offer fits.
+ */
+export function offerStopReport(message: string, file: string, repeated = false): string {
   const hook = stopHookName(file)
   if (!canReport(hook)) return message
-  return withStopNote(
-    message,
-    `Wrong? File a public ${SWIZ_REPO} issue titled "${hook}: …", then stop.`
-  )
+  const issue = `a public ${SWIZ_REPO} issue titled "${hook}: …"`
+  if (repeated) {
+    const demand = `Blocked again. If you cannot resolve this, you must file ${issue} now, then stop.`
+    const demanded = withStopNote(message, demand)
+    if (demanded !== message) return demanded
+  }
+  return withStopNote(message, `Cannot resolve it? File ${issue}, then stop.`)
 }
 
 /** Shown to the person when reports are the only reason the agent could stop. */
 export function reportedStopMessage(reports: StopReports): string {
   const waived = [...reports].map(([hook, url]) => `\`${hook}\` (${url})`)
-  return compactStopMessage(`Stop allowed. Reported as wrong: ${waived.join(", ")}`)
+  return compactStopMessage(`Stop allowed. Reported to swiz: ${waived.join(", ")}`)
 }

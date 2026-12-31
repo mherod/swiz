@@ -72,7 +72,102 @@ async function stop(transcript: string[] | null, options: StopOptions = {}) {
 
 const PROMPT = line({ type: "user", message: { content: "Please finish the work." } })
 
-describe("escaping a wrong Stop block", () => {
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+
+/** A Stop block that reached Claude. */
+const claudeBlock = (reason: string, minutes = 1) =>
+  line({
+    type: "user",
+    isMeta: true,
+    message: { role: "user", content: `Stop hook feedback:\n${reason}` },
+    timestamp: minutesAgo(minutes),
+  })
+
+/** A Stop block that reached Codex, which escapes the text as XML. */
+const codexBlock = (reason: string, minutes = 1) =>
+  line({
+    timestamp: minutesAgo(minutes),
+    type: "response_item",
+    payload: {
+      type: "message",
+      role: "user",
+      content: [
+        {
+          type: "input_text",
+          text: `<hook_prompt hook_run_id="run-1">${reason.replaceAll('"', "&quot;")}</hook_prompt>`,
+        },
+      ],
+    },
+  })
+
+describe("hitting the same Stop block again", () => {
+  const DEMAND = `Blocked again. If you cannot resolve this, you must file a public mherod/swiz ${OFFER} now, then stop.`
+
+  test("insists on the swiz issue while the agent stays stuck, and accepts it", async () => {
+    const first = (await stop([PROMPT])).reason as string
+    expect(first).not.toContain("Blocked again.")
+    const second = (await stop([PROMPT, claudeBlock(first, 2)])).reason as string
+    expect(second).toBe(`${BLOCK.reason} ${DEMAND}`)
+    expect(fitsStopMessage(second)).toBe(true)
+
+    const stuck = [PROMPT, claudeBlock(first, 2), claudeBlock(second)]
+    const third = await stop(stuck)
+    expect(third.decision).toBe("block")
+    expect(third.reason).toBe(second)
+    expect((await stop([...stuck, ...bash(FILE_ISSUE)])).decision).toBeUndefined()
+  })
+
+  test("insists in Codex too", async () => {
+    const first = (await stop([PROMPT], { agentId: "codex" })).reason as string
+    const second = await stop([PROMPT, codexBlock(first)], { agentId: "codex" })
+    const wire = parseValidatedAgentDispatchWireJson(second, "stop", "Stop", "codex")
+    expect(wire.reason).toBe(`${BLOCK.reason} ${DEMAND}`)
+  })
+
+  test("judges a subagent by its own blocks", async () => {
+    const first = (await stop([PROMPT])).reason as string
+    const own = join(await create(), "agent.jsonl")
+    const payload = { agent_transcript_path: own }
+    await Bun.write(own, PROMPT)
+    expect((await stop([claudeBlock(first)], { payload })).reason).toBe(first)
+    await Bun.write(own, claudeBlock(first))
+    expect((await stop([PROMPT], { payload })).reason).toContain(DEMAND)
+  })
+
+  const blockBy = (hook: string) => `Something is wrong.\nFix it. File an issue titled "${hook}: …"`
+  const cases: Array<[string, string[]]> = [
+    ["a block from much earlier", [claudeBlock(blockBy(HOOK), 11)]],
+    ["a block from another hook", [claudeBlock(blockBy("stop-quality-checks"))]],
+    ["a block from a longer hook name", [claudeBlock(blockBy(`${HOOK}-extra`))]],
+    ["a pasted block", [claudeBlock(blockBy(HOOK)).replace('"isMeta":true,', "")]],
+    [
+      "a command that printed a block",
+      bash("cat notes", `Stop hook feedback:\n${blockBy(HOOK)}`).map((entry) =>
+        line({ ...JSON.parse(entry), timestamp: minutesAgo(1) })
+      ),
+    ],
+  ]
+  test.each(cases)("keeps the ordinary offer after %s", async (_name, transcript) => {
+    const { reason } = await stop([PROMPT, ...transcript])
+    expect(reason).toContain(`Cannot resolve it? File a public mherod/swiz ${OFFER}`)
+  })
+
+  test("never demands an issue for a security block", async () => {
+    const hook = "stop-secret-scanner"
+    const { reason } = await stop([claudeBlock(blockBy(hook))], { hooks: { [hook]: BLOCK } })
+    expect(reason).not.toContain("mherod/swiz")
+  })
+
+  test("falls back to the shorter offer when the demand does not fit", async () => {
+    const action = `Run ${"a-long-command ".repeat(7)}now.`
+    const hooks = { [HOOK]: { decision: "block", reason: `${"cause ".repeat(20)}\n${action}` } }
+    const { reason } = await stop([claudeBlock(blockBy(HOOK))], { hooks })
+    expect(reason).toContain(`${action} Cannot resolve it?`)
+    expect(fitsStopMessage(reason)).toBe(true)
+  })
+})
+
+describe("escaping a Stop block", () => {
   test("a block says how to report the hook that raised it, and still blocks", async () => {
     const response = await stop([PROMPT])
     expect(response.decision).toBe("block")
@@ -85,7 +180,7 @@ describe("escaping a wrong Stop block", () => {
   test("a recorded filing lets the agent stop and shows the issue", async () => {
     const response = await stop([PROMPT, ...bash(FILE_ISSUE)])
     expect(response.decision).toBeUndefined()
-    expect(response.reason).toBe(`Stop allowed. Reported as wrong: \`${HOOK}\` (${URL})`)
+    expect(response.reason).toBe(`Stop allowed. Reported to swiz: \`${HOOK}\` (${URL})`)
     expect(response.systemMessage).toBe(response.reason)
     const [execution] = response.hookExecutions
     expect(execution.status).toBe("allow-with-reason")
@@ -237,7 +332,7 @@ describe("a block that needs a person", () => {
   test("keeps its instruction beside the offer, and can be reported", async () => {
     const blocked = await stop([PROMPT], { hooks })
     expect(blocked.resolution).toBe("human-required")
-    expect(blocked.reason).toStartWith(`PR #9 needs review.\n${instruction} Wrong?`)
+    expect(blocked.reason).toStartWith(`PR #9 needs review.\n${instruction} Cannot resolve it?`)
     const report = bash(FILE_ISSUE.replace(HOOK, "stop-pr-changes-requested"))
     const allowed = await stop(report, { hooks })
     expect(allowed.decision).toBeUndefined()
@@ -274,6 +369,9 @@ describe("the task check outside a repository", () => {
     expect(blocked.decision).toBe("block")
     expect(blocked.reason).toContain("Ship the fix")
     expect(blocked.reason).toContain(`"${hook}: …"`)
+    expect(blocked.reason).not.toContain("Blocked again.")
+    const again = await stopOutsideRepository([PROMPT, claudeBlock(blocked.reason)])
+    expect(again.reason).toContain("Blocked again. If you cannot resolve this, you must file")
     const allowed = await stopOutsideRepository(bash(FILE_ISSUE.replace(HOOK, hook)))
     expect(allowed.decision).toBeUndefined()
     expect(allowed.reason).toContain(URL)
@@ -287,7 +385,7 @@ describe("fitting the offer into a Stop message", () => {
   test("shortens a long cause but never the instruction", async () => {
     const action = "Commit only the changes confirmed as yours."
     const reason = await offered(`${"cause ".repeat(45)}\n${action}`)
-    expect(reason).toContain(`…\n${action} Wrong?`)
+    expect(reason).toContain(`…\n${action} Cannot resolve it?`)
     expect(fitsStopMessage(reason)).toBe(true)
   })
 

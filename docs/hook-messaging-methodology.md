@@ -177,9 +177,11 @@ Dispatch adds a short note after the footer of each delivered PreToolUse denial 
 
 The note is left off denials downgraded to advice, denials from plugin or project hooks, and low battery and low disk space checks made before dispatch. Stop blocks have their own version, below.
 
-### Escaping a wrong Stop block
+### Escaping a Stop block
 
-A Stop block from a built-in hook ends with a short offer: `Wrong? File a public mherod/swiz issue titled "<hook>: …", then stop.` Once the session has filed that issue, the hook no longer blocks it (`src/dispatch/stop-issue-reports.ts`).
+Filing a swiz issue is the way out when the agent cannot resolve a Stop block, whether the block is wrong or the agent is stuck. A block from a built-in hook ends with a short offer: `Cannot resolve it? File a public mherod/swiz issue titled "<hook>: …", then stop.` Once the session has filed that issue, the hook no longer blocks it (`src/dispatch/stop-issue-reports.ts`).
+
+When the same hook already blocked the agent in the last 10 minutes, the offer becomes a demand: `Blocked again. If you cannot resolve this, you must file a public mherod/swiz issue titled "<hook>: …" now, then stop.` Earlier blocks are read from the transcript, where each one names its hook. If only the shorter offer fits, the block keeps that.
 
 - **Evidence:** the transcript must show a successful call that files an issue, names the hook in its title or inline body, and returns a `mherod/swiz` issue link. Failed calls, searches, comments, other repositories and quoted examples do not count.
 - **Commands:** `gh issue create` or `new`, `gh api` (REST or GraphQL), and the same through `swiz gh`, `bun run index.ts gh` or `github-delivery.sh gh`. `swiz cross-repo-issue` and the GitHub connector's issue tool also count. Add new forms to `src/utils/github-issue-filing.ts`.

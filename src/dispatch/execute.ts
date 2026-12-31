@@ -80,7 +80,12 @@ import { backfillPayloadDefaults } from "./payload-backfill.ts"
 import { normalizeAgentHookPayload } from "./payload-normalize.ts"
 import { sessionUsageKey } from "./session-usage-key.ts"
 import { injectProjectStateProvenance } from "./state-provenance.ts"
-import { offerStopReport, readStopReports, reportedStopMessage } from "./stop-issue-reports.ts"
+import {
+  offerStopReport,
+  readStopReports,
+  repeatedStopHooks,
+  reportedStopMessage,
+} from "./stop-issue-reports.ts"
 import {
   isStopLikeDispatchEvent,
   mergeLifecycleStopAdvisory,
@@ -937,7 +942,9 @@ async function taskStopResponse(ctx: DispatchContext, block: HookOutput): Promis
   const reports = await readStopReports(ctx.payload, ctx.agentId, [hook])
   if (reports?.size) return { systemMessage: reportedStopMessage(reports) }
   const reason = renderStopFinding(hook, block.reason ?? "")
-  return { ...block, reason: reports ? offerStopReport(reason, hook) : reason }
+  if (!reports) return { ...block, reason }
+  const repeated = await repeatedStopHooks(ctx.payload, [hook])
+  return { ...block, reason: offerStopReport(reason, hook, repeated.has(hook)) }
 }
 
 async function buildSkipResponse(ctx: DispatchContext): Promise<Record<string, any>> {

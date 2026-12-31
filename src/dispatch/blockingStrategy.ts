@@ -14,6 +14,7 @@ import type { EnrichedDispatchPayload } from "./execute.ts"
 import {
   offerStopReport,
   readStopReports,
+  repeatedStopHooks,
   reportedStopMessage,
   type StopReports,
   stopHookName,
@@ -335,11 +336,14 @@ function processSingleStopResult(
 function applyAggregatedBlockReasons(
   finalResponse: HookOutput,
   blockReasons: StopFinding[],
-  reports?: StopReports
+  reports?: StopReports,
+  repeated?: Set<string>
 ): void {
   const selected = selectStopAction(blockReasons)
   if (!selected) return
-  const reason = reports ? offerStopReport(selected.reason, selected.hook) : selected.reason
+  const reason = reports
+    ? offerStopReport(selected.reason, selected.hook, repeated?.has(selected.hook))
+    : selected.reason
   finalResponse.decision = "block"
   finalResponse.reason = reason
   finalResponse.systemMessage = reason
@@ -352,7 +356,8 @@ function applyAggregatedBlockReasons(
  * decision. All findings remain in execution diagnostics; the agent receives
  * one prioritized action and re-evaluates after completing it.
  *
- * `reports` waives the hooks this session has filed issues against.
+ * `reports` waives the hooks this session has filed issues against. `repeated` names the hooks
+ * that already blocked it a short while ago.
  *
  * Exported for unit tests.
  */
@@ -361,7 +366,7 @@ export function processAggregatedStopResults(
   executions: HookExecution[],
   finalResponse: HookOutput,
   _hookEventName: string,
-  reports?: StopReports
+  { reports, repeated }: { reports?: StopReports; repeated?: Set<string> } = {}
 ): void {
   const blockReasons: StopFinding[] = []
   const advisories: StopFinding[] = []
@@ -372,7 +377,7 @@ export function processAggregatedStopResults(
   }
 
   if (blockReasons.length) {
-    applyAggregatedBlockReasons(finalResponse, blockReasons, reports)
+    applyAggregatedBlockReasons(finalResponse, blockReasons, reports, repeated)
   } else if (reports?.size) {
     finalResponse.systemMessage = reportedStopMessage(reports)
   } else {
@@ -481,19 +486,18 @@ export class BlockingStrategy implements HookExecutionStrategy {
         collectionTimeoutMs: isStop ? STOP_COLLECTION_TIMEOUT_MS : undefined,
         processResults: async (results, executions) => {
           if (isStop) {
-            const blocking = results.filter(({ parsed }) => parsed && isBlock(parsed))
-            const reports = await readStopReports(
-              JSON.parse(ctx.enrichedPayloadStr),
-              ctx.agentId,
-              blocking.map(({ execution }) => execution.file)
-            )
-            processAggregatedStopResults(
-              results,
-              executions,
-              finalResponse,
-              ctx.hookEventName,
-              reports
-            )
+            const blocking = results
+              .filter(({ parsed }) => parsed && isBlock(parsed))
+              .map(({ execution }) => execution.file)
+            const payload = JSON.parse(ctx.enrichedPayloadStr)
+            const [reports, repeated] = await Promise.all([
+              readStopReports(payload, ctx.agentId, blocking),
+              repeatedStopHooks(payload, blocking),
+            ])
+            processAggregatedStopResults(results, executions, finalResponse, ctx.hookEventName, {
+              reports,
+              repeated,
+            })
           } else {
             processBlockingResults(
               results,
