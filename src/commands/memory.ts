@@ -12,7 +12,7 @@ import {
   USE_COMPACT_MEMORY_SKILL,
 } from "../memory-compaction-guidance.ts"
 import { exceedsMemoryThresholds } from "../memory-thresholds.ts"
-import { canonicalizePath, resolveProjectRoot } from "../project-identity.ts"
+import { canonicalizePath, isPathWithinRoot, resolveProjectRoot } from "../project-identity.ts"
 import { getProviderAdapter } from "../provider-adapters.ts"
 import {
   DEFAULT_MEMORY_LINE_THRESHOLD,
@@ -51,6 +51,8 @@ interface SourceCheckResult {
 
 interface ParsedMemoryArgs {
   strict: boolean
+  /** With `strict`, warn about oversized files outside the repository instead of failing. */
+  warnExternal: boolean
   view: boolean
   targetDir: string
   allAgents: boolean
@@ -209,6 +211,7 @@ function parseMemoryArgs(args: string[]): ParsedMemoryArgs {
   return {
     targetDir: resolve(dirArg ?? process.cwd()),
     strict: args.includes("--strict"),
+    warnExternal: args.includes("--warn-external"),
     view: args.includes("--view"),
     allAgents,
     explicitAgent: explicitAgents[0],
@@ -336,11 +339,23 @@ async function renderAgentSources(
   return exceededFiles
 }
 
+function formatExceededFiles(files: Array<SourceCheckResult & { agentName: string }>): string {
+  return files.map((f) => `  - ${f.agentName}: ${f.label} (${f.path})`).join("\n")
+}
+
+function warnExternalFiles(files: Array<SourceCheckResult & { agentName: string }>): void {
+  console.log(
+    `\n  ${YELLOW}Warning:${RESET} memory file(s) outside this repository exceed size thresholds:\n` +
+      `${formatExceededFiles(files)}\n` +
+      "  This does not fail the check. Their owner can shorten them separately."
+  )
+}
+
 function throwStrictError(
   exceededFiles: Array<SourceCheckResult & { agentName: string }>,
   projectThresholds: ReturnType<typeof resolveMemoryThresholds>
 ): never {
-  const fileList = exceededFiles.map((f) => `  - ${f.agentName}: ${f.label} (${f.path})`).join("\n")
+  const fileList = formatExceededFiles(exceededFiles)
   const compactAdvice = skillAdvice(
     COMPACT_MEMORY_SKILL_ID,
     `${USE_COMPACT_MEMORY_SKILL} to reduce each file below thresholds.`,
@@ -366,10 +381,14 @@ export const memoryCommand: Command = {
   name: "memory",
   description: "Show hierarchical rule/memory files for one or all agents",
   usage:
-    "swiz memory [--dir <path>] [--strict] [--view] [--all|--claude|--cursor|--gemini|--codex] | swiz memory migrate --manifest <path> [--source <directory> | --apply | --verify]",
+    "swiz memory [--dir <path>] [--strict [--warn-external]] [--view] [--all|--claude|--cursor|--gemini|--codex] | swiz memory migrate --manifest <path> [--source <directory> | --apply | --verify]",
   options: [
     { flags: "--dir, -d <path>", description: "Target project directory (default: cwd)" },
     { flags: "--strict", description: "Exit with error if any memory file exceeds its threshold" },
+    {
+      flags: "--warn-external",
+      description: "With --strict, only warn about oversized files outside the repository",
+    },
     { flags: "--view", description: "Print full content for each included memory file" },
     {
       flags: "--all",
@@ -390,13 +409,15 @@ export const memoryCommand: Command = {
       console.log(await runMemoryMigration(args.slice(1)))
       return
     }
-    const { targetDir, strict, view, allAgents, explicitAgent } = parseMemoryArgs(args)
+    const { targetDir, strict, warnExternal, view, allAgents, explicitAgent } =
+      parseMemoryArgs(args)
     const targetAgents = resolveTargetAgents(allAgents, explicitAgent)
     const showingAllAgents = targetAgents.length > 1
 
     printMemoryHeader(targetAgents, targetDir, showingAllAgents)
 
-    const projectSettings = await readProjectSettings(await resolveProjectRoot(targetDir))
+    const projectRoot = await resolveProjectRoot(targetDir)
+    const projectSettings = await readProjectSettings(projectRoot)
     const userSettings = await readSwizSettings({ strict: false })
     const thresholdSets = resolveThresholdSets(projectSettings, userSettings)
 
@@ -408,8 +429,13 @@ export const memoryCommand: Command = {
       thresholdSets
     )
 
-    if (strict && exceededFiles.length > 0) {
-      throwStrictError(exceededFiles, thresholdSets.project)
-    }
+    if (!strict) return
+    // A commit cannot fix a file it does not contain, such as the user's global rules.
+    const isBlocking = ({ path }: SourceCheckResult) =>
+      !warnExternal || isPathWithinRoot(canonicalizePath(path), projectRoot)
+    const external = exceededFiles.filter((file) => !isBlocking(file))
+    const blocking = exceededFiles.filter(isBlocking)
+    if (external.length > 0) warnExternalFiles(external)
+    if (blocking.length > 0) throwStrictError(blocking, thresholdSets.project)
   },
 }

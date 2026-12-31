@@ -23,7 +23,7 @@ import {
 } from "../src/memory-compaction-guidance.ts"
 import { getMemoryThresholdViolations } from "../src/memory-thresholds.ts"
 import { NODE_MODULES_DIR } from "../src/node-modules-path.ts"
-import { canonicalizePath } from "../src/project-identity.ts"
+import { canonicalizePath, isPathWithinRoot } from "../src/project-identity.ts"
 import { projectKeyFromCwd } from "../src/project-key.ts"
 import {
   guideInDirectory,
@@ -36,6 +36,7 @@ import { isGitRepoForHookPayload } from "../src/repository-capability.ts"
 import type { SwizHookOutput, SwizStopHook } from "../src/SwizHook.ts"
 import { runSwizHookAsMain } from "../src/SwizHook.ts"
 import { type StopHookInput, stopHookInputSchema } from "../src/schemas.ts"
+import { readSwizSettings } from "../src/settings.ts"
 import { skillAdvice } from "../src/skill-utils.ts"
 import { blockStopObj } from "../src/utils/hook-response.ts"
 import { cleanPeerBranch } from "../src/utils/session-branch-ownership.ts"
@@ -133,22 +134,29 @@ async function resolveFileStats(
 }
 
 /**
- * Memory files in the agent home that belong to this session: the global
- * guide, the global memory directory, and this project's auto-memory.
+ * `pretooluse-sandboxed-edits` denies the global guide and global memory unless
+ * the session runs inside `~/.claude`. Blocking stop on them there asks for an
+ * edit the agent cannot make (#1081).
+ */
+async function canEditGlobalMemory(claudeDir: string, cwd: string): Promise<boolean> {
+  if (isPathWithinRoot(canonicalizePath(cwd), canonicalizePath(claudeDir))) return true
+  return !(await readSwizSettings()).sandboxedEdits
+}
+
+/**
+ * Memory files in the agent home that belong to this session: this project's
+ * auto-memory, plus the global guide and memory directory when it can edit them.
  * Walking all of `~/.claude` reached `projects/<every project>/memory/`, so one
  * oversized index in another repository blocked stop in every session.
  */
 async function homeMemoryFiles(home: string, cwd: string): Promise<string[]> {
   if (!home) return []
   const claudeDir = join(home, ".claude")
+  const files = await findMemoryFiles(join(claudeDir, "projects", projectKeyFromCwd(cwd), "memory"))
+  if (!(await canEditGlobalMemory(claudeDir, cwd))) return files
   const globalRules = guideInDirectory(claudeDir)
-  const files = globalRules ? [globalRules] : []
-  for (const dir of [
-    join(claudeDir, "memory"),
-    join(claudeDir, "projects", projectKeyFromCwd(cwd), "memory"),
-  ]) {
-    files.push(...(await findMemoryFiles(dir)))
-  }
+  if (globalRules) files.push(globalRules)
+  files.push(...(await findMemoryFiles(join(claudeDir, "memory"))))
   return files
 }
 

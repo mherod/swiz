@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
-import { mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as home from "../src/home.ts"
@@ -7,6 +7,7 @@ import { USE_COMPACT_MEMORY_SKILL } from "../src/memory-compaction-guidance.ts"
 import { projectKeyFromCwd } from "../src/project-key.ts"
 import * as repository from "../src/repository-capability.ts"
 import { stopHookOutputSchema } from "../src/schemas.ts"
+import * as settings from "../src/settings.ts"
 import * as skills from "../src/skill-utils.ts"
 import * as memorySize from "./posttooluse-memory-size.ts"
 import { evaluateStopMemorySize, indexPath, loadIndex, saveIndex } from "./stop-memory-size.ts"
@@ -88,6 +89,42 @@ describe("home memory scope", () => {
       expect(own.decision).toBe("block")
       expect(own.reason).toContain(ownIndex)
       expect(own.reason).not.toContain(otherIndex)
+    }))
+
+  test("blocks on oversized global rules only when the session can edit them", () =>
+    withTmpDir(async (root) => {
+      const cwd = join(root, "repo")
+      const homeDir = join(root, "home")
+      const claudeDir = join(homeDir, ".claude")
+      const globalRules = join(claudeDir, "CLAUDE.md")
+      const globalNote = join(claudeDir, "memory", "MEMORY.md")
+      spyOn(repository, "isGitRepoForHookPayload").mockResolvedValue(true)
+      spyOn(home, "getHomeDirWithFallback").mockReturnValue(homeDir)
+      spyOn(memorySize, "resolveThresholds").mockResolvedValue({
+        lineThreshold: 450,
+        wordThreshold: 2,
+      })
+      const defaults = await settings.readSwizSettings()
+      const sandbox = (sandboxedEdits: boolean) =>
+        spyOn(settings, "readSwizSettings").mockResolvedValue({ ...defaults, sandboxedEdits })
+      const stop = (dir: string) => evaluateStopMemorySize({ cwd: dir, session_id: "global-rules" })
+      await mkdir(cwd, { recursive: true })
+      await Bun.write(globalRules, "Global rules above the limit.\n")
+      await Bun.write(globalNote, "A global note above the limit.\n")
+      // The guide has a five-minute grace period after an edit.
+      const past = new Date(Date.now() - 10 * 60_000)
+      await utimes(globalRules, past, past)
+
+      sandbox(true)
+      expect(await stop(cwd)).toEqual({})
+
+      // Controls: the same files block when edits are allowed.
+      const inside = stopHookOutputSchema.parse(await stop(claudeDir))
+      expect(inside.reason).toContain(globalRules)
+      sandbox(false)
+      const unsandboxed = stopHookOutputSchema.parse(await stop(cwd))
+      expect(unsandboxed.reason).toContain(globalRules)
+      expect(unsandboxed.reason).toContain(globalNote)
     }))
 })
 

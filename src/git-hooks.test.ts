@@ -91,7 +91,7 @@ describe("Git pre-commit", () => {
       resources,
       check,
       "resect <similar> <.> <--threshold=0.94> <--strict> <--skip-same-file> <--same-name-only> <--min-lines=8>",
-      "bun <run> <index.ts> <memory> <--strict>",
+      "bun <run> <index.ts> <memory> <--strict> <--warn-external>",
       "bun <run> <index.ts> <dispatch> <preCommit>",
       restart,
     ])
@@ -103,7 +103,7 @@ describe("Git pre-commit", () => {
     expect(result.exitCode, result.stderr).toBe(0)
     expect(result.stderr).toBe("")
     expect(result.calls).toEqual([
-      "bun <run> <index.ts> <memory> <--strict>",
+      "bun <run> <index.ts> <memory> <--strict> <--warn-external>",
       "bun <run> <index.ts> <dispatch> <preCommit>",
       restart,
     ])

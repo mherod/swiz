@@ -141,7 +141,8 @@ pre_commit() {
       return "$status"
     }
   fi
-  swiz memory --strict
+  # The user's global rules are outside this commit, so they can only warn (#1081).
+  swiz memory --strict --warn-external
   dispatch preCommit
   swiz daemon --restart
 }

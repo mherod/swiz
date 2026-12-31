@@ -342,6 +342,49 @@ describe("swiz memory CLI", () => {
     expect(stdout).not.toContain(globalInstructionsPath)
   })
 
+  describe("strict size checks", () => {
+    const oversized = "word ".repeat(200_000)
+
+    async function strictFixture(name: string, projectRules: string, globalRules: string) {
+      const root = join(tmpdir(), `swiz-memory-strict-${name}-${Date.now()}`)
+      const project = join(root, "project")
+      const home = join(root, "home")
+      const projectPath = join(project, "CLAUDE.md")
+      const globalPath = join(home, ".claude", "CLAUDE.md")
+      mkdirSync(join(project, ".git"), { recursive: true })
+      await Bun.write(projectPath, projectRules)
+      await Bun.write(globalPath, globalRules)
+      const run = (...flags: string[]) =>
+        runMemory(["--claude", "--dir", project, "--strict", ...flags], { HOME: home })
+      return { projectPath, globalPath, run }
+    }
+
+    it("--warn-external names an oversized file outside the repository and passes", async () => {
+      const { globalPath, run } = await strictFixture("external", "# Rules\n", oversized)
+
+      const plain = await run()
+      expect(plain.exitCode).not.toBe(0)
+      expect(plain.stderr).toContain(globalPath)
+
+      const relaxed = await run("--warn-external")
+      expect(relaxed.exitCode, relaxed.stderr).toBe(0)
+      const warning = relaxed.stdout.slice(relaxed.stdout.indexOf("Warning:"))
+      expect(warning).toContain("outside this repository")
+      expect(warning).toContain(globalPath)
+      expect(relaxed.stdout + relaxed.stderr).not.toContain("/compact-memory")
+    }, 15_000)
+
+    it("--warn-external still fails on an oversized file inside the repository", async () => {
+      const { projectPath, globalPath, run } = await strictFixture("both", oversized, oversized)
+
+      const { stdout, stderr, exitCode } = await run("--warn-external")
+      expect(exitCode).not.toBe(0)
+      expect(stderr).toContain(projectPath)
+      expect(stderr).not.toContain(globalPath)
+      expect(stdout.slice(stdout.indexOf("Warning:"))).toContain(globalPath)
+    }, 15_000)
+  })
+
   it("errors when --all is combined with an explicit agent flag", async () => {
     const { stderr, exitCode } = await runMemory(["--all", "--gemini"])
     expect(exitCode).not.toBe(0)
