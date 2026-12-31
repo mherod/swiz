@@ -3,7 +3,6 @@
 
 import {
   getBashCommandsUsedForCurrentSession,
-  getReadFilesForCurrentSession,
   getRegisteredDispatchSessionLines,
   getSkillsUsedForCurrentSession,
   getToolsUsedForCurrentSession,
@@ -67,14 +66,6 @@ export async function extractBashCommands(path: string): Promise<string[]> {
  */
 export async function extractSkillInvocations(path: string): Promise<string[]> {
   return getSkillsUsedForCurrentSession(path)
-}
-
-/**
- * Extract all file paths from Read tool calls in a transcript.
- * Used to determine which files the agent has already read this session.
- */
-export async function extractReadFilePaths(path: string): Promise<Set<string>> {
-  return new Set(await getReadFilesForCurrentSession(path))
 }
 
 /**

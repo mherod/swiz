@@ -193,7 +193,7 @@ describe("a patch tool with an edit list", () => {
     expect(message).toContain("/repo/src/app.js")
   })
 
-  test("allows the run when the list names other files", async () => {
+  test("allows the run when the list names new files of other types", async () => {
     const files = { "patch.mjs": PATCH_TOOL, "edits.mjs": editList("/repo/docs/notes.md") }
     expect((await run("bun patch.mjs edits.mjs", files)).decision).toBe("quiet")
   })
@@ -467,6 +467,116 @@ describe("scripts in a heredoc", () => {
   test("ignores a heredoc that is input for another script", async () => {
     const command = `bun report.ts <<'EOF'\n${EDITS_SOURCE}EOF`
     expect((await run(command, { "report.ts": MAKES_REPORT })).decision).toBe("quiet")
+  })
+})
+
+/** A real project, because temporary folders are exempt. The hook never runs these scripts. */
+const PROJECT = join(import.meta.dir, "..")
+const README = join(PROJECT, "README.md")
+const NEW_FILE = join(PROJECT, "docs/not-in-the-project.md")
+const inProject = (command: string) => evaluate("Bash", { command }, PROJECT)
+const heredoc = (start: string, body: string) => `${start} <<'EOF'\n${body}\nEOF`
+
+describe("changing a file that is already in the project", () => {
+  test("denies a script that is saved and run in one command", async () => {
+    const script = (path: string) =>
+      [
+        `const path = "${path}"`,
+        "let text = await Bun.file(path).text()",
+        `text = text.replace("185 hooks", "186 hooks")`,
+        "await Bun.write(path, text)",
+      ].join("\n")
+    const command = (path: string) =>
+      `${heredoc("cat > /tmp/readme-edit.ts", script(path))}\nbun /tmp/readme-edit.ts`
+
+    const { decision, message } = await inProject(command(README))
+    expect(decision).toBe("deny")
+    expect(message).toContain(README)
+    expect(message).toContain("Edit tool")
+    // Unlike JS/TS source, the file stays open to the edit tools.
+    expect(message).not.toContain("until the user's next message")
+    expect((await inProject(command(NEW_FILE))).decision).toBe("quiet")
+  })
+
+  test.each([
+    ["a relative path", `Bun.write("README.md", "x")`],
+    ["an unknown folder", `import { root } from "pkg"\nBun.write(join(root, "README.md"), "x")`],
+    ["a pattern", `for (const f of new Bun.Glob("docs/*.md").scanSync()) Bun.write(f, "x")`],
+    ["a data file", `writeFileSync("package.json", "{}")`],
+  ])("recognises %s", async (_label, body) => {
+    expect((await inProject(heredoc("bun -", body))).decision).toBe("deny")
+  })
+
+  test.each([
+    ["a new file", `Bun.write("docs/not-in-the-project.md", "x")`],
+    ["a temporary file", `Bun.write("/tmp/README.md", "x")`],
+    ["an ignored file", `Bun.write("node_modules/.package-lock.json", "x")`],
+    ["a name that is unknown", `Bun.write(\`docs/\${name}.md\`, "x")`],
+    ["a file that is only read", `Bun.write("/tmp/a.md", await Bun.file("README.md").text())`],
+  ])("allows %s", async (_label, body) => {
+    expect((await inProject(heredoc("bun -", body))).decision).toBe("quiet")
+  })
+
+  test("allows a committed generator, unless its edit list is not committed", async () => {
+    // It rewrites the committed plugins/swiz-core/hooks/*.json files.
+    const generator = "scripts/build-plugin-hooks.ts"
+    expect((await inProject(`bun ${generator}`)).decision).toBe("quiet")
+
+    const repo = await tmp.create()
+    await initGitRepo(repo)
+    await commitFile(repo, "patch.mjs", PATCH_TOOL)
+    await Bun.write(join(repo, "edits.mjs"), editList(README))
+    const verdict = async () =>
+      (await evaluate("Bash", { command: "bun patch.mjs edits.mjs" }, repo)).decision
+    expect(await verdict()).toBe("deny")
+    await commitFile(repo, "edits.mjs", editList(README))
+    expect(await verdict()).toBe("quiet")
+  })
+
+  test("warns when such a script is saved", async () => {
+    const { decision, message } = await save("/tmp/fix.ts", `await Bun.write("${README}", "x")`)
+    expect(decision).toBe("warn")
+    expect(message).toContain(README)
+    expect(message).not.toContain("locks these files")
+    expect((await save("/tmp/fix.py", `open("${README}", "w").write("x")`)).decision).toBe("warn")
+    expect((await save("/tmp/new.ts", `await Bun.write("${NEW_FILE}", "x")`)).decision).toBe(
+      "quiet"
+    )
+  })
+})
+
+describe("Python scripts", () => {
+  const edit = `p = "README.md"\ns = open(p).read()\nopen(p, "w").write(s.replace("a", "b"))`
+  const report = `s = open("README.md").read()\nopen("/tmp/report.txt", "w").write(s)`
+
+  test.each(["python3 -", "python3", "python3.12 -u -", "cat"])(
+    "denies a script sent to %s",
+    async (runtime) => {
+      const start = runtime === "cat" ? "cat <<'EOF' | python3 -" : `${runtime} <<'EOF'`
+      expect((await inProject(`${start}\n${edit}\nEOF`)).decision).toBe("deny")
+      expect((await inProject(`${start}\n${report}\nEOF`)).decision).toBe("quiet")
+    }
+  )
+
+  test.each(["python3 /tmp/fix.py", "uv run /tmp/fix.py", "timeout 60 python3 /tmp/fix.py"])(
+    "denies `%s`",
+    async (command) => {
+      const saved = (body: string) => `${heredoc("cat > /tmp/fix.py", body)}\n${command}`
+      expect((await inProject(saved(edit))).decision).toBe("deny")
+      expect((await inProject(saved(report))).decision).toBe("quiet")
+    }
+  )
+
+  test("covers JS/TS source without locking it", async () => {
+    const source = `open("src/manifest.ts", "w").write("x")`
+    const { decision, message } = await inProject(heredoc("python3 -", source))
+    expect(decision).toBe("deny")
+    expect(message).toContain("not locked")
+  })
+
+  test("ignores input for code given with -c", async () => {
+    const command = heredoc(`python3 -c "import sys; print(sys.stdin.read())"`, edit)
+    expect((await inProject(command)).decision).toBe("quiet")
   })
 })
 

@@ -1199,17 +1199,6 @@ export async function getRecentBashCommandsUsedForCurrentSession(
   return (await getRecentCurrentSessionUsage(source, options)).bashCommands
 }
 
-export async function getReadFilesForCurrentSession(
-  source: string | Record<string, any>
-): Promise<string[]> {
-  if (typeof source !== "string") {
-    const usage = getCurrentSessionToolUsage(source)
-    if (usage?.readFiles) return usage.readFiles
-  }
-  const transcriptPath = transcriptPathFromUsageSource(source)
-  return transcriptPath ? (await readSessionToolUsage(transcriptPath)).readFiles : []
-}
-
 export async function getWrittenFilesForCurrentSession(
   source: string | Record<string, any>
 ): Promise<string[]> {

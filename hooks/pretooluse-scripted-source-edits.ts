@@ -1,10 +1,12 @@
 #!/usr/bin/env bun
 
 /**
- * PreToolUse hook: steer agents away from scripts that edit JS/TS files.
+ * PreToolUse hook: steer agents away from scripts that edit project files.
  *
  * Saving a script whose Node, Bun or Deno write calls target JS/TS source gets a warning.
  * Running one or regenerating the same output with a patch is denied.
+ * A script that is not committed, Python included, also may not change any other file that is
+ * already in the project.
  * Inline `-e` scripts belong to pretooluse-inline-script-write-gate.
  */
 
@@ -14,6 +16,7 @@ import { getHomeDirOrNull } from "../src/home.ts"
 import {
   preToolUseAllow,
   preToolUseAllowWithContext,
+  preToolUseDeny,
   runSwizHookAsMain,
   type SwizHookOutput,
   type SwizToolHook,
@@ -27,6 +30,7 @@ import {
 } from "../src/tool-matchers.ts"
 import { shellInvocations } from "../src/utils/dependency-commands.ts"
 import { computeProjectedContent } from "../src/utils/edit-projection.ts"
+import { findProjectFileEdits, listFiles } from "../src/utils/project-file-edits.ts"
 import {
   denyLocked,
   protectedSourceEdit,
@@ -36,16 +40,20 @@ import { splitHeredocBodies } from "../src/utils/shell-heredocs.ts"
 import { findSourceWrites, type SourceWrite } from "../src/utils/source-write-detection.ts"
 import { isSafeTempPath } from "./pretooluse-banned-commands.ts"
 
-const SCRIPT_FILE_RE = /\.[cm]?[jt]sx?$/
+const SOURCE_FILE_RE = /\.[cm]?[jt]sx?$/
+const SCRIPT_FILE_RE = /\.(?:[cm]?[jt]sx?|py)$/
 const TEST_FILE_RE = /\.test\.|\.spec\.|__tests__|\/test\//
 /** Build output and generated code come from scripts by design. */
 const GENERATED_TARGET_RE =
   /(?:^|\/)(?:dist|build|out|coverage|generated|__generated__|\.next|node_modules)\/|\.(?:gen|generated|min|bundle)\.[cm]?[jt]sx?$/
-const MAY_INVOLVE_SCRIPT_RE = /\b(?:bun|node|deno|tsx|ts-node)\b|\.[cm]?[jt]sx?\b/
+const MAY_INVOLVE_SCRIPT_RE =
+  /\b(?:bun|node|deno|tsx|ts-node|uv)\b|\bpython|\.(?:[cm]?[jt]sx?|py)\b/
 const HEREDOC_FILE_RE =
-  /(?:>>?|\btee\s+(?:-a\s+)?)\s*(["']?)([^\s"'|;&<>]+\.[cm]?[jt]sx?)\1(?=\s|$)/
+  /(?:>>?|\btee\s+(?:-a\s+)?)\s*(["']?)([^\s"'|;&<>]+\.(?:[cm]?[jt]sx?|py))\1(?=\s|$)/
 
-const RUNTIMES = new Set(["bun", "node", "deno", "tsx", "ts-node"])
+const RUNTIMES = new Set(["bun", "node", "deno", "tsx", "ts-node", "python"])
+/** `python3.12` and `/usr/bin/python3` are both `python`. */
+const runtimeName = (word: string) => basename(word).replace(/^python[\d.]+$/, "python")
 /** Commands that start another command, such as `pnpm exec bun a.ts` or `timeout 60 bun a.ts`. */
 const LAUNCHERS = new Set([
   "npx",
@@ -58,6 +66,7 @@ const LAUNCHERS = new Set([
   "gtimeout",
   "xargs",
   "caffeinate",
+  "uv",
 ])
 /** Runtime subcommands that check, bundle or install instead of running a script. */
 const NON_RUNNING_SUBCOMMANDS = new Set([
@@ -113,7 +122,9 @@ function runtimeIndex(argv: string[]): number {
   const [first = "", second] = argv
   const launched = LAUNCHERS.has(basename(first)) || (first === "bun" && second === "x")
   if (!launched) return 0
-  return argv.findIndex((word, index) => index > 0 && RUNTIMES.has(basename(word)))
+  // `uv run fix.py` needs no runtime name.
+  if (first === "uv" && second === "run" && SCRIPT_FILE_RE.test(argv[2] ?? "")) return 2
+  return argv.findIndex((word, index) => index > 0 && RUNTIMES.has(runtimeName(word)))
 }
 
 function launcherDirectory(options: string[]): string | undefined {
@@ -142,7 +153,7 @@ export function parseScriptRun(argv: string[]): ScriptRun | null {
   const start = runtimeIndex(argv)
   const executable = argv[start] ?? ""
   if (SCRIPT_FILE_RE.test(executable)) return { script: executable, args: argv.slice(start + 1) }
-  if (!RUNTIMES.has(basename(executable))) return null
+  if (!RUNTIMES.has(runtimeName(executable))) return null
 
   const { index, directory } = skipRuntimeFlags(argv, start)
   const script = argv[index] ?? "-"
@@ -181,8 +192,15 @@ export function collectVariables(command: string): Map<string, string> {
   return variables
 }
 
-function isScriptOnStdin(header: string): boolean {
-  return shellInvocations(header).some(({ args }) => parseScriptRun(args)?.script === null)
+/** A name for the script that a command reads from standard input, or null when it reads none. */
+function stdinScriptName(header: string): string | null {
+  for (const { args } of shellInvocations(header)) {
+    if (parseScriptRun(args)?.script !== null) continue
+    if (!args.some((word) => runtimeName(word) === "python")) return "stdin.ts"
+    // With `-c` the code is an argument, so standard input is only data.
+    if (!args.includes("-c")) return "stdin.py"
+  }
+  return null
 }
 
 async function readScript(path: string): Promise<string> {
@@ -193,20 +211,38 @@ async function readScript(path: string): Promise<string> {
   }
 }
 
+function moduleReader(saved: SavedScript[]) {
+  return (module: string): Promise<string> => {
+    const body = saved.findLast((file) => file.path === module)?.body
+    return body === undefined ? readScript(module) : Promise.resolve(body)
+  }
+}
+
+const isScriptOutput = (path: string) => isSafeTempPath(path) || GENERATED_TARGET_RE.test(path)
+
 /** A path that starts with an unknown folder cannot be placed, so it counts as project source. */
 function isProjectSource(target: string, cwd: string): boolean {
   const path = target.startsWith("…") ? target : resolve(cwd, target)
   return !isSafeTempPath(path) && !GENERATED_TARGET_RE.test(target)
 }
 
+/** The JS/TS files that a Node, Bun or Deno script writes. */
 async function projectWrites(script: ScriptSource): Promise<SourceWrite[]> {
   const { path, cwd, args = [], saved = [] } = script
-  const readModule = (module: string) => {
-    const body = saved.findLast((file) => file.path === module)?.body
-    return body === undefined ? readScript(module) : Promise.resolve(body)
-  }
+  if (!SOURCE_FILE_RE.test(path)) return []
+  const readModule = moduleReader(saved)
   const writes = await findSourceWrites(script.body, { args, path, cwd, readModule })
   return writes.filter(({ target }) => isProjectSource(target, cwd))
+}
+
+/** Files of any type that are already in the project and that a throwaway script changes. */
+function projectFileEdits({ saved = [], ...script }: ScriptSource): Promise<string[]> {
+  return findProjectFileEdits({
+    ...script,
+    unsaved: saved.map(({ path }) => path),
+    readModule: moduleReader(saved),
+    ignore: isScriptOutput,
+  })
 }
 
 function listWrites(writes: SourceWrite[], cwd?: string): string {
@@ -251,11 +287,70 @@ function warnSave(label: string, writes: SourceWrite[]): SwizHookOutput {
   )
 }
 
+const SCRIPTS_MAY =
+  "Scripts may still create new files. A generator that is committed to the project may still update its own output."
+
+/** Unlike `denyRun`, this leaves the files open to the edit tools, so the work can go on. */
+function denyEdits(label: string, files: string[]): SwizHookOutput {
+  return preToolUseDeny(
+    [
+      "Do not use a script to change files that are already in the project.",
+      "",
+      `Detected in ${label}:`,
+      listFiles(files),
+      "",
+      NATIVE_TOOL_STEPS,
+      "",
+      `These files are not locked, so make the changes now. ${SCRIPTS_MAY}`,
+    ].join("\n")
+  )
+}
+
+function warnSaveEdits(label: string, files: string[]): SwizHookOutput {
+  return preToolUseAllowWithContext(
+    `Running ${label} will be blocked: it changes files that are already in the project.`,
+    [
+      `${label} changes files that are already in the project, so running it will be blocked.`,
+      "",
+      listFiles(files),
+      "",
+      NATIVE_TOOL_STEPS,
+      "",
+      SCRIPTS_MAY,
+    ].join("\n")
+  )
+}
+
+async function denyWrites(label: string, script: ScriptSource): Promise<SwizHookOutput | null> {
+  const writes = await projectWrites(script)
+  if (writes.length > 0) return denyRun(label, writes, script.cwd)
+  const files = await projectFileEdits(script)
+  return files.length > 0 ? denyEdits(label, files) : null
+}
+
+/** Editing another part of an existing generator should not repeat the warning. */
+async function warnNewWrites(script: ScriptSource): Promise<SwizHookOutput | null> {
+  const { path } = script
+  const writes = await projectWrites(script)
+  const files = writes.length > 0 ? [] : await projectFileEdits(script)
+  if (writes.length === 0 && files.length === 0) return null
+
+  const existing = { ...script, body: await readScript(path) }
+  if (files.length > 0) {
+    const known = new Set(await projectFileEdits(existing))
+    const added = files.filter((file) => !known.has(file))
+    return added.length > 0 ? warnSaveEdits(path, added) : null
+  }
+  const known = new Set((await projectWrites(existing)).map(({ target }) => target))
+  const added = writes.filter(({ target }) => !known.has(target))
+  return added.length > 0 ? warnSave(path, added) : null
+}
+
 async function evaluateSave(input: unknown): Promise<SwizHookOutput> {
   const parsed = fileEditHookInputSchema.parse(input)
   const tool = parsed.tool_input ?? {}
   const { cwd } = resolveShellCwd({ cwd: parsed.cwd })
-  const targets = extractFileEditTargetPaths(tool).filter((target) => SCRIPT_FILE_RE.test(target))
+  const targets = extractFileEditTargetPaths(tool).filter((target) => SOURCE_FILE_RE.test(target))
   const blocked = await protectedSourceEdit(parsed, cwd, targets)
   if (blocked) return blocked
 
@@ -265,14 +360,7 @@ async function evaluateSave(input: unknown): Promise<SwizHookOutput> {
 
   const projected = await computeProjectedContent(parsed.tool_name ?? "", path, tool)
   if (!projected) return preToolUseAllow("")
-  const writes = await projectWrites({ body: projected, path, cwd })
-  if (writes.length === 0) return preToolUseAllow("")
-
-  // Editing another part of an existing generator should not repeat the warning.
-  const existing = await projectWrites({ body: await readScript(path), path, cwd })
-  const known = new Set(existing.map(({ target }) => target))
-  const added = writes.filter(({ target }) => !known.has(target))
-  return added.length > 0 ? warnSave(path, added) : preToolUseAllow("")
+  return (await warnNewWrites({ body: projected, path, cwd })) ?? preToolUseAllow("")
 }
 
 interface ShellCommand {
@@ -290,8 +378,7 @@ async function evaluateRun(
   if (TEST_FILE_RE.test(path)) return null
   const bodies = saved.filter((file) => file.path === path).map((file) => file.body)
   if (bodies.length === 0) bodies.push(await readScript(path))
-  const writes = await projectWrites({ ...script, body: bodies.join("\n") })
-  return writes.length > 0 ? denyRun(label, writes, script.cwd) : null
+  return await denyWrites(label, { ...script, body: bodies.join("\n") })
 }
 
 async function evaluateRuns(command: ShellCommand): Promise<SwizHookOutput | null> {
@@ -316,9 +403,11 @@ async function evaluateHeredocs(command: ShellCommand): Promise<SwizHookOutput |
   for (const { body, header } of splitHeredocBodies(command.text).heredocs) {
     const file = HEREDOC_FILE_RE.exec(header)?.[2]
     if (file) saved.push({ path: resolve(cwd, expand(file)), body })
-    if (file || !isScriptOnStdin(header)) continue
-    const writes = await projectWrites({ body, path: resolve(cwd, "stdin.ts"), cwd, saved })
-    if (writes.length > 0) return denyRun("the script on standard input", writes, cwd)
+    const name = file ? null : stdinScriptName(header)
+    if (!name) continue
+    const script = { body, path: resolve(cwd, name), cwd, saved }
+    const denial = await denyWrites("the script on standard input", script)
+    if (denial) return denial
   }
   return null
 }
@@ -326,8 +415,11 @@ async function evaluateHeredocs(command: ShellCommand): Promise<SwizHookOutput |
 async function evaluateSavedScripts({ cwd, saved }: ShellCommand): Promise<SwizHookOutput | null> {
   for (const { path, body } of saved) {
     if (TEST_FILE_RE.test(path)) continue
-    const writes = await projectWrites({ body, path, cwd, saved })
+    const script = { body, path, cwd, saved }
+    const writes = await projectWrites(script)
     if (writes.length > 0) return warnSave(path, writes)
+    const files = await projectFileEdits(script)
+    if (files.length > 0) return warnSaveEdits(path, files)
   }
   return null
 }

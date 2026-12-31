@@ -44,6 +44,8 @@ export {
 } from "../src/utils/git-restore-policy.ts"
 
 import { packagePolicyContext } from "../src/utils/bun-command-policy.ts"
+import { shellInvocations } from "../src/utils/dependency-commands.ts"
+import { findInPlaceEditor } from "../src/utils/in-place-edits.ts"
 import { detectPackageManagerDetails } from "../src/utils/package-detection.ts"
 import {
   extractCodexExecCommands,
@@ -67,7 +69,6 @@ import {
   stripQuotedShellStrings,
   tokenizeShellSegment,
 } from "../src/utils/shell-patterns.ts"
-import { extractReadFilePaths } from "../src/utils/transcript.ts"
 
 interface Rule {
   /** Returns true if this rule matches the command. */
@@ -95,10 +96,6 @@ const AWK_TEE_INPLACE_RE = /awk\b.*\|\s*tee\s+-i\b/
 const PERL_FILE_READ_RE = shellSegmentCommandRe(
   "perl\\s+(?:-[^|;&\\s]*[np][^|;&\\s]*\\s+)+[^|;&]*\\S"
 )
-// Only block sed when it writes files in-place (-i/--in-place) or redirects output to a file.
-// Read-only sed (e.g. sed -n '...' file, sed '...' file | ...) is permitted.
-const SED_CMD_RE = shellSegmentCommandRe("sed(?:\\s|$)", "g")
-const SED_VALUE_LONG_FLAGS = new Set(["--expression", "--file"])
 const TOUCH_CMD_RE = shellSegmentCommandRe("touch(?:\\s|$)")
 const PYTHON_CMD_RE = shellSegmentCommandRe("python3?(?:\\s|$)")
 const NODE_TS_NODE_CMD_RE = shellSegmentCommandRe("(node|ts-node)\\s")
@@ -266,50 +263,6 @@ function isDestructiveDelete(c: string): boolean {
   return DESTRUCTIVE_CHAIN_RE.test(c) || FIND_DELETE_RE.test(c) || FIND_EXEC_RM_RE.test(c)
 }
 
-function sedSegmentArgs(command: string, match: RegExpMatchArray): string[] {
-  const matchIndex = match.index ?? 0
-  const sedIndex = match[0].lastIndexOf("sed")
-  const argsStart = matchIndex + sedIndex + "sed".length
-  const rest = command.slice(argsStart)
-  const segmentEnd = rest.search(/[|;&]/)
-  const segment = segmentEnd === -1 ? rest : rest.slice(0, segmentEnd)
-  return segment.trim().split(/\s+/).filter(Boolean)
-}
-
-function sedShortFlagRequiresValue(token: string): boolean {
-  if (!token.startsWith("-") || token === "-" || token.startsWith("--")) return false
-  const flags = token.slice(1)
-  return !flags.includes("i") && /[ef]/.test(flags)
-}
-
-function isSedInPlaceFlag(token: string): boolean {
-  if (token === "--in-place" || token.startsWith("--in-place=")) return true
-  if (!token.startsWith("-") || token === "-" || token.startsWith("--")) return false
-  return token.slice(1).includes("i")
-}
-
-function isSedInlineValueFlag(token: string): boolean {
-  return token.startsWith("--expression=") || token.startsWith("--file=")
-}
-
-function sedFlagConsumesNextToken(token: string): boolean {
-  return SED_VALUE_LONG_FLAGS.has(token) || sedShortFlagRequiresValue(token)
-}
-
-function hasSedInPlaceFlag(command: string): boolean {
-  for (const match of command.matchAll(SED_CMD_RE)) {
-    const args = sedSegmentArgs(command, match)
-    for (let i = 0; i < args.length; i++) {
-      const token = args[i] ?? ""
-      if (token === "--") break
-      if (isSedInlineValueFlag(token)) continue
-      if (isSedInPlaceFlag(token)) return true
-      if (sedFlagConsumesNextToken(token)) i++
-    }
-  }
-  return false
-}
-
 /**
  * Extract the target file path from a plain `>` or `>>` redirect.
  * Returns the resolved absolute path, or null if no redirect target is found.
@@ -421,22 +374,6 @@ function isShellFileWrite(c: string): boolean {
   )
 }
 
-/**
- * Check if a shell file write is only a plain redirect (not &>, N>, tee, etc.).
- */
-export function isPlainRedirectOnly(c: string): boolean {
-  if (SHELL_REDIRECT_BOTH_RE.test(c)) return false
-  if (SHELL_REDIRECT_NUMBERED_RE.test(c)) return false
-  if (SHELL_TEE_WRITE_RE.test(c)) return false
-  if (SHELL_TEE_PIPE_WRITE_RE.test(c)) return false
-  if (SHELL_PROC_SUB_WRITE_RE.test(c)) return false
-  if (SHELL_PROCESS_SUBSTITUTION_INPUT_RE.test(c)) return false
-  if (SHELL_HERESTRING_REDIRECT_RE.test(c)) return false
-  if (SHELL_HEREDOC_WRITE_RE.test(c)) return false
-  if (SHELL_BRACE_EXPANSION_WRITE_RE.test(c)) return false
-  return SHELL_REDIRECT_PLAIN_RE.test(c)
-}
-
 function buildShellToolRules(payload: Record<string, unknown>): Rule[] {
   return [
     {
@@ -466,14 +403,15 @@ function buildShellToolRules(payload: Record<string, unknown>): Rule[] {
         "Do not use `awk` to write files. It produces unreviewed changes.\n\nInstead, use the Edit tool for file modifications:\n  • Edit tool: precise old_string → new_string replacements (preferred)\n  • For data extraction, `awk '{print $1}' file` and `awk --help` are allowed.",
     },
     {
+      useRawCommand: true,
+      match: (c) => findInPlaceEditor(c) !== null,
+      message:
+        "Do not edit files in place with `sed`, `perl`, `ruby` or `awk`. It is unreliable and produces unreviewed changes. This includes loops, `xargs` and `find -exec`.\n\nInstead, use the Edit tool for file modifications:\n  • Edit tool: precise old_string → new_string replacements (preferred). For a change in several files, make one Edit call per file.\n  • Write tool: overwrite a file with entirely new content\n\nRead-only sed usage (e.g. `sed -n '...' file` in a pipeline) is allowed.",
+    },
+    {
       match: (c) => PERL_FILE_READ_RE.test(c),
       message:
         "Do not use `perl` to read files from the shell. Use the Read tool or Glob tool instead.\n\nIf you need a specific slice of a file, use Read with line ranges or read the file and filter it in a later step.",
-    },
-    {
-      match: hasSedInPlaceFlag,
-      message:
-        "Do not use `sed` to write or edit files. It is unreliable and produces unreviewed changes.\n\nInstead, use the Edit tool for file modifications:\n  • Edit tool: precise old_string → new_string replacements (preferred)\n  • Write tool: overwrite a file with entirely new content\n\nRead-only sed usage (e.g. `sed -n '...' file` in a pipeline) is allowed.",
     },
     {
       match: isShellFileWrite,
@@ -707,11 +645,18 @@ function redirectTarget(command: string, cwd: string): string | null {
   )
 }
 
+/** `echo a > /tmp/a; echo b > README.md` also writes to the project. */
+function redirectsOutsideTemp(command: string, cwd: string): boolean {
+  return shellInvocations(command)
+    .flatMap(({ outputs = [] }) => outputs)
+    .filter((output) => !output.startsWith("/dev/") && !/[$`]/.test(output))
+    .some((output) => !isSafeTempPath(resolve(cwd, expandTilde(output))))
+}
+
 async function isRedirectExempt(
   command: string,
   strippedCommand: string,
-  cwd: string,
-  transcriptPath: string
+  cwd: string
 ): Promise<boolean> {
   if (!isShellFileWrite(strippedCommand)) return false
   // Quote stripping identifies shell operators but erases the destination. Use
@@ -723,13 +668,7 @@ async function isRedirectExempt(
   const target = redirectTarget(strippedCommand, cwd)
 
   // Allow any redirect form targeting well-known temp directories
-  if (target && isSafeTempPath(target)) return true
-
-  // Allow plain redirects to previously-read files (only for simple > / >>)
-  if (!isPlainRedirectOnly(strippedCommand)) return false
-  if (!target || !transcriptPath) return false
-  const readPaths = await extractReadFilePaths(transcriptPath)
-  return readPaths.has(target)
+  return target !== null && isSafeTempPath(target) && !redirectsOutsideTemp(command, cwd)
 }
 
 function swizCommandArgs(segment: string): string[] | null {
@@ -890,14 +829,9 @@ export async function isPermittedGitRestore(command: string, cwd: string): Promi
   return foundAnyRestore
 }
 
-function parseHookInput(input: Record<string, any>): {
-  command: string
-  transcriptPath: string
-  cwd: string
-} {
+function parseHookInput(input: Record<string, any>): { command: string; cwd: string } {
   return {
     command: input.tool_input?.cmd ?? input.tool_input?.command ?? "",
-    transcriptPath: (input?.transcript_path as string) ?? "",
     cwd: resolveShellCwd(input).cwd,
   }
 }
@@ -939,7 +873,7 @@ export async function evaluatePretooluseBannedCommands(input: unknown): Promise<
   const codexOutput = codexExecBrowserCliOutput(parsed)
   if (codexOutput) return codexOutput
   if (!isShellTool(parsed.tool_name ?? "")) return {}
-  const { command, transcriptPath, cwd } = parseHookInput(parsed as Record<string, any>)
+  const { command, cwd } = parseHookInput(parsed as Record<string, any>)
   const RULES = await buildRules(parsed as Record<string, unknown>, cwd)
   const strippedCommand = stripQuotedShellStrings(command, { preserveQuotePairs: true })
 
@@ -954,7 +888,7 @@ export async function evaluatePretooluseBannedCommands(input: unknown): Promise<
     return preToolUseDeny(buildCdDenyMessage(command, cwd, RULES))
   }
 
-  const isRedirectExempted = await isRedirectExempt(command, strippedCommand, cwd, transcriptPath)
+  const isRedirectExempted = await isRedirectExempt(command, strippedCommand, cwd)
   const isRestoreExempt =
     isGitRestoreCommand(command) && (await isPermittedGitRestore(command, cwd))
 

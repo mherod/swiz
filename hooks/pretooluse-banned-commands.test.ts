@@ -9,11 +9,11 @@ import {
   extractPlainRedirectTarget,
   extractTeeTarget,
   isEmptyOrNonExistentFile,
-  isPlainRedirectOnly,
   isSafeTempPath,
 } from "./pretooluse-banned-commands.ts"
 
 const HOOK = "hooks/pretooluse-banned-commands.ts"
+const sessionDir = useTempDir("swiz-banned-commands-session-")
 
 async function expectAccepted(command: string, cwd: string) {
   for (const hook of [
@@ -1075,6 +1075,39 @@ describe("pretooluse-banned-commands", () => {
       expect(result.decision).toBe("deny")
     })
 
+    test("redirect to a file read earlier in the session is blocked", async () => {
+      const file_path = join(process.cwd(), "docs/commands.md")
+      const read = { type: "tool_use", name: "Read", input: { file_path } }
+      const transcript = join(await sessionDir.create(), "session.jsonl")
+      const timestamp = new Date().toISOString()
+      const entry = { timestamp, type: "assistant", message: { content: [read] } }
+      await Bun.write(transcript, `${JSON.stringify(entry)}\n`)
+      const result = await runHookInProcess(HOOK, {
+        tool_name: "Bash",
+        tool_input: { command: "echo hello >> docs/commands.md" },
+        cwd: process.cwd(),
+        transcript_path: transcript,
+      })
+      expect(result.decision).toBe("deny")
+    })
+
+    test("checks every redirect, not only the first", async () => {
+      const both = await runHook("echo a > /tmp/a.log; echo b > README.md")
+      expect(both.decision).toBe("deny")
+      const temporary = await runHook("echo a > /tmp/a.log 2>&1; echo b >> /tmp/b.log 2>/dev/null")
+      expect(temporary.decision).toBeUndefined()
+    })
+
+    test.each([
+      "for f in docs/*.md; do sed -i '' 's/a/b/' $f; done",
+      "rg -l foo | xargs perl -pi -e 's/a/b/'",
+      "ruby -pi -e 'x' README.md",
+    ])("in-place edit is blocked: %s", async (command) => {
+      const result = await runHook(command)
+      expect(result.decision).toBe("deny")
+      expect(result.reason).toContain("Edit tool")
+    })
+
     test("rg passes through", async () => {
       const result = await runHook("rg 'pattern' src/")
       expect(result.decision).toBeUndefined()
@@ -1251,28 +1284,6 @@ describe("pretooluse-banned-commands", () => {
 
     test("rejects home directory paths", () => {
       expect(isSafeTempPath("/Users/me/.bashrc")).toBe(false)
-    })
-  })
-
-  describe("isPlainRedirectOnly", () => {
-    test("returns true for plain >", () => {
-      expect(isPlainRedirectOnly("echo hello > file.txt")).toBe(true)
-    })
-
-    test("returns true for plain >>", () => {
-      expect(isPlainRedirectOnly("echo hello >> file.txt")).toBe(true)
-    })
-
-    test("returns false for &>", () => {
-      expect(isPlainRedirectOnly("command &> file.txt")).toBe(false)
-    })
-
-    test("returns false for tee", () => {
-      expect(isPlainRedirectOnly("echo hello | tee file.txt")).toBe(false)
-    })
-
-    test("returns false for heredoc redirect", () => {
-      expect(isPlainRedirectOnly("cat <<EOF > file.txt")).toBe(false)
     })
   })
 
@@ -1596,13 +1607,8 @@ describe("pretooluse-banned-commands", () => {
     })
 
     test("redirect with path traversal (/tmp/../etc/passwd) is blocked", async () => {
-      // extractPlainRedirectTarget returns the raw path; isSafeTempPath checks prefix
-      // /tmp/../etc/passwd starts with /tmp/ so this WOULD pass the prefix check.
-      // This is acceptable: the OS resolves /tmp/../etc/passwd to /etc/passwd,
-      // but the redirect target is still the literal string the shell receives.
-      // The shell itself resolves traversal, and /tmp/ is world-writable anyway.
       const result = await runHook("echo hello > /tmp/../etc/passwd")
-      expect(result.decision).toBeUndefined()
+      expect(result.decision).toBe("deny")
     })
 
     test("redirect to /tmpevil/ is blocked (prefix confusion)", async () => {

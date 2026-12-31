@@ -4,6 +4,7 @@
 // Catches: node/bun -e, python -c (more runtimes added via RUNTIME_DEFS).
 // Inline eval scripts bypass file-change review the same way Write/Edit tool calls do.
 
+import { resolveShellCwd } from "../src/cwd.ts"
 import {
   preToolUseAllow,
   preToolUseDeny,
@@ -13,8 +14,10 @@ import {
 } from "../src/SwizHook.ts"
 import { shellHookInputSchema } from "../src/schemas.ts"
 import { isExcludedSourcePath } from "../src/utils/edit-projection.ts"
+import { existingProjectFiles, listFiles } from "../src/utils/project-file-edits.ts"
 import { splitShellSegments } from "../src/utils/shell-patterns.ts"
 import { findFileWrites } from "../src/utils/source-write-detection.ts"
+import { isSafeTempPath } from "./pretooluse-banned-commands.ts"
 
 // ── Shared body parser ─────────────────────────────────────────────────────────
 
@@ -308,6 +311,33 @@ export async function generatesOnlyNonScriptFiles(command: string): Promise<bool
   return true
 }
 
+/** Files of any type that are already in the project and that an inline script would change. */
+export async function findChangedProjectFiles(command: string, cwd: string): Promise<string[]> {
+  const targets: string[] = []
+  for (const segment of splitShellSegments(command)) {
+    for (const runtime of RUNTIME_DEFS) {
+      if (!PARSED_RUNTIMES.has(runtime.name) || !runtime.segmentRe.test(segment)) continue
+      const writes = await findFileWrites(runtime.extractBody(segment) ?? "")
+      targets.push(...writes.flatMap((write) => write.targets))
+    }
+  }
+  return await existingProjectFiles(targets, cwd, isSafeTempPath)
+}
+
+function denyProjectEdits(files: string[]): SwizHookOutput {
+  return preToolUseDeny(
+    [
+      "Do not use inline scripts to change files that are already in the project.",
+      "",
+      "Detected in the inline script:",
+      listFiles(files),
+      "",
+      "Use the Edit tool for a targeted change, or the Write tool to replace a whole file.",
+      "Scripts may still create new files, such as .json, .html or .txt.",
+    ].join("\n")
+  )
+}
+
 // ── Hook implementation ────────────────────────────────────────────────────────
 
 const pretooluseInlineScriptWriteGate: SwizToolHook = {
@@ -322,6 +352,9 @@ const pretooluseInlineScriptWriteGate: SwizToolHook = {
 
     const command = parsed.data.tool_input?.command ?? ""
     if (!command) return preToolUseAllow("")
+
+    const changed = await findChangedProjectFiles(command, resolveShellCwd(parsed.data).cwd)
+    if (changed.length > 0) return denyProjectEdits(changed)
 
     const writeOps = findInlineScriptWrites(command)
     if (writeOps.length === 0) return preToolUseAllow("")
@@ -341,7 +374,7 @@ const pretooluseInlineScriptWriteGate: SwizToolHook = {
         "  • Write tool — create or overwrite a file with specific content",
         "  • Edit tool  — modify an existing file with targeted changes",
         "",
-        "Node, Bun and Deno scripts may still generate other files, such as .json, .html or .txt, when the script names the path.",
+        "Node, Bun and Deno scripts may still create new files of other types, such as .json, .html or .txt, when the script names the path.",
       ].join("\n")
     )
   },

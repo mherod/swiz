@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { join } from "node:path"
 import {
   detectWriteOps,
   extractDenoEvalBody,
@@ -554,6 +555,25 @@ describe("hook run() integration", () => {
       Record<string, unknown> | undefined
     >
     expect(result.hookSpecificOutput?.permissionDecision).toBe(expected)
+  })
+
+  test.each([
+    ["deny", "a file that is already in the project", `bun -e "await ${bw}('README.md', data)"`],
+    ["deny", "its own data file", `node -e "require('fs').${wfs}('package.json', data)"`],
+    ["deny", "a document and a new file", `bun -e "${bw}('/tmp/a.md', x); ${bw}('README.md', x)"`],
+    ["allow", "a new file", `bun -e "await ${bw}('docs/not-in-the-project.md', data)"`],
+    ["allow", "a temporary file", `bun -e "await ${bw}('/tmp/README.md', data)"`],
+    ["allow", "nothing", `bun -e "console.log(await Bun.file('README.md').text())"`],
+  ])("%s: an inline script that changes %s", async (expected, _label, command) => {
+    const { default: hook } = await import("./pretooluse-inline-script-write-gate.ts")
+    const input = { tool_name: "Bash", tool_input: { command }, cwd: join(import.meta.dir, "..") }
+    const result = (await hook.run(input)) as Record<string, Record<string, unknown> | undefined>
+    expect(result.hookSpecificOutput?.permissionDecision).toBe(expected)
+    if (expected === "deny") {
+      expect(result.hookSpecificOutput?.permissionDecisionReason).toContain(
+        "already in the project"
+      )
+    }
   })
 
   test("denies python3 -c inline eval with file write", async () => {
