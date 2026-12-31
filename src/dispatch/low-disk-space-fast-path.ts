@@ -68,7 +68,7 @@ export async function tryLowDiskSpaceFastPath(
 
   // Only an enabled guard may start cleanup.
   const { withDiskRelief } = await import("../utils/disk-relief.ts")
-  const denial = await withDiskRelief(result, readings)
+  const denial = await withDiskRelief(result, readings, payload.cwd)
   const { parseValidatedAgentDispatchWireJson } = await import("./dispatch-zod-surfaces.ts")
   const output =
     canonicalEvent === "permissionRequest"

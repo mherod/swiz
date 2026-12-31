@@ -170,6 +170,7 @@ records for that copy. Diagnostics go to stderr and the command exits nonzero.
 | -------------- | -------------------------------- | --------------------------------------------------------------------------------- |
 | `doctor clean` | `src/commands/doctor/cleanup.ts` | Remove old Claude Code, Codex, and Antigravity session data plus backup artifacts |
 | `doctor`       | `src/commands/doctor.ts`         | Run diagnostic checks on the swiz installation                                    |
+| `doctor disk`  | `src/commands/doctor/disk.ts`    | List what automatic disk relief would remove, without removing it (macOS)         |
 | `usage`        | `src/commands/usage.ts`          | Summarize Claude usage data from `~/.claude.json`                                 |
 
 `swiz doctor clean --dry-run` previews cleanup with a 30-day default for other

@@ -18,13 +18,13 @@ async function localDirectory(path: string, device: number, checkout = false): P
 }
 
 /** Inspect only the checkout and immediate workspaces. Never walk output contents. */
-async function workspaceRoots(root: string, device: number): Promise<string[]> {
+export async function workspaceRoots(root: string, device: number, limit = 6): Promise<string[]> {
   const roots = [""]
   for (const group of ["apps", "packages"]) {
     const dir = join(root, group)
     if (!(await localDirectory(dir, device))) continue
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
-    for (const entry of entries.filter((item) => item.isDirectory()).slice(0, 6)) {
+    for (const entry of entries.filter((item) => item.isDirectory()).slice(0, limit)) {
       roots.push(join(group, entry.name))
     }
   }

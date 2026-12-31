@@ -463,7 +463,7 @@ export const doctorCommand: Command<DoctorCommandOptions> = {
   name: "doctor",
   description: "Check environment health, fix issues, and clean up old session data",
   usage:
-    "swiz doctor [--fix] [--aggressive] [--verbose] | swiz doctor --codex-hooks [--fix] | swiz doctor clean [--older-than <time>] [--dry-run]",
+    "swiz doctor [--fix] [--aggressive] [--verbose] | swiz doctor --codex-hooks [--fix] | swiz doctor clean [--older-than <time>] [--dry-run] | swiz doctor disk",
   options: [
     {
       flags: "--fix",
@@ -480,6 +480,10 @@ export const doctorCommand: Command<DoctorCommandOptions> = {
       description: "Replace writable hook layers with swiz hooks and report retained sources",
     },
     { flags: "--verbose", description: "Show every diagnostic row instead of grouped summaries" },
+    {
+      flags: "disk",
+      description: "List what automatic disk relief would remove, without removing it (macOS)",
+    },
     { flags: "--clean", description: "Alias for swiz doctor clean" },
     {
       flags: "clean",
@@ -507,6 +511,11 @@ export const doctorCommand: Command<DoctorCommandOptions> = {
       return runWithTimeout("Codex hook checks", DOCTOR_CHECK_TIMEOUT_MS, () =>
         runCodexHookDoctor(args, options?.fixCodexHookSources ?? fixCodexHookSources)
       )
+    }
+    if (args[0] === "disk") {
+      const { previewDiskRelief } = await import("./doctor/disk.ts")
+      console.log(await previewDiskRelief())
+      return
     }
     if (args[0] === "clean" || args[0] === "--clean") {
       await runCleanupCommand(args.slice(1), options?.codexCleanupRuntime)
