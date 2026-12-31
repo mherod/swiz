@@ -118,6 +118,19 @@ describe("PreSkillShellCommand contract", () => {
     ).toEqual({ continue: false, stopReason: "Stop the skill." })
   })
 
+  test("preserves a native policy's own wording across dispatch and wire formatting", () => {
+    const native = {
+      hookSpecificOutput: {
+        hookEventName: "PreSkillShellCommand",
+        permissionDecision: "deny",
+        permissionDecisionReason: "Obtain approval before proceeding.",
+      },
+    }
+    const result = formatPreSkillShellCommandOutput({ ...native, updatedInput: { command: "x" } })
+    expect(result).toEqual(native)
+    expect(formatPreSkillShellCommandOutput(result)).toEqual(native)
+  })
+
   test("adapts the ordinary denial once without changing the original tool guidance", () => {
     const ordinary = preToolUseDeny("Policy refused the command.")
     const result = formatPreSkillShellCommandOutput(ordinary)
@@ -127,6 +140,12 @@ describe("PreSkillShellCommand contract", () => {
     expect(reason).toContain("unknown")
     expect(reason).toContain("skill author")
     expect(formatPreSkillShellCommandOutput(result)).toEqual(result)
+    // Older dispatchers tagged the event but carried the original tool mandate through.
+    if (!("hookSpecificOutput" in ordinary)) throw new Error("Missing tool denial")
+    const legacy = {
+      hookSpecificOutput: { ...ordinary.hookSpecificOutput, hookEventName: "PreSkillShellCommand" },
+    }
+    expect(formatPreSkillShellCommandOutput(legacy)).toEqual(result)
     expect(ordinary).toMatchObject({
       hookSpecificOutput: {
         permissionDecisionReason: expect.stringContaining("Do not try to stop again"),

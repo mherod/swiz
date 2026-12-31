@@ -21,18 +21,18 @@ export type PreSkillShellCommandInput = z.infer<typeof preSkillShellCommandInput
 const SKIPPED_COMMAND =
   "This command did not run, so its result is unknown. The skill author can revise the command."
 
-export function preSkillShellCommandDeny(reason: string): Record<string, any> {
-  // The policy, dispatch strategy and wire adapter can all format the same denial.
-  const detail = stripActionRequiredFooter(reason)
+function nativeDenial(reason: string): Record<string, any> {
   return {
     hookSpecificOutput: {
       hookEventName: PRE_SKILL_SHELL_COMMAND,
       permissionDecision: "deny",
-      permissionDecisionReason: detail.endsWith(SKIPPED_COMMAND)
-        ? detail
-        : `${detail}\n\n${SKIPPED_COMMAND}`,
+      permissionDecisionReason: reason,
     },
   }
+}
+
+export function preSkillShellCommandDeny(reason: string): Record<string, any> {
+  return nativeDenial(`${stripActionRequiredFooter(reason)}\n\n${SKIPPED_COMMAND}`)
 }
 
 function responseReason(output: Record<string, any>, fallback: string): string {
@@ -58,6 +58,23 @@ function blocksInjectedCommand(output: Record<string, any>): boolean {
   return requestsInputRewrite(output)
 }
 
+function formatInjectedCommandDenial(output: Record<string, any>): Record<string, any> {
+  const reason = responseReason(
+    output,
+    "Injected skill commands cannot request approval or rewrite input. Run the command through an ordinary tool call after the skill loads."
+  )
+  // Native hooks own their wording. Rebuild only the allowed fields on each dispatch pass.
+  const specific = output.hookSpecificOutput
+  if (
+    specific?.hookEventName === PRE_SKILL_SHELL_COMMAND &&
+    specific.permissionDecision === "deny" &&
+    stripActionRequiredFooter(reason) === reason.trimEnd()
+  ) {
+    return nativeDenial(reason)
+  }
+  return preSkillShellCommandDeny(reason)
+}
+
 /** This event can veto a command, but cannot grant permission or change its arguments. */
 export function formatPreSkillShellCommandOutput(output: Record<string, any>): Record<string, any> {
   if (output.continue === false) {
@@ -69,14 +86,7 @@ export function formatPreSkillShellCommandOutput(output: Record<string, any>): R
   if (typeof output.error === "string" && output.error) {
     return preSkillShellCommandDeny(`Swiz could not check this injected command: ${output.error}`)
   }
-  if (blocksInjectedCommand(output)) {
-    return preSkillShellCommandDeny(
-      responseReason(
-        output,
-        "Injected skill commands cannot request approval or rewrite input. Run the command through an ordinary tool call after the skill loads."
-      )
-    )
-  }
+  if (blocksInjectedCommand(output)) return formatInjectedCommandDenial(output)
   const context = output.hookSpecificOutput?.additionalContext
   const message = output.systemMessage
   return {
