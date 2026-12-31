@@ -93,6 +93,12 @@ export async function reportedPushRange(
   return typeof path === "string" && path ? await reportedPushIssue(path) : undefined
 }
 
+export function describePendingPush(ctx: GitContext, range?: string): string {
+  const { branch, ahead } = ctx.gitStatus
+  const state = range ? `remains blocked for ${range}` : "is pending"
+  return `${ahead} unpublished commit${ahead === 1 ? "" : "s"} on ${branch}. Publication to ${ctx.upstream} ${state}.`
+}
+
 export async function reviewPush(
   input: StopHookInput,
   ctx: GitContext,
@@ -106,11 +112,8 @@ export async function reviewPush(
     reported?.key === range.key &&
     (await getRemoteTrackingHead(ctx.cwd, ctx.upstream)) === range.base
   ) {
-    const { branch, ahead } = ctx.gitStatus
     const report = reported.url ? ` Reported in ${reported.url}.` : ""
-    return {
-      pending: `${ahead} unpublished commit${ahead === 1 ? "" : "s"} on ${branch}. Publication to ${ctx.upstream} remains blocked for ${range.key}.${report}`,
-    }
+    return { pending: describePendingPush(ctx, range.key) + report }
   }
   return {
     action: {

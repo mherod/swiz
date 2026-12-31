@@ -15,7 +15,10 @@ import {
   useTempDir,
 } from "../../src/utils/test-utils.ts"
 import postToolGitContext from "../posttooluse-git-context.ts"
-import { collectShipChecklistStopParsed } from "../stop-ship-checklist/evaluate.ts"
+import {
+  collectShipChecklistStopParsed,
+  evaluateStopShipChecklist,
+} from "../stop-ship-checklist/evaluate.ts"
 import { evaluateStopUnownedChanges } from "../stop-unowned-changes.ts"
 import { evaluateUserpromptsubmitGitContext } from "../userpromptsubmit-git-context.ts"
 import { resolveGitContext } from "./context.ts"
@@ -106,6 +109,17 @@ async function expectPreserved() {
   expect(await runGit(cwd, ["diff", "--cached", "--name-only"])).toBe("")
   expect(await runGit(cwd, ["diff", "--name-only"])).toBe(".gitignore")
   expect(await Bun.file(join(cwd, ".gitignore")).text()).toBe(before)
+}
+
+async function oneUnpublishedCommit() {
+  const branch = await runGit(cwd, ["branch", "--show-current"])
+  await runGit(cwd, ["remote", "add", "origin", join(process.env.HOME!, "local.git")])
+  await runGit(cwd, ["update-ref", `refs/remotes/origin/${branch}`, "HEAD"])
+  await runGit(cwd, ["branch", "--set-upstream-to", `origin/${branch}`])
+  await commitFile(cwd, "done.ts", "export {}\n")
+  expect(await runGit(cwd, ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"])).toBe(
+    "0\t1"
+  )
 }
 
 describe("Stop after a session corrects ownership", () => {
@@ -322,17 +336,56 @@ describe("Stop after a session corrects ownership", () => {
   test("keeps an outstanding push separate from a disowned change", async () => {
     recordEdit(".gitignore", Date.now() - 60_000)
     disown()
-    const branch = await runGit(cwd, ["branch", "--show-current"])
-    await runGit(cwd, ["remote", "add", "origin", join(process.env.HOME!, "local.git")])
-    await runGit(cwd, ["update-ref", `refs/remotes/origin/${branch}`, "HEAD"])
-    await runGit(cwd, ["branch", "--set-upstream-to", `origin/${branch}`])
-    await commitFile(cwd, "done.ts", "export {}\n")
+    await oneUnpublishedCommit()
     expect(await evaluateStopGitStatus(input())).toEqual({})
     const result = await collectGitWorkflowStop(input(), true)
     expect(result).toMatchObject({ kind: "block", action: { kind: "push" } })
     expect(JSON.stringify(result)).not.toMatch(
       /\.gitignore|peer session|git add|working tree is clean/i
     )
+    await expectPreserved()
+  })
+
+  test("peer ownership leaves one commit pending until the hold clears (#1063)", async () => {
+    await oneUnpublishedCommit()
+    const peer = crypto.randomUUID()
+    const claim = { sessionId: peer, paths: [".gitignore"] }
+    expect(manageFileOwnership({ ...claim, action: "claim" }, cwd).ok).toBe(true)
+    await Bun.write(join(cwd, "external.ts"), "external work\n")
+    const excluded = { action: "disown", sessionId: session, paths: ["external.ts"] }
+    expect(manageFileOwnership(excluded, cwd).ok).toBe(true)
+    const base = input()
+    const payload = {
+      ...base,
+      _stopContinuationMode: "delivery",
+      _effectiveSettings: { ...base._effectiveSettings, autoContinue: true, trunkMode: true },
+    }
+    const status = ["status", "--porcelain=v2", "--branch"]
+    const original = await runGit(cwd, status)
+    expect(original).toContain("# branch.ab +1 -0")
+    for (const stop of [evaluateStopShipChecklist, evaluateStopGitStatus]) {
+      const result = await stop(payload)
+      expect(result).not.toHaveProperty("decision")
+      expect(result).toHaveProperty(
+        "systemMessage",
+        expect.stringContaining("1 unpublished commit")
+      )
+      expect(result).toHaveProperty("systemMessage", expect.stringContaining(".gitignore"))
+      expect(JSON.stringify(result)).not.toMatch(/git add|git commit|\/push|external\.ts|delivered/)
+    }
+    expect(await runGit(cwd, status)).toBe(original)
+    expect(await Bun.file(join(cwd, "external.ts")).text()).toBe("external work\n")
+    expect(manageFileOwnership({ action: "list" }, cwd).claims[0]?.session_id).toBe(peer)
+    await expectPreserved()
+
+    expect(manageFileOwnership({ ...claim, action: "release" }, cwd).ok).toBe(true)
+    disown()
+    expect(await collectGitWorkflowStop(payload, true)).toMatchObject({
+      kind: "block",
+      action: { kind: "push" },
+    })
+    expect((await collectShipChecklistStopParsed(payload))?.steps[0]?.action?.kind).toBe("push")
+    expect(await runGit(cwd, status)).toBe(original)
     await expectPreserved()
   })
 

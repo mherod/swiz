@@ -1,5 +1,6 @@
 import { type StopAction, stopActionId } from "../../src/stop-actions.ts"
 import { branchRecoveryAdvice, CHECK_UPSTREAM } from "../../src/utils/git-context-messages.ts"
+import { hasOnlyPeerOwnedChanges } from "../../src/utils/session-file-ownership.ts"
 import type { GitContext } from "./types.ts"
 
 function recovery(
@@ -43,6 +44,15 @@ function ownershipHold(ctx: GitContext): StopAction | undefined {
 
 function workflowHold(ctx: GitContext): StopAction | undefined {
   return ownershipHold(ctx) ?? branchHold(ctx)
+}
+
+/** A peer can release this hold. The session must still address its own work and branch policy. */
+export function hasPeerOnlyPushHold(ctx: GitContext): boolean {
+  return (
+    !!ctx.gitStatus.upstream &&
+    hasOnlyPeerOwnedChanges(ctx.gitStatus.lines, ctx.ownership) &&
+    !branchHold(ctx)
+  )
 }
 
 function branchHold(ctx: GitContext): StopAction | undefined {

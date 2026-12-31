@@ -20,47 +20,49 @@ import { buildCommitSteps, buildDetachedSteps, buildGitWorkflowSections } from "
 import { detectBackgroundPush } from "./background-push-detector.ts"
 import { resolveGitContext } from "./context.ts"
 import { collectDetachedWorktreeStop } from "./detached-recovery.ts"
-import { buildCommitStopAction, buildGitStopAction } from "./next-action.ts"
+import { buildCommitStopAction, buildGitStopAction, hasPeerOnlyPushHold } from "./next-action.ts"
 import { isPushCooldownActive, markPushPrompted } from "./push-cooldown-validator.ts"
-import { reportedPushRange, reviewPush } from "./push-handoff.ts"
+import { describePendingPush, reportedPushRange, reviewPush } from "./push-handoff.ts"
 import { buildTaskDesc, describeRemoteState, selectTaskSubject } from "./remote-state-validator.ts"
 import type { GitContext, GitWorkflowCollectResult } from "./types.ts"
 import { buildUncommittedReason } from "./uncommitted-changes-validator.ts"
 
-/**
- * Check for push cooldown or in-flight push.
- * Returns early decision or null to continue evaluation.
- */
-async function checkPushCooldownOrInFlight(input: StopHookInput): Promise<SwizHookOutput | null> {
-  const ctx = await resolveGitContext(input)
-  if (!ctx) return null
+function onlyAhead(ctx: GitContext): boolean {
+  const { ahead, behind, branch } = ctx.gitStatus
+  return (
+    !ctx.hasUncommitted &&
+    ahead > 0 &&
+    behind === 0 &&
+    branch !== "(detached)" &&
+    !hasUnresolvedUpstream(ctx)
+  )
+}
 
-  const {
-    hasUncommitted,
-    sessionId,
-    cwd,
-    gitStatus: { ahead, behind, branch },
-    pushCooldownMinutes,
-  } = ctx
-
-  if (hasUnresolvedUpstream(ctx) || branch === "(detached)") return null
-
-  if (!hasUncommitted && ahead > 0 && behind === 0) {
-    if (await detectBackgroundPush(cwd)) {
-      return blockStopObj(
-        "A `git push` is currently running in the background for this repository.\n\n" +
-          "Wait for it to complete before stopping. If you started it, read its output. " +
-          "If another session did, run `git status -sb` once it ends to see whether your " +
-          "commits were pushed. Then try stopping again."
-      )
-    }
-    if (await isPushCooldownActive(sessionId, cwd, branch, pushCooldownMinutes)) {
-      // A changed range needs fresh review even while the previous prompt cools down.
-      if (!(await reportedPushRange(input).catch(() => undefined))) return {}
-    }
+/** Use the same ownership and branch snapshot for both gates. Only standalone prompts cool down. */
+async function checkPendingPush(
+  input: StopHookInput,
+  ctx: GitContext,
+  standalone: boolean
+): Promise<GitWorkflowCollectResult | null> {
+  if (!onlyAhead(ctx)) return null
+  const peerHold = hasPeerOnlyPushHold(ctx)
+  if (!standalone && !peerHold) return null
+  const { sessionId, cwd, pushCooldownMinutes, gitStatus } = ctx
+  const { branch } = gitStatus
+  if (await detectBackgroundPush(cwd)) {
+    const reason =
+      "A `git push` is currently running in the background for this repository.\n\n" +
+      "Wait for it to complete before stopping. If you started it, read its output. " +
+      "If another session did, run `git status -sb` once it ends to see whether your " +
+      "commits were pushed. Then try stopping again."
+    return { kind: "hookOutput", output: { ...blockStopObj(reason), reason } }
   }
-
-  return null
+  const cooling =
+    standalone && (await isPushCooldownActive(sessionId, cwd, branch, pushCooldownMinutes))
+  if (peerHold) return satisfiedGitResult(ctx, `${describePendingPush(ctx)} `)
+  // Neither mixed ownership nor a changed range can be cleared by a previous prompt.
+  if (!cooling || gitStatus.total > 0) return null
+  return (await reportedPushRange(input).catch(() => undefined)) ? null : { kind: "ok" }
 }
 
 function hasUnresolvedUpstream(ctx: GitContext): boolean {
@@ -79,14 +81,14 @@ function hasOutstandingGitWork(ctx: GitContext, deliveryOnly: boolean): boolean 
   )
 }
 
-function satisfiedGitResult(ctx: GitContext): GitWorkflowCollectResult {
+function satisfiedGitResult(ctx: GitContext, pending = ""): GitWorkflowCollectResult {
   if (!ctx.ownership.known || ctx.gitStatus.total === 0) return { kind: "ok" }
   const peer = ctx.ownership.ownership.editedByOthers[0]
   const example = peer ? ` in ${JSON.stringify(peer)}` : ""
   return {
     kind: "ok",
     context: appendSessionFileOwnershipContext(
-      `Another active session owns uncommitted changes${example}.\nA commit is not required to stop. Leave peer files untouched.`,
+      `${pending}Another active session owns uncommitted changes${example}.\nA commit is not required to stop. Leave peer files untouched.`,
       ctx.ownership.ownership
     ),
   }
@@ -104,11 +106,14 @@ function deliveryTask(ctx: GitContext, action: ReturnType<typeof buildGitStopAct
 /** Collect the plan for both the standalone stop and the combined shipping checklist. */
 async function collectGitWorkflowStopAfterDetachedCheck(
   input: StopHookInput,
-  deliveryOnly = false
+  deliveryOnly = false,
+  standalone = false
 ): Promise<GitWorkflowCollectResult> {
   const ctx = await resolveGitContext(input)
   if (!ctx) return { kind: "ok" }
   if (!hasOutstandingGitWork(ctx, deliveryOnly)) return satisfiedGitResult(ctx)
+  const hold = await checkPendingPush(input, ctx, standalone)
+  if (hold) return hold
 
   const { action, pending } = await reviewPush(input, ctx, buildGitStopAction(ctx))
   if (pending) return { kind: "ok", context: pending }
@@ -248,10 +253,7 @@ async function evaluateFullGitWorkflow(
   const detached = deliveryOnly ? null : await evaluateDetachedWorktree(input)
   if (detached) return detached
 
-  const pushShortCircuit = await checkPushCooldownOrInFlight(input)
-  if (pushShortCircuit !== null) return pushShortCircuit
-
-  const r = await collectGitWorkflowStopAfterDetachedCheck(input, deliveryOnly)
+  const r = await collectGitWorkflowStopAfterDetachedCheck(input, deliveryOnly, true)
   if (r.kind === "ok") return r.context ? { systemMessage: r.context } : {}
   if (r.kind === "hookOutput") return r.output
 

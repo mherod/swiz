@@ -268,6 +268,36 @@ describe("peer-owned stop exemption", () => {
     })
   }
 
+  test("a peer hold keeps publication pending without an unfinishable task (#1063)", async () => {
+    snapshot = { ...snapshot, ahead: 2, upstream: "origin/main" }
+    for (const stop of [evaluateStopGitStatus, evaluateStopShipChecklist]) {
+      const output = hookOutputSchema.parse(await stop(input()))
+      expect(output.decision).toBeUndefined()
+      expect(output.systemMessage).toContain("2 unpublished commits")
+      expect(output.systemMessage).toContain("origin/main")
+      expect(output.systemMessage).toContain("Leave peer files untouched")
+      normalizeStopDispatchResponseInPlace(output, "Stop")
+      expect(output.reason).toContain("2 unpublished commits")
+      expect(output.reason).not.toMatch(/\/push|git add|git commit/)
+    }
+    expect(createTask).not.toHaveBeenCalled()
+  })
+
+  test("a peer cannot hide another Git blocker or an independent CI failure", async () => {
+    snapshot = { ...snapshot, ahead: 1, upstream: "origin/main" }
+    for (const extra of [{ behind: 1 }, { upstreamGone: true }, { branch: "other" }]) {
+      const initial = snapshot
+      snapshot = { ...initial, ...extra }
+      expect((await collectGitWorkflowStop(input())).kind).toBe("block")
+      snapshot = initial
+    }
+    ci.mockResolvedValue({ kind: "ci", summary: "CI failed.", planSteps: ["Inspect CI."] })
+    const result = await collectShipChecklistStopParsed(input())
+    expect(result?.blocked).toBe(true)
+    expect(result?.steps.map((step) => step.kind)).toEqual(["ci"])
+    expect(result?.context).toContain("1 unpublished commit")
+  })
+
   test("an in-flight push blocks even during the prompt cooldown", async () => {
     snapshot = { ...snapshot, ahead: 1, upstream: "origin/main" }
     backgroundPush.mockResolvedValue(true)
@@ -275,6 +305,9 @@ describe("peer-owned stop exemption", () => {
     const output = hookOutputSchema.parse(await evaluateStopGitStatus(input()))
     expect(output.decision).toBe("block")
     expect(output.reason).toContain("currently running in the background")
+    const composed = hookOutputSchema.parse(await evaluateStopShipChecklist(input()))
+    expect(composed.decision).toBe("block")
+    expect(composed.reason).toContain("currently running in the background")
   })
 
   test("peer dirt uses the existing cooldown when no push is running", async () => {
@@ -282,6 +315,7 @@ describe("peer-owned stop exemption", () => {
     pushCooldown.mockResolvedValue(true)
     const output = hookOutputSchema.parse(await evaluateStopGitStatus(input()))
     expect(output.decision).toBeUndefined()
+    expect(output.systemMessage).toContain("1 unpublished commit")
     expect(pushCooldown).toHaveBeenCalled()
   })
 
