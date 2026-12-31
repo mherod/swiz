@@ -312,7 +312,7 @@ function processSingleStopResult(
   blockReasons: StopFinding[],
   advisories: StopFinding[],
   reports?: StopReports
-): void {
+): StopFinding | undefined {
   if (execution.status === "skipped" || execution.status === "aborted") return
 
   if (resp && isBlock(resp)) {
@@ -323,7 +323,7 @@ function processSingleStopResult(
     if (issue) {
       log(`   ⚠ block from ${execution.file} waived, reported in ${issue}`)
       execution.status = "allow-with-reason"
-      return
+      return issue.includes("#issuecomment-") ? finding : undefined
     }
     log(`   ✗ BLOCK from ${execution.file}`)
     execution.status = "block"
@@ -338,6 +338,7 @@ function processSingleStopResult(
     advisories.push(advisory)
     execution.stdoutSnippet = JSON.stringify(resp)
   }
+  return undefined
 }
 
 function applyAggregatedBlockReasons(
@@ -377,16 +378,18 @@ export function processAggregatedStopResults(
 ): void {
   const blockReasons: StopFinding[] = []
   const advisories: StopFinding[] = []
+  const reproduced: StopFinding[] = []
 
   for (const { execution, parsed: resp } of results) {
     executions.push(execution)
-    processSingleStopResult(execution, resp, blockReasons, advisories, reports)
+    const reported = processSingleStopResult(execution, resp, blockReasons, advisories, reports)
+    if (reported) reproduced.push(reported)
   }
 
   if (blockReasons.length) {
     applyAggregatedBlockReasons(finalResponse, blockReasons, reports, repeated)
   } else if (reports?.size) {
-    finalResponse.systemMessage = reportedStopMessage(reports)
+    finalResponse.systemMessage = reportedStopMessage(reports, selectStopAction(reproduced)?.reason)
   } else {
     const advisory = selectStopAction(advisories)
     if (advisory) finalResponse.systemMessage = advisory.reason

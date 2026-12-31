@@ -941,8 +941,8 @@ async function skippedStopTasks(ctx: DispatchContext) {
 async function taskStopResponse(ctx: DispatchContext, block: HookOutput): Promise<HookOutput> {
   const hook = "stop-incomplete-tasks"
   const reports = await readStopReports(ctx.payload, ctx.agentId, [hook])
-  if (reports?.size) return { systemMessage: reportedStopMessage(reports) }
   const reason = renderStopFinding(hook, block.reason ?? "")
+  if (reports?.size) return { systemMessage: reportedStopMessage(reports, reason) }
   if (!reports) return { ...block, reason }
   const repeated = await repeatedStopHooks(ctx.payload, [hook])
   return { ...block, reason: offerStopReport(reason, hook, repeated.has(hook)) }

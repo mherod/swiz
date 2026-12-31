@@ -7,6 +7,8 @@ import { SWIZ_REPO } from "../utils/inline-hook-helpers.ts"
 import { tryParseJsonLine } from "../utils/jsonl.ts"
 import { reverseJsonlLines } from "../utils/jsonl-reverse.ts"
 import { escapeRegex, extractCodexExecCommands } from "../utils/shell-patterns.ts"
+import type { ToolBlock } from "./github-tool-result.ts"
+import { StopReportComments } from "./stop-report-comments.ts"
 
 const ISSUE_URL = `https://github.com/${SWIZ_REPO}/issues/`
 const ISSUE_URL_RE = new RegExp(`${escapeRegex(ISSUE_URL)}\\d+`, "g")
@@ -42,8 +44,6 @@ export const deliveredBlockSchema = z.union([
     .transform(({ payload }) => payload.content.map(({ text }) => text).join("\n")),
 ])
 
-type ToolBlock = ReturnType<typeof parseAssistantToolBlocks>[number]
-
 function mcpFilings(input: ToolBlock["input"]): IssueFiling[] {
   const parsed = mcpIssueSchema.safeParse(input)
   if (!parsed.success) return []
@@ -63,27 +63,94 @@ export function namesHook(text: string, hook: string): boolean {
   return new RegExp(`(?<![\\w-])${escapeRegex(hook)}(?![\\w-])`).test(text)
 }
 
-/** Remember which successful calls returned a link to a swiz issue. */
-function noteIssueLinks(line: string, issueByCall: Map<string, string>): void {
-  if (!line.includes(ISSUE_URL)) return
-  for (const { id, text } of successfulToolResults(line)) {
-    // `gh issue create` prints the new issue last, after any lookup in the same command.
-    const url = text.match(ISSUE_URL_RE)?.at(-1)
-    if (url) issueByCall.set(id, url)
+type Results = Map<string, { text: string; at: number }>
+type Filing = { url: string; text?: string }
+
+/** An ID-only result may be an object or an encoded string in a Codex output block. */
+function relevantResult(text: string): boolean {
+  return text.includes(ISSUE_URL) || /[,{]\s*\\?"id\\?"\s*:\s*\\?"?\d+/.test(text)
+}
+
+function* creations(block: ToolBlock, output: string): Generator<Filing> {
+  // `gh issue create` prints the new issue last, after any lookup in the same command.
+  const url = output.match(ISSUE_URL_RE)?.at(-1)
+  if (!url) return
+  for (const { repository, text } of toolFilings(block)) {
+    if (!repository || repository === SWIZ_REPO) yield { text, url }
   }
 }
 
-function swizFilings(line: string, issueByCall: Map<string, string>) {
-  if (!issueByCall.size || !/issue/i.test(line)) return []
-  return parseAssistantToolBlocks(line).flatMap((block) => {
+function* swizFilings(line: string, results: Results, comments: StopReportComments, at: number) {
+  for (const block of parseAssistantToolBlocks(line)) {
     const id = block.id ?? ""
-    const url = issueByCall.get(id)
-    if (!url) return []
-    issueByCall.delete(id)
-    return toolFilings(block)
-      .filter(({ repository }) => !repository || repository === SWIZ_REPO)
-      .map(({ text }) => ({ text, url }))
-  })
+    const output = results.get(id)
+    if (!output) continue
+    results.delete(id)
+    const comment = comments.observe(block, output, at)
+    if (comment) yield { url: comment }
+    else yield* creations(block, output.text)
+  }
+}
+
+const entryScope = z.object({
+  type: z.string(),
+  sessionId: z.string().optional(),
+  session_id: z.string().optional(),
+  payload: z.object({ id: z.string().optional() }).optional(),
+})
+
+function scope(line: string, session?: string) {
+  if (!session || !line.includes("session")) return "read"
+  const entry = entryScope.safeParse(tryParseJsonLine(line)).data
+  if (!entry) return "skip"
+  if (entry.type === "session_meta") return entry.payload?.id === session ? "start" : "foreign"
+  const id = entry.sessionId ?? entry.session_id
+  return id && id !== session ? "skip" : "read"
+}
+
+function recordKind(line: string) {
+  if (line.includes('"session_meta"')) return "metadata"
+  if (line.includes('"tool_result"') || line.includes('_call_output"')) {
+    return relevantResult(line) ? "result" : null
+  }
+  if (/"(?:tool_use|custom_tool_call|function_call)"/.test(line)) {
+    return /issue/i.test(line) ? "call" : null
+  }
+  if (line.includes("Stop hook feedback:") || line.includes("<hook_prompt ")) return "prompt"
+  return null
+}
+
+function collectResults(line: string, results: Results, at: number): void {
+  for (const { id, text } of successfulToolResults(line)) {
+    if (relevantResult(text)) results.set(id, { text, at })
+  }
+}
+
+/** Retain only prompts and filings. Issue metadata can precede or follow the write. */
+async function readEvidence(path: string, comments: StopReportComments, session?: string) {
+  const results: Results = new Map()
+  const entries: Array<string | Filing> = []
+  const file = Bun.file(path)
+  const { size } = await file.stat()
+  let at = 0
+  for await (const line of reverseJsonlLines(file, size)) {
+    const kind = recordKind(line)
+    if (!kind) continue
+    at++
+    const boundary = scope(line, session)
+    if (boundary === "foreign") return []
+    if (boundary === "start") break
+    if (boundary === "skip") continue
+    if (kind === "prompt") {
+      const prompt = deliveredBlockSchema.safeParse(tryParseJsonLine(line)).data
+      if (prompt) entries.push(prompt)
+    } else if (kind === "result") {
+      collectResults(line, results, at)
+    } else if (results.size) {
+      entries.push(...swizFilings(line, results, comments, at))
+    }
+  }
+  return entries
 }
 
 interface Report {
@@ -93,12 +160,7 @@ interface Report {
 }
 
 /** Only the preceding delivered prompt can bind an issue to a particular outgoing range. */
-function precedingBlock(line: string, pending: Map<string, string>): Report[] {
-  if (!line.includes("Stop hook feedback:") && !line.includes("<hook_prompt ")) {
-    return []
-  }
-  const prompt = deliveredBlockSchema.safeParse(tryParseJsonLine(line)).data
-  if (!prompt) return []
+function precedingBlock(prompt: string, pending: Map<string, string>): Report[] {
   const range = prompt.match(/Push blocked ([a-f0-9]{12}\.\.[a-f0-9]{12}\/[a-f0-9]+) because /)?.[1]
   const reports: Report[] = []
   for (const [hook, url] of pending) {
@@ -110,20 +172,24 @@ function precedingBlock(line: string, pending: Map<string, string>): Report[] {
 }
 
 /** Newest first: result, then call, then the Stop that asked for the report. */
-export async function* stopReportEvidence(path: string, hooks: string[]): AsyncGenerator<Report> {
-  const issueByCall = new Map<string, string>()
+export async function* stopReportEvidence(
+  path: string,
+  hooks: string[],
+  session?: string
+): AsyncGenerator<Report> {
+  const comments = new StopReportComments()
   const pending = new Map<string, string>()
-  const file = Bun.file(path)
-  const { size } = await file.stat()
-  for await (const line of reverseJsonlLines(file, size)) {
-    if (pending.size) yield* precedingBlock(line, pending)
-    noteIssueLinks(line, issueByCall)
-    for (const { text, url } of swizFilings(line, issueByCall)) {
-      for (const hook of hooks) {
-        if (!namesHook(text, hook)) continue
-        if (!PUSH_HOOKS.includes(hook)) yield { hook, url }
-        else if (!pending.has(hook)) pending.set(hook, url)
-      }
+  for (const entry of await readEvidence(path, comments, session)) {
+    if (typeof entry === "string") {
+      yield* precedingBlock(entry, pending)
+      continue
+    }
+    const { url, text } = entry
+    for (const hook of hooks) {
+      const named = text === undefined ? comments.matches(url, hook) : namesHook(text, hook)
+      if (!named) continue
+      if (!PUSH_HOOKS.includes(hook)) yield { hook, url }
+      else if (!pending.has(hook)) pending.set(hook, url)
     }
   }
   // Older transcripts may have a filing without Stop feedback. It cannot identify a push.
@@ -131,9 +197,10 @@ export async function* stopReportEvidence(path: string, hooks: string[]): AsyncG
 }
 
 export async function reportedPushIssue(
-  path: string
+  path: string,
+  session?: string
 ): Promise<{ key: string; url: string } | undefined> {
-  for await (const report of stopReportEvidence(path, PUSH_HOOKS)) {
+  for await (const report of stopReportEvidence(path, PUSH_HOOKS, session)) {
     if (report.pushRange) return { key: report.pushRange, url: report.url }
   }
   return undefined

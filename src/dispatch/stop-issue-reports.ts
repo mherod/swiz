@@ -2,9 +2,9 @@
  * The way out of a Stop block the agent cannot resolve: file a swiz issue about the hook that
  * raised it. The offer gets firmer when the same hook blocks again soon after.
  *
- * The transcript is the evidence. A report counts when the session ran a command that files an
- * issue naming the hook, and that call succeeded with a link to a swiz issue. Reports for an
- * outgoing range belong to the Git check shared by both gates. They never waive a whole hook.
+ * The transcript must show the session filed an issue naming the hook or posted a verified
+ * comment on a matching open issue. Reports for an outgoing range belong to the Git check
+ * shared by both gates. They never waive a whole hook.
  */
 
 import { z } from "zod"
@@ -39,9 +39,13 @@ function canReport(hook: string): boolean {
   return isBuiltInHook(hook) && !SECURITY_HOOKS.has(hook)
 }
 
-async function findReports(transcriptPath: string, hooks: string[]): Promise<StopReports> {
+async function findReports(
+  transcriptPath: string,
+  hooks: string[],
+  session?: string
+): Promise<StopReports> {
   const reports: StopReports = new Map()
-  for await (const { hook, url, pushRange } of stopReportEvidence(transcriptPath, hooks)) {
+  for await (const { hook, url, pushRange } of stopReportEvidence(transcriptPath, hooks, session)) {
     if (!pushRange && !reports.has(hook)) reports.set(hook, url)
     if (reports.size === hooks.length) break
   }
@@ -65,7 +69,9 @@ export async function readStopReports(
   // Unidentified callers are treated as Claude, as elsewhere in dispatch.
   if (!hooks.length || !REPORTING_AGENTS.has(agentId ?? "claude")) return undefined
   // An unreadable transcript proves nothing, so the block stands.
-  const found = await Promise.all(paths.map((path) => findReports(path, hooks).catch(() => null)))
+  const found = await Promise.all(
+    paths.map((path) => findReports(path, hooks, payload.session_id).catch(() => null))
+  )
   const readable = found.filter((reports) => reports !== null)
   return readable.length ? new Map(readable.flatMap((reports) => [...reports])) : undefined
 }
@@ -121,7 +127,11 @@ export function offerStopReport(message: string, file: string, repeated = false)
 }
 
 /** Shown to the person when reports are the only reason the agent could stop. */
-export function reportedStopMessage(reports: StopReports): string {
+export function reportedStopMessage(reports: StopReports, failure?: string): string {
   const waived = [...reports].map(([hook, url]) => `\`${hook}\` (${url})`)
-  return compactStopMessage(`Stop allowed. Reported to swiz: ${waived.join(", ")}`)
+  const message = `Stop allowed. Reported to swiz: ${waived.join(", ")}`
+  if (!failure || ![...reports.values()].some((url) => url.includes("#issuecomment-"))) {
+    return compactStopMessage(message)
+  }
+  return compactStopMessage(failure, message)
 }

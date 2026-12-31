@@ -40,6 +40,28 @@ function codexCall(type: "function_call" | "custom_tool_call", payload: object, 
   ]
 }
 
+/** The connector returns structured data. Codex records what the exec cell rendered. */
+function connector(name: string, input: object, output: object, id: string) {
+  const code = `const result = await tools.mcp__codex_apps__github_${name}(${line(input)}); text(result.structuredContent)`
+  return [
+    line({
+      type: "response_item",
+      payload: { type: "custom_tool_call", name: "exec", call_id: id, input: code },
+    }),
+    line({
+      type: "response_item",
+      payload: {
+        type: "custom_tool_call_output",
+        call_id: id,
+        output: [
+          { type: "input_text", text: "Script completed\nWall time 0.8 seconds\nOutput:\n" },
+          { type: "input_text", text: line(output) },
+        ],
+      },
+    }),
+  ]
+}
+
 interface StopOptions {
   hooks?: Record<string, Record<string, unknown>>
   agentId?: string | null
@@ -279,6 +301,174 @@ describe("report scope for a push (#1062)", () => {
       expect(response.reason).toStartWith(BLOCK.reason)
     }
   )
+})
+
+describe("verified reproduction on an existing issue (#1072)", () => {
+  const hook = "stop-ship-checklist"
+  const url = "https://github.com/mherod/swiz/issues/1069"
+  const id = 8199910702
+  const link = `${url}#issuecomment-${id}`
+  const body = "Reproduced on this run. The job never started."
+  const issue = {
+    url,
+    issue_number: 1069,
+    state: "open",
+    title: `${hook}: repeated --log-failed instruction when a job never started`,
+  }
+  const options = {
+    hooks: { [hook]: { decision: "block", reason: "CI failed.\nInspect the job." } },
+    agentId: "codex",
+    payload: { session_id: "this-session" },
+  }
+  const target = { repository_full_name: "mherod/swiz", issue_number: 1069 }
+  const lookup = (overrides = {}, key = "view") =>
+    connector("fetch_issue", target, { issue: { ...issue, ...overrides }, url }, key)
+  const post = (overrides = {}, result = { id }) =>
+    connector(
+      "add_comment_to_issue",
+      {
+        repo_full_name: "mherod/swiz",
+        pr_number: 1069,
+        comment: body,
+        ...overrides,
+      },
+      result,
+      "write"
+    )
+  const readback = (overrides = {}) =>
+    connector(
+      "fetch_issue_comments",
+      { repo_full_name: "mherod/swiz", issue_number: 1069 },
+      { comments: [{ id, url: link, body, ...overrides }], url },
+      "read"
+    )
+  const verified = [...lookup(), ...post(), ...readback()]
+
+  test("links the verified comment and keeps the underlying failure visible", async () => {
+    const response = await stop(verified, options)
+    expect(response.decision).toBeUndefined()
+    expect(response.reason).toContain(link)
+    expect(response.reason).toContain("CI failed.")
+    expect(response.reason).not.toContain("issue titled")
+    expect(response.hookExecutions[0].stdoutSnippet).toContain("Inspect the job.")
+    expect(fitsStopMessage(response.reason)).toBe(true)
+  })
+
+  test("accepts a completed CLI post or a direct connector receipt for the same issue", async () => {
+    const read = bash(
+      "gh issue view 1069 -R mherod/swiz --json title,state,url,number",
+      line({ title: issue.title, state: "OPEN", url, number: 1069 }),
+      false,
+      "view"
+    )
+    const direct = call(
+      "mcp__github__add_issue_comment",
+      { owner: "mherod", repo: "swiz", issue_number: 1069, body },
+      [{ type: "text", text: line({ id, html_url: link }) }]
+    )
+    const cli = bash(`gh issue comment 1069 --repo mherod/swiz --body "${body}"`, link)
+    for (const entries of [
+      [...read, ...cli],
+      [...direct, ...read],
+    ]) {
+      const response = await stop(entries, { ...options, agentId: "claude" })
+      expect(response.decision).toBeUndefined()
+      expect(response.reason).toContain(link)
+    }
+  })
+
+  test("only the matching hook can use the comment", async () => {
+    const response = await stop(verified, {
+      ...options,
+      hooks: { ...options.hooks, [HOOK]: BLOCK },
+    })
+    expect(response.decision).toBe("block")
+    expect(response.reason).toStartWith(BLOCK.reason)
+    expect(response.hookExecutions.map((e: { status: string }) => e.status).sort()).toEqual([
+      "allow-with-reason",
+      "block",
+    ])
+  })
+
+  const failed = call("mcp__github__add_issue_comment", { ...target, body }, link, true)
+  const cases: Array<[string, string[]]> = [
+    ["lookup alone", [...lookup(), ...readback()]],
+    ["pasted link", [...lookup(), line({ type: "assistant", message: { content: link } })]],
+    ["failed post", [...lookup(), ...failed, ...readback()]],
+    ["older readback", [...lookup(), ...readback(), ...post()]],
+    ["write without readback", [...lookup(), ...post()]],
+    ["different issue", [...lookup(), ...post({ pr_number: 1070 }), ...readback()]],
+    [
+      "conflicting issue numbers",
+      [...lookup(), ...post({ issue_number: 1069, pr_number: 1070 }), ...readback()],
+    ],
+    [
+      "conflicting repositories",
+      [
+        ...lookup(),
+        ...post({ repository_full_name: "mherod/swiz", repo_full_name: "other/repo" }),
+        ...readback(),
+      ],
+    ],
+    [
+      "different repository",
+      [...lookup(), ...post({ repo_full_name: "other/swiz" }), ...readback()],
+    ],
+    ["different comment", [...lookup(), ...post({}, { id: id + 1 }), ...readback()]],
+    ["different body", [...lookup(), ...post(), ...readback({ body: "Older comment" })]],
+    [
+      "conflicting posted body",
+      [
+        ...lookup(),
+        ...call(
+          "mcp__github__add_issue_comment",
+          { ...target, body },
+          { id, url: link, body: "Old" }
+        ),
+      ],
+    ],
+    ["different URL", [...lookup(), ...post(), ...readback({ url: `${url}#issuecomment-3` })]],
+    ["missing issue", [...post(), ...readback()]],
+    ["closed issue", [...lookup({ state: "closed" }), ...post(), ...readback()]],
+    ["closed after posting", [...verified, ...lookup({ state: "closed" }, "after")]],
+    ["changed title", [...verified, ...lookup({ title: "Different report" }, "after")]],
+    ["different snapshot", [...lookup({ issue_number: 900 }), ...post(), ...readback()]],
+    ["readback before write result", [...lookup(), post()[0]!, ...readback(), post()[1]!]],
+    [
+      "foreign tool entry",
+      [
+        ...lookup(),
+        ...post().map((s) => line({ ...JSON.parse(s), session_id: "elsewhere" })),
+        ...readback(),
+      ],
+    ],
+    [
+      "another response ID",
+      [...lookup(), post()[0]!, post()[1]!.replace('"write"', '"unrelated"'), ...readback()],
+    ],
+    [
+      "a failed nested response",
+      [
+        ...lookup(),
+        ...connector(
+          "add_comment_to_issue",
+          { ...target, comment: body },
+          { isError: true, id, url: link },
+          "write"
+        ),
+        ...readback(),
+      ],
+    ],
+    ["another hook", [...lookup({ title: `${HOOK}: failure` }), ...post(), ...readback()]],
+    ["longer hook", [...lookup({ title: `${hook}-extra: failure` }), ...post(), ...readback()]],
+    ["another session", [line({ type: "session_meta", payload: { id: "foreign" } }), ...verified]],
+    ["a result before the call", [...lookup(), ...post().reverse(), ...readback()]],
+  ]
+  test.each(cases)("rejects %s", async (_name, lines) => {
+    const response = await stop(lines, options)
+    expect(response.decision).toBe("block")
+    expect(response.reason).toContain("CI failed.")
+  })
 })
 
 describe("what does not lift a Stop block", () => {

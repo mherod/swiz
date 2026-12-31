@@ -90,7 +90,9 @@ export async function reportedPushRange(
   const key = await assistantHandoff(input)
   if (key && (!expected || key === expected)) return { key }
   const path = input.agent_transcript_path || input.transcript_path
-  return typeof path === "string" && path ? await reportedPushIssue(path) : undefined
+  return typeof path === "string" && path
+    ? await reportedPushIssue(path, input.session_id)
+    : undefined
 }
 
 export function describePendingPush(ctx: GitContext, range?: string): string {
