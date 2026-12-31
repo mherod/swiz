@@ -247,6 +247,40 @@ describe("escaping a Stop block", () => {
   })
 })
 
+describe("report scope for a push (#1062)", () => {
+  const key = "bbbbbbbbbbbb..aaaaaaaaaaaa/42"
+  const push = {
+    id: "push-main",
+    kind: "push",
+    title: "Publish main",
+    reason: "5 commits ahead.",
+    instruction: `Run /push. If prohibited, report \`Push blocked ${key} because …\`.`,
+    doneWhen: "Published",
+    pushRange: key,
+  }
+
+  test("a report for another failure cannot waive a structured push", async () => {
+    const hooks = { [HOOK]: { ...BLOCK, _stopActions: [push] } }
+    const response = await stop([claudeBlock(`${BLOCK.reason} ${OFFER}`), ...bash(FILE_ISSUE)], {
+      hooks,
+    })
+    expect(response.decision).toBe("block")
+    expect(response.reason).toContain(key)
+  })
+
+  test.each([claudeBlock, codexBlock])(
+    "a push report cannot waive a later failure",
+    async (block) => {
+      const hooks = { [HOOK]: { ...BLOCK, _stopActions: [push] } }
+      const prompt = (await stop([PROMPT], { hooks })).reason as string
+      expect(prompt).toContain(key)
+      const response = await stop([block(prompt), ...bash(FILE_ISSUE)])
+      expect(response.decision).toBe("block")
+      expect(response.reason).toStartWith(BLOCK.reason)
+    }
+  )
+})
+
 describe("what does not lift a Stop block", () => {
   const elsewhere = "https://github.com/someone/else/issues/9"
   const cases: Array<[string, string[]]> = [

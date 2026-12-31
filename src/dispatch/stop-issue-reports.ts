@@ -3,20 +3,17 @@
  * raised it. The offer gets firmer when the same hook blocks again soon after.
  *
  * The transcript is the evidence. A report counts when the session ran a command that files an
- * issue naming the hook, and that call succeeded with a link to a swiz issue. It waives that hook
- * alone, for the rest of the session, so other findings still block.
+ * issue naming the hook, and that call succeeded with a link to a swiz issue. Reports for an
+ * outgoing range belong to the Git check shared by both gates. They never waive a whole hook.
  */
 
 import { z } from "zod"
 import { compactStopMessage, withStopNote } from "../stop-feedback.ts"
-import { shellCommandFromInput } from "../tool-matchers.ts"
-import { parseAssistantToolBlocks, successfulToolResults } from "../transcript-summary.ts"
-import { type IssueFiling, issueFilings } from "../utils/github-issue-filing.ts"
 import { SWIZ_REPO } from "../utils/inline-hook-helpers.ts"
 import { tryParseJsonLine } from "../utils/jsonl.ts"
 import { reverseJsonlLines } from "../utils/jsonl-reverse.ts"
-import { escapeRegex, extractCodexExecCommands } from "../utils/shell-patterns.ts"
 import { isBuiltInHook } from "./denial-report-guidance.ts"
+import { deliveredBlockSchema, namesHook, stopReportEvidence } from "./stop-report-evidence.ts"
 
 /** Hook name to the issue that reported it. */
 export type StopReports = Map<string, string>
@@ -27,45 +24,12 @@ const SECURITY_HOOKS = new Set(["stop-secret-scanner", "stop-workflow-permission
 /** Agents whose transcripts record tool results in a shape swiz can read. */
 const REPORTING_AGENTS = new Set(["claude", "codex"])
 
-const ISSUE_URL = `https://github.com/${SWIZ_REPO}/issues/`
-const ISSUE_URL_RE = new RegExp(`${escapeRegex(ISSUE_URL)}\\d+`, "g")
-
-const MCP_ISSUE_TOOL_RE = /(?:^|__)(?:issue_write|create_issue)$/
-const mcpIssueSchema = z.object({
-  method: z.literal("create").optional(),
-  owner: z.string(),
-  repo: z.string(),
-  title: z.string(),
-  body: z.string().optional(),
-})
-
 /** A second block from one hook this soon means the agent is stuck on it. */
 const REPEAT_WINDOW_MS = 10 * 60_000
 
 const datedEntrySchema = z.looseObject({
   timestamp: z.string().transform(Date.parse).pipe(z.number()),
 })
-
-/** The text of a Stop block that reached the agent, as Claude and then Codex record it. */
-const deliveredBlockSchema = z.union([
-  z
-    .object({
-      type: z.literal("user"),
-      isMeta: z.literal(true),
-      message: z.object({ content: z.string().startsWith("Stop hook feedback:") }),
-    })
-    .transform(({ message }) => message.content),
-  z
-    .object({
-      type: z.literal("response_item"),
-      payload: z.object({
-        type: z.literal("message"),
-        role: z.literal("user"),
-        content: z.array(z.object({ text: z.string().startsWith("<hook_prompt ") })),
-      }),
-    })
-    .transform(({ payload }) => payload.content.map(({ text }) => text).join("\n")),
-])
 
 export function stopHookName(file: string): string {
   return file.replace(/^.*[\\/]/, "").replace(/\.ts$/, "")
@@ -75,63 +39,10 @@ function canReport(hook: string): boolean {
   return isBuiltInHook(hook) && !SECURITY_HOOKS.has(hook)
 }
 
-type ToolBlock = ReturnType<typeof parseAssistantToolBlocks>[number]
-
-function mcpFilings(input: ToolBlock["input"]): IssueFiling[] {
-  const parsed = mcpIssueSchema.safeParse(input)
-  if (!parsed.success) return []
-  const { owner, repo, title, body = "" } = parsed.data
-  return [{ repository: `${owner}/${repo}`.toLowerCase(), text: `${title}\n${body}` }]
-}
-
-function toolFilings({ name = "", input }: ToolBlock): IssueFiling[] {
-  if (MCP_ISSUE_TOOL_RE.test(name)) return mcpFilings(input)
-  if (name === "exec" || name === "functions.exec") {
-    return extractCodexExecCommands(input?.code ?? input?.input ?? "").flatMap(issueFilings)
-  }
-  // Other tools have no command, so this finds nothing in them.
-  return issueFilings(shellCommandFromInput(input))
-}
-
-function names(text: string, hook: string): boolean {
-  return new RegExp(`(?<![\\w-])${escapeRegex(hook)}(?![\\w-])`).test(text)
-}
-
-/** Remember which successful calls returned a link to a swiz issue. */
-function noteIssueLinks(line: string, issueByCall: Map<string, string>): void {
-  if (!line.includes(ISSUE_URL)) return
-  for (const { id, text } of successfulToolResults(line)) {
-    // `gh issue create` prints the new issue last, after any lookup in the same command.
-    const url = text.match(ISSUE_URL_RE)?.at(-1)
-    if (url) issueByCall.set(id, url)
-  }
-}
-
-/** The filings behind those links, with what each one says. */
-function swizFilings(line: string, issueByCall: Map<string, string>) {
-  if (!issueByCall.size || !/issue/i.test(line)) return []
-  return parseAssistantToolBlocks(line).flatMap((block) => {
-    const url = issueByCall.get(block.id ?? "")
-    if (!url) return []
-    return toolFilings(block)
-      .filter(({ repository }) => !repository || repository === SWIZ_REPO)
-      .map(({ text }) => ({ text, url }))
-  })
-}
-
-/** Reads newest first, so a call's result is always seen before the call itself. */
 async function findReports(transcriptPath: string, hooks: string[]): Promise<StopReports> {
   const reports: StopReports = new Map()
-  const issueByCall = new Map<string, string>()
-  const file = Bun.file(transcriptPath)
-  const { size } = await file.stat()
-  for await (const line of reverseJsonlLines(file, size)) {
-    noteIssueLinks(line, issueByCall)
-    for (const { text, url } of swizFilings(line, issueByCall)) {
-      for (const hook of hooks) {
-        if (!reports.has(hook) && names(text, hook)) reports.set(hook, url)
-      }
-    }
+  for await (const { hook, url, pushRange } of stopReportEvidence(transcriptPath, hooks)) {
+    if (!pushRange && !reports.has(hook)) reports.set(hook, url)
     if (reports.size === hooks.length) break
   }
   return reports
@@ -173,7 +84,7 @@ async function findRecentBlocks(
     if (!entry) continue
     if (entry.timestamp < cutoff) break
     const text = deliveredBlockSchema.safeParse(entry).data
-    if (text) for (const hook of hooks) if (names(text, hook)) repeated.add(hook)
+    if (text) for (const hook of hooks) if (namesHook(text, hook)) repeated.add(hook)
   }
   return repeated
 }

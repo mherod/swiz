@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { reportedPushIssue } from "../../src/dispatch/stop-report-evidence.ts"
 import { getCanonicalPathHash, getRemoteTrackingHead, git } from "../../src/git-helpers.ts"
 import type { StopHookInput } from "../../src/schemas.ts"
 import type { StopAction } from "../../src/stop-actions.ts"
@@ -71,7 +72,7 @@ function transcriptHandoff(lines: string[]): string | undefined {
   return undefined
 }
 
-export async function reportedPushRange(input: StopHookInput): Promise<string | undefined> {
+async function assistantHandoff(input: StopHookInput): Promise<string | undefined> {
   const current =
     typeof input.last_assistant_message === "string" && handoffIn(input.last_assistant_message)
   if (current) return current
@@ -82,6 +83,16 @@ export async function reportedPushRange(input: StopHookInput): Promise<string | 
   return transcriptHandoff(lines ?? [])
 }
 
+export async function reportedPushRange(
+  input: StopHookInput,
+  expected?: string
+): Promise<{ key: string; url?: string } | undefined> {
+  const key = await assistantHandoff(input)
+  if (key && (!expected || key === expected)) return { key }
+  const path = input.agent_transcript_path || input.transcript_path
+  return typeof path === "string" && path ? await reportedPushIssue(path) : undefined
+}
+
 export async function reviewPush(
   input: StopHookInput,
   ctx: GitContext,
@@ -90,14 +101,15 @@ export async function reviewPush(
   if (action?.kind !== "push" || !input.session_id) return { action }
   const range = await reviewedRange(ctx, input.session_id)
   if (!range) return { action }
-  const reported = await reportedPushRange(input).catch(() => undefined)
+  const reported = await reportedPushRange(input, range.key).catch(() => undefined)
   if (
-    reported === range.key &&
+    reported?.key === range.key &&
     (await getRemoteTrackingHead(ctx.cwd, ctx.upstream)) === range.base
   ) {
     const { branch, ahead } = ctx.gitStatus
+    const report = reported.url ? ` Reported in ${reported.url}.` : ""
     return {
-      pending: `${ahead} unpublished commit${ahead === 1 ? "" : "s"} on ${branch}. Publication to ${ctx.upstream} remains blocked for ${range.key}.`,
+      pending: `${ahead} unpublished commit${ahead === 1 ? "" : "s"} on ${branch}. Publication to ${ctx.upstream} remains blocked for ${range.key}.${report}`,
     }
   }
   return {

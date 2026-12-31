@@ -300,6 +300,12 @@ export function processBlockingResults(
   applyMergedContextToResponse(finalResponse, contexts.filter(Boolean), hookEventName)
 }
 
+/** Only the shared Git check can confirm that a report covers the current outgoing range. */
+function reportForFinding(finding: StopFinding, reports?: StopReports): string | undefined {
+  if (finding.actions.some((action) => action.kind === "push")) return undefined
+  return reports?.get(stopHookName(finding.file))
+}
+
 function processSingleStopResult(
   execution: HookExecution,
   resp: Record<string, any> | null,
@@ -312,7 +318,8 @@ function processSingleStopResult(
   if (resp && isBlock(resp)) {
     // Preserve complete diagnostics in the existing hook execution log, not in the prompt.
     execution.stdoutSnippet = JSON.stringify(resp)
-    const issue = reports?.get(stopHookName(execution.file))
+    const finding = readStopFinding(execution.file, resp)
+    const issue = reportForFinding(finding, reports)
     if (issue) {
       log(`   ⚠ block from ${execution.file} waived, reported in ${issue}`)
       execution.status = "allow-with-reason"
@@ -320,7 +327,7 @@ function processSingleStopResult(
     }
     log(`   ✗ BLOCK from ${execution.file}`)
     execution.status = "block"
-    blockReasons.push(readStopFinding(execution.file, resp))
+    blockReasons.push(finding)
     return
   }
 
