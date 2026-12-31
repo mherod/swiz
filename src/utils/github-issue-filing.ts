@@ -1,4 +1,4 @@
-/** Recognise shell commands that file or close GitHub issues, including wrapped invocations. */
+/** Recognise shell commands that operate on GitHub issues, including wrapped invocations. */
 
 import { basename } from "node:path"
 import { accountArgument } from "../github-repository-access.ts"
@@ -44,12 +44,17 @@ function repositorySlug(value: string | undefined): string | undefined {
   return parts && parts.length > 1 ? parts.slice(-2).join("/").toLowerCase() : undefined
 }
 
-/** The command and subcommand. `gh` also accepts the repository flag before either of them. */
+/** Command, subcommand and first operand. Never take a title, filter or body for the operand. */
 function commandWords(args: string[]): string[] {
   const words: string[] = []
-  for (let index = 0; index < args.length && words.length < 2; index++) {
+  for (let index = 0; index < args.length && words.length < 3; index++) {
     const arg = args[index]!
-    if (REPOSITORY_FLAGS.includes(arg)) index++
+    if (
+      /^(?:-R|--repo|-b|--body|-F|--body-file|--json|-q|--jq|-t|--template|--reason|-L|--limit)$/.test(
+        arg
+      )
+    )
+      index++
     else if (!arg.startsWith("-")) words.push(arg)
   }
   return words
@@ -68,11 +73,13 @@ function apiFiling(args: string[]): IssueFiling | null {
   return { text, ...(!inferred && { repository: `${owner}/${repo}`.toLowerCase() }) }
 }
 
-function ghFiling(args: string[], env: Map<string, string>): IssueFiling | null {
-  const [command, action] = commandWords(args)
+function ghFiling({
+  args,
+  words: [command, action],
+  repository,
+}: GithubCliCommand): IssueFiling | null {
   if (command === "api") return apiFiling(args)
   if (command !== "issue" || (action !== "create" && action !== "new")) return null
-  const repository = repositorySlug(flagValue(args, REPOSITORY_FLAGS) ?? env.get("GH_REPO"))
   return { text: args.join("\n"), ...(repository && { repository }) }
 }
 
@@ -180,17 +187,30 @@ export function invokesIssueClose(command: string): boolean {
   return invocations.some(({ args }) => closesIssue(expandVariables(args, variables)))
 }
 
-/** Every issue the command would file. Quoted examples, comments and heredoc text do not count. */
-export function issueFilings(command: string): IssueFiling[] {
+interface GithubCliCommand {
+  args: string[]
+  words: string[]
+  repository?: string
+}
+
+/** Resolve wrappers and repository options once for both issue targeting and filing evidence. */
+export function githubCliCommands(command: string): GithubCliCommand[] {
   try {
     const invocations = shellInvocations(command)
     const variables = shellVariables(invocations)
     return invocations.flatMap(({ args, env }) => {
       const gh = ghArguments(expandVariables(args, variables))
-      return (gh && ghFiling(gh, new Map([...variables, ...env]))) ?? []
+      if (!gh) return []
+      const repo = flagValue(gh, REPOSITORY_FLAGS) ?? env.get("GH_REPO") ?? variables.get("GH_REPO")
+      return [{ args: gh, words: commandWords(gh), repository: repositorySlug(repo) }]
     })
   } catch {
     // An unparseable command proves nothing.
     return []
   }
+}
+
+/** Every issue the command would file. Quoted examples, comments and heredoc text do not count. */
+export function issueFilings(command: string): IssueFiling[] {
+  return githubCliCommands(command).flatMap((invocation) => ghFiling(invocation) ?? [])
 }

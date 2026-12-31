@@ -76,6 +76,7 @@ import {
   logHeader,
   withLogBuffer,
 } from "./index.ts"
+import { checkIssueScope } from "./issue-scope.ts"
 import { backfillPayloadDefaults } from "./payload-backfill.ts"
 import { normalizeAgentHookPayload } from "./payload-normalize.ts"
 import { sessionUsageKey } from "./session-usage-key.ts"
@@ -874,8 +875,8 @@ function assertDispatchResponseMatchesWire(
 
 /**
  * MCP tool names follow the convention `mcp__<server>__<tool>`. When the
- * `ignoreMcpTools` setting is enabled (default), dispatch returns an allow
- * envelope without loading the manifest or running any hooks for these calls.
+ * `ignoreMcpTools` setting is enabled (default), ordinary calls skip the
+ * manifest after the issue scope check. Banned browser tools still dispatch.
  * Only preToolUse is short-circuited here; postToolUse dispatches so hooks
  * flagged `sideEffect` still run (advisory ones are dropped in blockingStrategy).
  */
@@ -959,6 +960,18 @@ async function checkEarlyDispatchSkips(ctx: DispatchContext): Promise<Record<str
   if (!ctx.repositoryCapability.isRepo && ctx.canonicalEvent !== "preSkillShellCommand") {
     log(`   ⏭ no .git in cwd, skipping dispatch`)
     return buildSkipResponse(ctx)
+  }
+
+  if (ctx.canonicalEvent === "preToolUse" && ctx.toolName) {
+    const denial = await checkIssueScope(
+      ctx.toolName,
+      ctx.payload,
+      ctx.repositoryCapability.repoSlug
+    )
+    if (denial) {
+      normalizeDispatchResponse(denial, ctx)
+      return denial
+    }
   }
 
   if (await shouldSkipMcpToolDispatch(ctx)) {

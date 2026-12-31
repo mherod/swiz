@@ -510,7 +510,7 @@ With both `allow-worktrees` and trunk mode enabled, the PreToolUse hook and shel
 | `critiquesEnabled` / `critiques-enabled`                                                    |         `true` |    No     | global                   | Include process/product critiques in auto-continue output                                                                          | `false`       |
 | `pushGate` / `push-gate`                                                                    |        `false` |    No     | global, project          | Require explicit approval before push                                                                                              | `true`        |
 | `skipSecretScan` / `skip-secret-scan`                                                       |        `false` |    No     | global                   | Skip outgoing secret scanning; leave disabled for normal use                                                                       | `false`       |
-| `ignoreMcpTools` / `ignore-mcp-tools`                                                       |         `true` |    No     | global                   | Skip hooks for `mcp__*` tool calls                                                                                                 | `false`       |
+| `ignoreMcpTools` / `ignore-mcp-tools`                                                       |         `true` |    No     | global                   | Skip ordinary MCP hooks. Issue scope, blocked browsers and required post-tool state updates still apply.                           | `false`       |
 | `relaxSubagentHooks` / `relax-subagent-hooks`                                               |         `true` |    No     | global                   | Relax enforcement for orchestrated subagent sessions                                                                               | `false`       |
 | `mcpChannels` / `mcp-channels`                                                              |        `false` |    No     | global                   | Enable Claude channel capabilities in `swiz mcp`                                                                                   | `true`        |
 | `sandboxedEdits` / `sandboxed-edits`                                                        |         `true` |    No     | global                   | Restrict edits to the cwd and temporary directories                                                                                | `true`        |
@@ -790,6 +790,10 @@ Blocked or deferred unfinished tasks may move from `in_progress` back to `pendin
 ### `swiz dispatch`
 
 Fan out a hook event to all matching scripts in the manifest. This is the command that agent configs invoke — it reads a JSON payload from stdin and calls every hook registered for the event.
+
+**GitHub issue numbers.** When you ask an agent to work on `#42` or run `/work-on-issue 42`, Swiz scopes that number to the checkout’s GitHub origin. If the issue lookup returns 404, the agent should ask which repository you meant before looking elsewhere. To select another repository, name `owner/repo#42` or paste the full GitHub issue URL in your request or reply.
+
+Swiz checks recognised GitHub MCP requests and `gh` commands during `PreToolUse`, before account checks and the `ignoreMcpTools` shortcut. It reads the current request from the session transcript. An assistant’s suggestion, a tool result or an earlier task cannot authorise a repository. The check needs a readable transcript and a recognisable numbered request. It does not inspect arbitrary network traffic.
 
 ```bash
 swiz dispatch <event>                       # dispatch an event, reading payload from stdin
