@@ -69,6 +69,7 @@ import {
   stripQuotedShellStrings,
   tokenizeShellSegment,
 } from "../src/utils/shell-patterns.ts"
+import { substitutionSpans } from "../src/utils/shell-substitutions.ts"
 
 interface Rule {
   /** Returns true if this rule matches the command. */
@@ -227,7 +228,7 @@ function cdCorrection(command: string, cwd: string, rules: Rule[]): string | nul
   const directory = resolve(cwd, path)
   const next = match[2] ?? ""
   // A partial rewrite of a chain could run the remaining steps in the wrong directory.
-  const stripped = stripQuotedShellStrings(next, { preserveQuotePairs: true })
+  const stripped = shellSyntax(next)
   if (/[|`;&<>]/.test(stripped) || commandRulesOutput(rules, next, stripped)) {
     return directory === cwd
       ? "You're already in this directory. Drop `cd` and check the remaining steps separately."
@@ -357,6 +358,21 @@ async function isFreshQuotedTempReport(command: string, cwd: string): Promise<bo
   } catch {
     return false
   }
+}
+
+/** Quotes inside a substitution belong to its command, even inside a double-quoted word. */
+function shellSyntax(command: string): string {
+  const bodies = /[$<>]\(|`/.test(command) ? substitutionSpans(command) : []
+  let outer = ""
+  let cursor = 0
+  for (const { start, end } of bodies) {
+    // Keep the delimiters so that e.g. > >(cmd) still looks like process substitution.
+    outer += `${command.slice(cursor, start)}...`
+    cursor = end
+  }
+  outer += command.slice(cursor)
+  const stripped = stripQuotedShellStrings(outer, { preserveQuotePairs: true })
+  return [stripped, ...bodies.map(({ value }) => shellSyntax(value))].join("\n")
 }
 
 function isShellFileWrite(c: string): boolean {
@@ -875,7 +891,7 @@ export async function evaluatePretooluseBannedCommands(input: unknown): Promise<
   if (!isShellTool(parsed.tool_name ?? "")) return {}
   const { command, cwd } = parseHookInput(parsed as Record<string, any>)
   const RULES = await buildRules(parsed as Record<string, unknown>, cwd)
-  const strippedCommand = stripQuotedShellStrings(command, { preserveQuotePairs: true })
+  const strippedCommand = shellSyntax(command)
 
   const stashRetirementBlock = await requirePruneBranchesForStashRetirement(
     command,

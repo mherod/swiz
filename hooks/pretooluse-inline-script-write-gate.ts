@@ -4,6 +4,7 @@
 // Catches: node/bun -e, python -c (more runtimes added via RUNTIME_DEFS).
 // Inline eval scripts bypass file-change review the same way Write/Edit tool calls do.
 
+import { basename } from "node:path"
 import { resolveShellCwd } from "../src/cwd.ts"
 import {
   preToolUseAllow,
@@ -13,9 +14,9 @@ import {
   type SwizToolHook,
 } from "../src/SwizHook.ts"
 import { shellHookInputSchema } from "../src/schemas.ts"
+import { shellInvocations } from "../src/utils/dependency-commands.ts"
 import { isExcludedSourcePath } from "../src/utils/edit-projection.ts"
 import { existingProjectFiles, listFiles } from "../src/utils/project-file-edits.ts"
-import { splitShellSegments } from "../src/utils/shell-patterns.ts"
 import { findFileWrites } from "../src/utils/source-write-detection.ts"
 import { isSafeTempPath } from "./pretooluse-banned-commands.ts"
 
@@ -190,10 +191,9 @@ const RUBY_WRITE_OPS: ReadonlyArray<{ re: RegExp; label: string }> = [
 
 interface RuntimeDef {
   name: string
-  /** Pre-check: true when the segment contains this runtime with an inline eval flag. */
-  segmentRe: RegExp
-  /** Extract the inline script body from the matched segment. */
-  extractBody: (segment: string) => string | null
+  executables: string[]
+  /** Flags or subcommands that introduce an inline script. */
+  evalFlags: string[]
   /** Write operation patterns to check within the extracted body. */
   writeOps: ReadonlyArray<{ re: RegExp; label: string }>
 }
@@ -201,53 +201,119 @@ interface RuntimeDef {
 export const RUNTIME_DEFS: ReadonlyArray<RuntimeDef> = [
   {
     name: "node/bun",
-    segmentRe: /\b(?:node|bun)\b[^|;&\n]*?\s+(?:-e|--eval)(?:=|\s)/,
-    extractBody: (seg) => extractBodyAfterFlag(seg, "-e|--eval"),
+    executables: ["node", "bun"],
+    evalFlags: ["-e", "--eval"],
     writeOps: NODE_BUN_WRITE_OPS,
   },
   {
     name: "python",
-    segmentRe: /\b(?:python3?)\b[^|;&\n]*?\s+-c\s/,
-    extractBody: (seg) => extractBodyAfterFlag(seg, "-c"),
+    executables: ["python", "python3"],
+    evalFlags: ["-c"],
     writeOps: PYTHON_WRITE_OPS,
   },
   {
     name: "lua",
-    segmentRe: /\blua\b[^|;&\n]*?\s+-e\s/,
-    extractBody: (seg) => extractBodyAfterFlag(seg, "-e"),
+    executables: ["lua"],
+    evalFlags: ["-e"],
     writeOps: LUA_WRITE_OPS,
   },
   {
     name: "powershell",
-    segmentRe: /\b(?:pwsh|powershell)\b[^|;&\n]*?\s+(?:-Command|-c)\s/,
-    extractBody: (seg) => extractBodyAfterFlag(seg, "-Command|-c"),
+    executables: ["pwsh", "powershell"],
+    evalFlags: ["-Command", "-c"],
     writeOps: POWERSHELL_WRITE_OPS,
   },
   {
     name: "php",
-    segmentRe: /\bphp\b[^|;&\n]*?\s+-r\s/,
-    extractBody: (seg) => extractBodyAfterFlag(seg, "-r"),
+    executables: ["php"],
+    evalFlags: ["-r"],
     writeOps: PHP_WRITE_OPS,
   },
   {
     name: "deno",
-    segmentRe: /\bdeno\b[^|;&\n]*?\beval\s/,
-    extractBody: extractDenoEvalBody,
+    executables: ["deno"],
+    evalFlags: ["eval"],
     writeOps: DENO_WRITE_OPS,
   },
   {
     name: "perl",
-    segmentRe: /\bperl\b[^|;&\n]*?\s+-e\s/,
-    extractBody: (seg) => extractBodyAfterFlag(seg, "-e"),
+    executables: ["perl"],
+    evalFlags: ["-e"],
     writeOps: PERL_WRITE_OPS,
   },
   {
     name: "ruby",
-    segmentRe: /\bruby\b[^|;&\n]*?\s+-e\s/,
-    extractBody: (seg) => extractBodyAfterFlag(seg, "-e"),
+    executables: ["ruby"],
+    evalFlags: ["-e"],
     writeOps: RUBY_WRITE_OPS,
   },
 ]
+
+interface InlineScript {
+  runtime: RuntimeDef
+  body: string
+}
+
+const RUNTIMES = new Map(
+  RUNTIME_DEFS.flatMap((runtime) => runtime.executables.map((name) => [name, runtime] as const))
+)
+const LAUNCHERS = new Set([
+  "timeout",
+  "gtimeout",
+  "xargs",
+  "find",
+  "fd",
+  "parallel",
+  "watch",
+  "caffeinate",
+  "npx",
+  "bunx",
+  "pnpx",
+  "npm",
+  "pnpm",
+  "yarn",
+  "uv",
+])
+const VALUE_FLAGS = new Set([
+  "--cwd",
+  "--config",
+  "--preload",
+  "--import",
+  "--loader",
+  "--require",
+  "-r",
+  "--env-file",
+  "--input-type",
+  "--conditions",
+  "--tsconfig",
+])
+
+/** Stop at a script path or --. Later flags belong to the script, not the runtime. */
+function inlineBody(runtime: RuntimeDef, args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    const equal = arg.indexOf("=")
+    const flag = equal < 0 ? arg : arg.slice(0, equal)
+    if (runtime.evalFlags.includes(flag)) return equal < 0 ? args[i + 1] : arg.slice(equal + 1)
+    if (arg === "--" || !arg.startsWith("-")) break
+    if (VALUE_FLAGS.has(arg)) i++
+  }
+  return undefined
+}
+
+/** Only a runtime invocation can supply code. A whole command in a data argument stays inert. */
+function inlineScripts(command: string): InlineScript[] {
+  const scripts: InlineScript[] = []
+  for (const { args } of shellInvocations(command)) {
+    const launched = LAUNCHERS.has(basename(args[0] ?? ""))
+    const start = launched ? args.findIndex((arg) => RUNTIMES.has(basename(arg))) : 0
+    const runtime = RUNTIMES.get(basename(args[start] ?? ""))
+    if (!runtime) continue
+    const body = inlineBody(runtime, args.slice(start + 1))
+    if (body) scripts.push({ runtime, body })
+  }
+  return scripts
+}
 
 // ── Public API ─────────────────────────────────────────────────────────────────
 
@@ -267,14 +333,9 @@ export function detectWriteOps(scriptBody: string): string[] {
  */
 export function findInlineScriptWrites(command: string): string[] {
   const found = new Set<string>()
-  for (const segment of splitShellSegments(command)) {
-    for (const runtime of RUNTIME_DEFS) {
-      if (!runtime.segmentRe.test(segment)) continue
-      const body = runtime.extractBody(segment)
-      if (!body) continue
-      for (const op of runtime.writeOps) {
-        if (op.re.test(body)) found.add(op.label)
-      }
+  for (const { runtime, body } of inlineScripts(command)) {
+    for (const op of runtime.writeOps) {
+      if (op.re.test(body)) found.add(op.label)
     }
   }
   return [...found]
@@ -300,13 +361,9 @@ async function writesOnlyNonScriptFiles(runtime: RuntimeDef, body: string): Prom
 
 /** Scripts may generate data and documents, so allow writes known to go only to such files. */
 export async function generatesOnlyNonScriptFiles(command: string): Promise<boolean> {
-  for (const segment of splitShellSegments(command)) {
-    for (const runtime of RUNTIME_DEFS) {
-      if (!runtime.segmentRe.test(segment)) continue
-      const body = runtime.extractBody(segment)
-      if (!body || !runtime.writeOps.some((op) => op.re.test(body))) continue
-      if (!(await writesOnlyNonScriptFiles(runtime, body))) return false
-    }
+  for (const { runtime, body } of inlineScripts(command)) {
+    if (!runtime.writeOps.some((op) => op.re.test(body))) continue
+    if (!(await writesOnlyNonScriptFiles(runtime, body))) return false
   }
   return true
 }
@@ -314,12 +371,10 @@ export async function generatesOnlyNonScriptFiles(command: string): Promise<bool
 /** Files of any type that are already in the project and that an inline script would change. */
 export async function findChangedProjectFiles(command: string, cwd: string): Promise<string[]> {
   const targets: string[] = []
-  for (const segment of splitShellSegments(command)) {
-    for (const runtime of RUNTIME_DEFS) {
-      if (!PARSED_RUNTIMES.has(runtime.name) || !runtime.segmentRe.test(segment)) continue
-      const writes = await findFileWrites(runtime.extractBody(segment) ?? "")
-      targets.push(...writes.flatMap((write) => write.targets))
-    }
+  for (const { runtime, body } of inlineScripts(command)) {
+    if (!PARSED_RUNTIMES.has(runtime.name)) continue
+    const writes = await findFileWrites(body)
+    targets.push(...writes.flatMap((write) => write.targets))
   }
   return await existingProjectFiles(targets, cwd, isSafeTempPath)
 }

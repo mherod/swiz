@@ -157,7 +157,7 @@ function redirectParts(raw: string): Redirect | null {
 function outputFile(operator: string, target: string): string | null {
   if (!operator.includes(">")) return null
   if (operator.endsWith("&") && /^(?:\d+|-)$/.test(target)) return null
-  return target.replace(/\)+$/, "") || null
+  return target || null
 }
 
 /** Drop `if`, `{`, `(` and similar syntax around a command. */
@@ -165,14 +165,14 @@ function withoutGrouping(words: string[]): string[] {
   const start = words.findIndex((word) => !SHELL_PREFIXES.has(word))
   const tokens = start < 0 ? [] : words.slice(start)
   if (tokens[0]) tokens[0] = tokens[0].replace(/^\(+/, "")
-  if (tokens.length) tokens[tokens.length - 1] = tokens.at(-1)!.replace(/\)+$/, "")
   return tokens
 }
 
 function commandWords(segment: string): { tokens: string[]; outputs: string[] } {
   const tokens: string[] = []
   const outputs: string[] = []
-  const spans = tokenizeShellSegmentWithSpans(segment)
+  // Strip closing group syntax before unquoting, or (bun -e 'f()') loses both parentheses.
+  const spans = tokenizeShellSegmentWithSpans(segment.replace(/(?<!\\)\)+$/, ""))
   for (let index = 0; index < spans.length; index++) {
     const span = spans[index]!
     const raw = segment.slice(span.start, span.end)
@@ -509,6 +509,10 @@ function inspectTokens(
   const [executable, ...args] = unwrapped.args
   const child = boomerangChild(executable ?? "", args)
   if (child && depth < MAX_DEPTH) return inspectTokens(child.args, depth + 1, child.env)
+  if (executable === "eval") {
+    const body = args[0] === "--" ? args.slice(1) : args
+    return shellInvocations(body.join(" "), depth + 1, unwrapped.env)
+  }
   if (SHELLS.has(basename(executable ?? ""))) {
     const body = shellCommandBody(args)
     return body === null ? [unwrapped] : shellInvocations(body, depth + 1, unwrapped.env)

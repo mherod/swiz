@@ -130,10 +130,15 @@ const JQ_VALUELESS_OPTION_RE =
 /** Words that could name a file: a module load, or an absolute path. */
 const JQ_FILE_ACCESS_RE = /\b(?:import|include)\b|^\//
 
-/** Matches `gh …` and `sh <script> gh …`, the form skill helpers use. */
+/** Match gh and its skill launchers only in executable or script position. */
 function runsGh([program = "", script = "-", command]: string[]): boolean {
-  if (program === "gh") return true
-  return SCRIPT_SHELLS.has(program) && !script.startsWith("-") && command === "gh"
+  const executable = basename(program)
+  if (["gh", "gh-for-repo.mjs"].includes(executable)) return true
+  if (["bun", "node"].includes(executable)) {
+    const entry = executable === "bun" && script === "run" ? command : script
+    return basename(entry ?? "") === "gh-for-repo.mjs"
+  }
+  return SCRIPT_SHELLS.has(executable) && !script.startsWith("-") && command === "gh"
 }
 
 /** A redirect or a word that can expand to multiple arguments invalidates positional lookup. */
