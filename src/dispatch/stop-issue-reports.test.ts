@@ -41,7 +41,7 @@ function codexCall(type: "function_call" | "custom_tool_call", payload: object, 
 }
 
 /** The connector returns structured data. Codex records what the exec cell rendered. */
-function connector(name: string, input: object, output: object, id: string) {
+function connector(name: string, input: object, output: object, id: string): [string, string] {
   const code = `const result = await tools.mcp__codex_apps__github_${name}(${line(input)}); text(result.structuredContent)`
   return [
     line({
@@ -301,6 +301,148 @@ describe("report scope for a push (#1062)", () => {
       expect(response.reason).toStartWith(BLOCK.reason)
     }
   )
+})
+
+describe("Codex GitHub issue creation (#1074)", () => {
+  // Public fields read back from #1073, in the connector's normalized result shape.
+  const hook = "stop-ship-checklist"
+  const title =
+    "stop-ship-checklist: respect an explicit no-push instruction for a commit and its descendants"
+  const url = "https://github.com/mherod/swiz/issues/1073"
+  const input = { repository_full_name: "mherod/swiz", title, body: "Reproduction details" }
+  const issue = { url, title, issue_number: 1073, state: "open" }
+  const output = { issue, url, display_url: url, title, display_title: title }
+  const options = { agentId: "codex", hooks: { [hook]: BLOCK } }
+  const createIssue = (args = {}, result: object = output) =>
+    connector("create_issue", { ...input, ...args }, result, "creation")
+  const [request, response] = createIssue()
+  const tool = "mcp__codex_apps__github_create_issue"
+
+  test("names a supported route before filing", async () => {
+    const first = await stop([PROMPT], options)
+    expect(first.decision).toBe("block")
+    expect(first.reason).toContain("gh issue create")
+    expect(first.reason).toContain(`"${hook}: …"`)
+    expect(fitsStopMessage(first.reason)).toBe(true)
+  })
+
+  test("reports one filing after a nested creation and a read-only confirmation", async () => {
+    const read = connector(
+      "fetch_issue",
+      { repository_full_name: "mherod/swiz", issue_number: 1073 },
+      output,
+      "lookup"
+    )
+    const first = await stop([PROMPT], options)
+    const next = await stop([codexBlock(first.reason), request, response, ...read], options)
+    expect(next.decision).toBeUndefined()
+    expect(next.reason).toBe(`Stop allowed. Reported to swiz: \`${hook}\` (${url})`)
+    expect(next.hookExecutions[0].stdoutSnippet).toContain("3 files are uncommitted.")
+  })
+
+  test("recognizes a direct normalized create and a rendered literal call", async () => {
+    const code = `text(await tools.${tool}({
+      repository_full_name: 'mherod/swiz',
+      title: ${JSON.stringify(title)},
+      body: \`First line
+Second line\`
+    }))`
+    const direct = call(tool, input, { structuredContent: output })
+    const nested = codexCall(
+      "custom_tool_call",
+      { name: "functions.exec", input: code },
+      line({ structuredContent: output })
+    )
+    const fallback = [
+      request.replace("result.structuredContent", "result.structuredContent ?? result.content"),
+      response,
+    ]
+    for (const transcript of [direct, nested, fallback]) {
+      const result = await stop(transcript, options)
+      expect(result.decision).toBeUndefined()
+      expect(result.reason).toContain(url)
+    }
+  })
+
+  const otherTitle = "stop-git-status: another finding"
+  const longer = `${hook}-extra: wrong`
+  const elsewhere = "https://github.com/other/swiz/issues/1073"
+  const cases: Array<[string, string[]]> = [
+    ["a pasted URL", [line({ type: "user", message: { content: url } })]],
+    ["a missing result", [request]],
+    ["a different call ID", [request, response.replace('"creation"', '"lookup"')]],
+    ["a stale result", [response, request]],
+    ["a lookup", [request.replace("create_issue", "fetch_issue"), response]],
+    ["a conditional call", [request.replace("= await", "= false && await"), response]],
+    [
+      "a quoted call",
+      codexCall(
+        "custom_tool_call",
+        { name: "exec", input: `text('tools.${tool}({})')` },
+        line(output)
+      ),
+    ],
+    [
+      "an interpolated repository",
+      [request.replace('\\"mherod/swiz\\"', "`mherod/${repo}`"), response],
+    ],
+    [
+      "unrelated output",
+      [request.replace("result.structuredContent", "other.structuredContent"), response],
+    ],
+    [
+      "an ambiguous second call",
+      [request.replace("const result", "await tools.other({}); const result"), response],
+    ],
+    ["a failed create", createIssue({}, { isError: true, structuredContent: output })],
+    ["a URL without the created issue", createIssue({}, { url })],
+    ["another repository", createIssue({ repository_full_name: "other/swiz" })],
+    ["conflicting repositories", createIssue({ owner: "other", repo: "swiz" })],
+    [
+      "a conflicting repository URL",
+      createIssue({ repository_url: "https://api.github.com/repos/other/swiz" }),
+    ],
+    ["no created issue", createIssue({}, { ...output, issue: null })],
+    [
+      "a contradictory URL beside the HTML link",
+      createIssue({}, { ...output, issue: { ...issue, html_url: url, url: elsewhere } }),
+    ],
+    [
+      "a returned foreign issue",
+      createIssue({}, { ...output, issue: { ...issue, url: elsewhere } }),
+    ],
+    ["another display URL", createIssue({}, { ...output, display_url: elsewhere })],
+    ["another issue number", createIssue({}, { ...output, issue: { ...issue, issue_number: 99 } })],
+    ["a comment URL", createIssue({}, { title, url: `${url}#issuecomment-1` })],
+    [
+      "another hook in the result",
+      createIssue({}, { ...output, issue: { ...issue, title: otherTitle } }),
+    ],
+    ["another hook in the request", createIssue({ title: otherTitle })],
+    ["a closed issue", createIssue({}, { ...output, issue: { ...issue, state: "closed" } })],
+    [
+      "a hook mentioned only in the body",
+      createIssue({ title: otherTitle, body: title }, { title: otherTitle, url }),
+    ],
+    ["a longer hook", createIssue({ title: longer }, { title: longer, url })],
+    [
+      "an unrelated connector",
+      call("mcp__other__create_issue", { owner: "mherod", repo: "swiz", title }, output),
+    ],
+    [
+      "a legacy result naming another hook",
+      call(
+        "mcp__github__issue_write",
+        { method: "create", owner: "mherod", repo: "swiz", title },
+        { url, title: otherTitle }
+      ),
+    ],
+  ]
+  test.each(cases)("requires matching proof for %s", async (_case, transcript) => {
+    const result = await stop(transcript, options)
+    expect(result.decision).toBe("block")
+    expect(result.reason).toStartWith(BLOCK.reason)
+  })
 })
 
 describe("verified reproduction on an existing issue (#1072)", () => {

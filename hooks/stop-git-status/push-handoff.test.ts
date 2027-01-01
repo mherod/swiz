@@ -234,7 +234,14 @@ async function filedPush(hook: string) {
   ]
   const write = (lines: object[]) => Bun.write(path, lines.map((s) => JSON.stringify(s)).join("\n"))
   await write(entries)
-  return { ...fixture, input: { ...fixture.input, transcript_path: path }, write, entries, result }
+  return {
+    ...fixture,
+    input: { ...fixture.input, transcript_path: path },
+    write,
+    entries,
+    result,
+    prompt,
+  }
 }
 
 describe("one report for a held push (#1062)", () => {
@@ -265,6 +272,48 @@ describe("one report for a held push (#1062)", () => {
   test("rechecks either tip, the target, the checkout and the session", async () => {
     const fixture = await filedPush("stop-ship-checklist")
     await expectFreshReview(fixture, fixture.input)
+  })
+
+  test("a nested creation covers the same held push without completing delivery (#1074)", async () => {
+    const { input, write, prompt, hosted, create, merge, state } =
+      await filedPush("stop-ship-checklist")
+    const title = "stop-ship-checklist: held push"
+    const url = "https://github.com/mherod/swiz/issues/1073"
+    const args = { repository_full_name: "mherod/swiz", title }
+    const code = `text((await tools.mcp__codex_apps__github_create_issue(${JSON.stringify(args)})).structuredContent)`
+    const issue = { url, title, issue_number: 1073, state: "open" }
+    const item = (payload: object) => ({ type: "response_item", payload })
+    await write([
+      item({
+        type: "message",
+        role: "user",
+        content: [{ text: `<hook_prompt hook_run_id="one">${prompt}</hook_prompt>` }],
+      }),
+      item({ type: "custom_tool_call", name: "exec", call_id: "write", input: code }),
+      item({
+        type: "custom_tool_call_output",
+        call_id: "write",
+        output: JSON.stringify({ issue, title, url }),
+      }),
+    ])
+    for (const stop of [evaluateStopGitStatus, evaluateStopShipChecklist]) {
+      const result = await stop(input)
+      expect(result).not.toHaveProperty("decision")
+      expect(result).toHaveProperty(
+        "systemMessage",
+        expect.stringContaining("5 unpublished commits")
+      )
+      expect(result).toHaveProperty("systemMessage", expect.stringContaining(url))
+      expect(JSON.stringify(result)).not.toMatch(/\/push|issue titled|delivered|passed/)
+    }
+    expect(create).not.toHaveBeenCalled()
+    expect(merge).not.toHaveBeenCalled()
+    hosted.mockResolvedValue({ kind: "ci", summary: "Tests failed.", planSteps: ["Inspect CI."] })
+    const next = await evaluateStopShipChecklist(input)
+    expect(next).toHaveProperty("decision", "block")
+    expect(next).toHaveProperty("reason", expect.stringContaining("Tests failed."))
+    state.head = "c".repeat(40)
+    expect(await evaluateStopGitStatus(input)).toHaveProperty("decision", "block")
   })
 
   test("requires the push prompt and a successful matching filing", async () => {

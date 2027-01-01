@@ -6,10 +6,12 @@ import { githubIssueTargets } from "../utils/github-issue-targets.ts"
 import { SWIZ_REPO } from "../utils/inline-hook-helpers.ts"
 import { extractCodexExecCommands } from "../utils/shell-patterns.ts"
 import {
-  connectorCall,
   type GithubCall,
   githubReply,
+  hookTitle,
+  matchesIssueIdentity,
   type ToolBlock,
+  targetsSwiz,
 } from "./github-tool-result.ts"
 
 type Operation = "issue" | "comments" | "post"
@@ -48,10 +50,8 @@ function connectorOperation(name: string, method: unknown): Operation | undefine
 }
 
 function consistentTarget(input: GithubCall["input"], number: string): boolean {
-  const repos = [input.repository_full_name, input.repo_full_name]
-  if (input.owner || input.repo) repos.push(`${String(input.owner)}/${String(input.repo)}`)
   return (
-    repos.every((repo) => repo == null || String(repo).toLowerCase() === SWIZ_REPO) &&
+    targetsSwiz(input) &&
     [input.pr_number, input.issue_number].every((id) => id == null || String(id) === number)
   )
 }
@@ -70,9 +70,7 @@ function connectorRequest({ name, input }: GithubCall): Request | undefined {
   }
 }
 
-function requestFor(block: ToolBlock): Request | undefined {
-  const connector = connectorCall(block)
-  if (connector) return connectorRequest(connector)
+function shellRequestFor(block: ToolBlock): Request | undefined {
   if (block.name === "exec" || block.name === "functions.exec") {
     const commands = extractCodexExecCommands(block.input?.code ?? block.input?.input ?? "")
     return commands.length === 1 ? shellRequest(commands[0]!) : undefined
@@ -81,13 +79,7 @@ function requestFor(block: ToolBlock): Request | undefined {
 }
 
 function matchesIssue(issue: Record<string, unknown>, url: string): boolean {
-  return (
-    !issue.pull_request &&
-    (issue.html_url ?? issue.url) === url &&
-    [issue.issue_number, issue.number].every(
-      (id) => id === undefined || issueBase + String(id) === url
-    )
-  )
+  return (issue.html_url ?? issue.url) === url && matchesIssueIdentity(issue, url)
 }
 
 /** A newer closed or renamed issue supersedes an earlier open snapshot. */
@@ -148,8 +140,13 @@ export class StopReportComments {
     return read.body === undefined || read.body === request.body ? link : undefined
   }
 
-  observe(block: ToolBlock, output: { text: string; at: number }, at: number): string | undefined {
-    const request = requestFor(block)
+  observe(
+    block: ToolBlock,
+    connector: GithubCall | undefined,
+    output: { text: string; at: number },
+    at: number
+  ): string | undefined {
+    const request = connector ? connectorRequest(connector) : shellRequestFor(block)
     if (!request) return undefined
     const value = githubReply(output.text)
     const { operation, url } = request
@@ -163,6 +160,6 @@ export class StopReportComments {
 
   matches(link: string, hook: string): boolean {
     const title = this.titles.get(link.slice(0, link.indexOf("#")))
-    return title === hook || !!title?.startsWith(`${hook}:`)
+    return hookTitle(title, hook)
   }
 }

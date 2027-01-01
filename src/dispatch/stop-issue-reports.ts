@@ -123,7 +123,15 @@ export function offerStopReport(message: string, file: string, repeated = false)
     const demanded = withStopNote(message, demand)
     if (demanded !== message) return demanded
   }
-  return withStopNote(message, `Cannot resolve it? File ${issue}, then stop.`)
+  const offered = withStopNote(
+    message,
+    `Cannot resolve it? File ${issue} with \`gh issue create\`, then stop.`
+  )
+  if (offered !== message) return offered
+  return withStopNote(
+    message,
+    `Cannot resolve it? Use \`gh issue create -R ${SWIZ_REPO}\` with title "${hook}: …".`
+  )
 }
 
 /** Shown to the person when reports are the only reason the agent could stop. */

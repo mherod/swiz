@@ -7,21 +7,12 @@ import { SWIZ_REPO } from "../utils/inline-hook-helpers.ts"
 import { tryParseJsonLine } from "../utils/jsonl.ts"
 import { reverseJsonlLines } from "../utils/jsonl-reverse.ts"
 import { escapeRegex, extractCodexExecCommands } from "../utils/shell-patterns.ts"
-import type { ToolBlock } from "./github-tool-result.ts"
+import { connectorCall, createdIssue, hookTitle, type ToolBlock } from "./github-tool-result.ts"
 import { StopReportComments } from "./stop-report-comments.ts"
 
 const ISSUE_URL = `https://github.com/${SWIZ_REPO}/issues/`
 const ISSUE_URL_RE = new RegExp(`${escapeRegex(ISSUE_URL)}\\d+`, "g")
 const PUSH_HOOKS = ["stop-git-status", "stop-ship-checklist"]
-
-const MCP_ISSUE_TOOL_RE = /(?:^|__)(?:issue_write|create_issue)$/
-const mcpIssueSchema = z.object({
-  method: z.literal("create").optional(),
-  owner: z.string(),
-  repo: z.string(),
-  title: z.string(),
-  body: z.string().optional(),
-})
 
 /** The text of a Stop block that reached the agent, as Claude and then Codex record it. */
 export const deliveredBlockSchema = z.union([
@@ -44,15 +35,7 @@ export const deliveredBlockSchema = z.union([
     .transform(({ payload }) => payload.content.map(({ text }) => text).join("\n")),
 ])
 
-function mcpFilings(input: ToolBlock["input"]): IssueFiling[] {
-  const parsed = mcpIssueSchema.safeParse(input)
-  if (!parsed.success) return []
-  const { owner, repo, title, body = "" } = parsed.data
-  return [{ repository: `${owner}/${repo}`.toLowerCase(), text: `${title}\n${body}` }]
-}
-
-function toolFilings({ name = "", input }: ToolBlock): IssueFiling[] {
-  if (MCP_ISSUE_TOOL_RE.test(name)) return mcpFilings(input)
+function shellFilings({ name = "", input }: ToolBlock): IssueFiling[] {
   if (name === "exec" || name === "functions.exec") {
     return extractCodexExecCommands(input?.code ?? input?.input ?? "").flatMap(issueFilings)
   }
@@ -64,18 +47,24 @@ export function namesHook(text: string, hook: string): boolean {
 }
 
 type Results = Map<string, { text: string; at: number }>
-type Filing = { url: string; text?: string }
+type Filing = { url: string } & ({ text: string } | { title: string } | { comment: true })
+
+function matchesHook(filing: Filing, hook: string, comments: StopReportComments): boolean {
+  if ("comment" in filing) return comments.matches(filing.url, hook)
+  if ("title" in filing) return hookTitle(filing.title, hook)
+  return namesHook(filing.text, hook)
+}
 
 /** An ID-only result may be an object or an encoded string in a Codex output block. */
 function relevantResult(text: string): boolean {
   return text.includes(ISSUE_URL) || /[,{]\s*\\?"id\\?"\s*:\s*\\?"?\d+/.test(text)
 }
 
-function* creations(block: ToolBlock, output: string): Generator<Filing> {
+function* shellCreations(block: ToolBlock, output: string): Generator<Filing> {
   // `gh issue create` prints the new issue last, after any lookup in the same command.
   const url = output.match(ISSUE_URL_RE)?.at(-1)
   if (!url) return
-  for (const { repository, text } of toolFilings(block)) {
+  for (const { repository, text } of shellFilings(block)) {
     if (!repository || repository === SWIZ_REPO) yield { text, url }
   }
 }
@@ -86,9 +75,15 @@ function* swizFilings(line: string, results: Results, comments: StopReportCommen
     const output = results.get(id)
     if (!output) continue
     results.delete(id)
-    const comment = comments.observe(block, output, at)
-    if (comment) yield { url: comment }
-    else yield* creations(block, output.text)
+    const connector = connectorCall(block)
+    const issue = connector && createdIssue(connector, output.text)
+    if (issue) {
+      yield issue
+      continue
+    }
+    const comment = comments.observe(block, connector, output, at)
+    if (comment) yield { url: comment, comment: true } as const
+    else if (!connector) yield* shellCreations(block, output.text)
   }
 }
 
@@ -184,10 +179,9 @@ export async function* stopReportEvidence(
       yield* precedingBlock(entry, pending)
       continue
     }
-    const { url, text } = entry
+    const { url } = entry
     for (const hook of hooks) {
-      const named = text === undefined ? comments.matches(url, hook) : namesHook(text, hook)
-      if (!named) continue
+      if (!matchesHook(entry, hook, comments)) continue
       if (!PUSH_HOOKS.includes(hook)) yield { hook, url }
       else if (!pending.has(hook)) pending.set(hook, url)
     }
