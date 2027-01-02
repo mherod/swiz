@@ -120,6 +120,18 @@ export async function getDaemonStatus(
 }
 
 /**
+ * Diagnostics can encounter a plist on a host without launchctl. An inspection
+ * failure leaves the service state unknown. Cleanup still uses getDaemonStatus
+ * directly so it cannot mistake an inspection failure for a stopped daemon.
+ */
+export async function probeDaemonStatus(
+  port?: number,
+  healthTimeoutMs?: number
+): Promise<DaemonStatus | null> {
+  return getDaemonStatus(port, healthTimeoutMs).catch(() => null)
+}
+
+/**
  * Fast-path check: is the daemon installed, loaded, and responding?
  * Use this to decide whether to attempt daemon dispatch or skip to local fallback.
  */
@@ -127,6 +139,6 @@ export async function isDaemonReady(
   port: number = getDaemonPort(),
   healthTimeoutMs: number = 500
 ): Promise<boolean> {
-  const status = await getDaemonStatus(port, healthTimeoutMs)
-  return status.healthy
+  const status = await probeDaemonStatus(port, healthTimeoutMs)
+  return status?.healthy ?? false
 }

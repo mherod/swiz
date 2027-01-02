@@ -1,10 +1,15 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
+import { join } from "node:path"
 import manifest from "../../../../package.json" with { type: "json" }
-import { runCommandInProcess } from "../../../utils/test-utils.ts"
+import { launchAgentRuntime } from "../../../launch-agents.ts"
+import { runCommandInProcess, useTempDir } from "../../../utils/test-utils.ts"
 import { daemonCommand } from "../../daemon.ts"
-import { diagnoseBunRuntime } from "./bun-runtime.ts"
+import { doctorCommand } from "../../doctor.ts"
+import { bunRuntimeCheck, diagnoseBunRuntime } from "./bun-runtime.ts"
+import { daemonLaunchAgentEnvCheck } from "./daemon-launch-agent-env.ts"
 
 describe("daemon Bun runtime", () => {
+  const temp = useTempDir("swiz-runtime-check-")
   const healthy = { installed: true, loaded: true, healthy: true } as const
 
   test("compares the live daemon with the CI pin, independently of the calling CLI", () => {
@@ -24,6 +29,27 @@ describe("daemon Bun runtime", () => {
     const result = diagnoseBunRuntime({ ...healthy, bunVersion: null })
     expect(result.status).toBe("warn")
     expect(result.detail).toContain("daemon version unknown")
+  })
+
+  test("doctor completes the plist checks when launchctl is unavailable", async () => {
+    const home = await temp.create()
+    await Bun.write(
+      join(home, "Library/LaunchAgents/com.swiz.daemon.plist"),
+      "<plist><dict><key>EnvironmentVariables</key><dict><key>SWIZ_DIRECT</key><string>1</string></dict></dict></plist>"
+    )
+    using launchctl = spyOn(launchAgentRuntime, "run").mockRejectedValue(
+      Object.assign(new Error("launchctl not found"), { code: "ENOENT" })
+    )
+    const result = await runCommandInProcess(doctorCommand, [], {
+      cwd: home,
+      env: { HOME: home },
+      commandOptions: { allChecks: [bunRuntimeCheck, daemonLaunchAgentEnvCheck] },
+    })
+    expect(launchctl).toHaveBeenCalledWith(["launchctl", "list", "com.swiz.daemon"])
+    expect(result.exitCode, result.stderr).toBe(0)
+    expect(result.stdout).toContain("daemon status unknown")
+    expect(result.stdout).toContain("OPENROUTER_API_KEY missing")
+    expect(result.stdout).not.toContain("Daemon notified")
   })
 
   test.each([

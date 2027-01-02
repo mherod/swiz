@@ -1,11 +1,18 @@
 import manifest from "../../../../package.json" with { type: "json" }
-import { type DaemonStatus, getDaemonStatus } from "../../daemon/daemon-admin.ts"
+import { type DaemonStatus, probeDaemonStatus } from "../../daemon/daemon-admin.ts"
 import type { CheckResult, DiagnosticCheck } from "../types.ts"
 
-export function diagnoseBunRuntime(daemon: DaemonStatus): CheckResult {
+export function diagnoseBunRuntime(daemon: DaemonStatus | null): CheckResult {
   const expected = manifest.packageManager.slice("bun@".length)
   const versions = `CLI v${Bun.version}, project v${expected}`
   const name = "Bun runtime"
+  if (!daemon) {
+    return {
+      name,
+      status: "warn",
+      detail: `${versions}, daemon status unknown (could not inspect the LaunchAgent)`,
+    }
+  }
   if (!daemon.healthy) {
     const state = !daemon.installed
       ? "not installed"
@@ -35,6 +42,6 @@ export function diagnoseBunRuntime(daemon: DaemonStatus): CheckResult {
 export const bunRuntimeCheck: DiagnosticCheck = {
   name: "bun-runtime",
   async run() {
-    return diagnoseBunRuntime(await getDaemonStatus())
+    return diagnoseBunRuntime(await probeDaemonStatus())
   },
 }
