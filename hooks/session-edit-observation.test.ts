@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite"
 import { afterEach, describe, expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { groupMatches } from "../src/dispatch/engine.ts"
@@ -8,6 +8,7 @@ import { getIssueStore, resetIssueStore } from "../src/issue-store.ts"
 import { bundledHookManifest, hookIdentifier } from "../src/manifest.ts"
 import { SessionEditObservationStore } from "../src/session-edit-observations.ts"
 import { canonicalClaimPath, fileClaimProjectKey } from "../src/session-file-claims.ts"
+import { initTestGitRepo } from "../src/utils/test-utils.ts"
 import { evaluatePosttooluseSessionEdits as observeAfter } from "./posttooluse-session-edits.ts"
 import { evaluatePretooluseSessionEdits as observeBefore } from "./pretooluse-session-edits.ts"
 
@@ -21,10 +22,8 @@ async function fixture(toolName = "functions.exec") {
   const dir = await mkdtemp(join(tmpdir(), "swiz-edit-observation-"))
   dirs.push(dir)
   const cwd = canonicalClaimPath(join(dir, "repo"))
-  const proc = Bun.spawn(["git", "init", "-q", cwd], { stdout: "pipe", stderr: "pipe" })
-  await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
-  await proc.exited
-  expect(proc.exitCode).toBe(0)
+  await mkdir(cwd)
+  await initTestGitRepo(cwd)
   resetIssueStore()
   const store = getIssueStore(join(dir, "issues.db"))
   const input = {
@@ -304,6 +303,24 @@ describe("session edit observation", () => {
     expect(JSON.stringify(await observeAfter(input))).toContain("uncertain")
     expect(paths()).toEqual([])
     expect(store.listSessionEdits(fileClaimProjectKey(cwd), "peer")).toEqual([])
+  })
+
+  test("a concurrent edit without a peer observation takes precedence only for that path", async () => {
+    const { cwd, input, store, paths } = await fixture()
+    const project = fileClaimProjectKey(cwd)
+    const shared = join(cwd, "shared.ts")
+    const generated = join(cwd, "generated.ts")
+    const observations = store.editObservations
+    const tool = input.tool_use_id
+    const start = Date.now()
+    store.recordSessionEdit(project, "peer", generated, start - 1)
+    observations.begin(project, "owner", tool, start)
+    observations.save(project, "owner", tool, { [generated]: "before" })
+    store.recordSessionEdit(project, "peer", shared, start)
+    const after = { [generated]: "changed", [shared]: "new" }
+    expect(observations.finish(project, "owner", tool, after, start + 1)).toEqual([generated])
+    expect(observations.finish(project, "owner", tool, after, start + 2)).toEqual([])
+    expect(paths()).toEqual([generated])
   })
 
   test("ignores a peer observation left unfinished past the stale window", async () => {

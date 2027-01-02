@@ -204,12 +204,20 @@ export class SessionEditObservationStore {
         AND ((finished_at IS NULL AND started_at >= ?) OR finished_at >= ?) LIMIT 1`)
           .get(project, session, now, now - STALE_OBSERVATION_MS, observation.started_at)
         if (overlap) return null
+        // A peer's explicit edit can arrive without a PreToolUse observation.
+        // Its record outweighs our inferred change on that path during this call.
         const insert = this.db.query(`INSERT INTO session_edits
-        (project_key, session_id, file_path, updated_at) VALUES (?, ?, ?, ?)
+        (project_key, session_id, file_path, updated_at)
+        SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (
+          SELECT 1 FROM session_edits
+          WHERE project_key = ?1 AND session_id != ?2 AND file_path = ?3
+            AND updated_at BETWEEN ?5 AND ?4
+        )
         ON CONFLICT(project_key, session_id, file_path) DO UPDATE SET
         updated_at = MAX(session_edits.updated_at, excluded.updated_at)`)
-        for (const path of changed) insert.run(project, session, path, now)
-        return changed
+        return changed.filter(
+          (path) => insert.run(project, session, path, now, observation.started_at).changes > 0
+        )
       })
       .immediate()
   }

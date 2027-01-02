@@ -3,8 +3,10 @@ import { statSync } from "node:fs"
 import { mkdir, unlink, utimes } from "node:fs/promises"
 import { join } from "node:path"
 import { manageFileOwnership } from "../../src/file-ownership-tool.ts"
+import { getGitClient } from "../../src/git/client.ts"
 import { getIssueStore, resetIssueStore } from "../../src/issue-store.ts"
 import { projectKeyFromCwd } from "../../src/project-key.ts"
+import { hookOutputSchema } from "../../src/schemas.ts"
 import { canonicalClaimPath, fileClaimProjectKey } from "../../src/session-file-claims.ts"
 import { listLiveSessionIds } from "../../src/utils/session-file-ownership.ts"
 import {
@@ -14,6 +16,8 @@ import {
   releaseEnvLockFn,
   useTempDir,
 } from "../../src/utils/test-utils.ts"
+import { evaluatePosttooluseSessionEdits as observeAfter } from "../posttooluse-session-edits.ts"
+import { evaluatePretooluseSessionEdits as observeBefore } from "../pretooluse-session-edits.ts"
 import { evaluateStopUnownedChanges } from "../stop-unowned-changes.ts"
 import { evaluateUserpromptsubmitGitContext } from "../userpromptsubmit-git-context.ts"
 import { resolveGitContext } from "./context.ts"
@@ -41,7 +45,7 @@ afterEach(() => {
   releaseEnvLockFn()
 })
 
-/** Start the only live session, after everything already on disk. */
+/** Start the only session with a visible transcript. */
 async function startSession(dated = true) {
   await Bun.sleep(15)
   const dir = join(process.env.HOME!, ".claude", "projects", projectKeyFromCwd(cwd))
@@ -186,12 +190,108 @@ describe("files changed before the session started (#1037)", () => {
     expect(JSON.stringify(await evaluateStopGitStatus(input()))).not.toMatch(/git (add|commit)/)
 
     const selection = { action: "disown", sessionId: session, paths: ["local-notes.txt"] }
-    expect(manageFileOwnership(selection as never, cwd).ok).toBe(true)
+    expect(manageFileOwnership(selection, cwd).ok).toBe(true)
     for (let attempt = 0; attempt < 3; attempt++) {
       expect(await evaluateStopGitStatus(input())).toEqual({})
       expect(await evaluateStopUnownedChanges(input())).toEqual({})
     }
     await Bun.write(path, "changed after the disown\n")
-    expect(await evaluateStopGitStatus(input())).toMatchObject({ decision: "block" })
+    const stop = await evaluateStopGitStatus(input())
+    expect(stop).toMatchObject({ decision: "block" })
+    expect((await ownership()).unattributed).toEqual(["local-notes.txt"])
+    expect(JSON.stringify(stop)).not.toMatch(/git (add|commit)/)
+  })
+})
+
+describe("another writer during a shell check (#1080)", () => {
+  const peer = crypto.randomUUID()
+
+  function editCall(file: string, sessionId = session) {
+    return {
+      cwd,
+      session_id: sessionId,
+      tool_use_id: crypto.randomUUID(),
+      tool_name: "Edit",
+      tool_input: { file_path: file },
+    }
+  }
+
+  async function peerEdit(file: string, content: string) {
+    await Bun.write(join(cwd, file), content)
+    // A successful explicit edit is recorded even without a matching PreToolUse.
+    await observeAfter(editCall(file, peer))
+  }
+
+  function call(command: string) {
+    return {
+      ...input(),
+      tool_use_id: crypto.randomUUID(),
+      tool_name: "Bash",
+      tool_input: { command },
+    }
+  }
+
+  async function stagedFiles() {
+    const result = await getGitClient().run(["ls-files", "--stage", "-z"], { cwd })
+    expect(result.exitCode).toBe(0)
+    return result.stdout
+  }
+
+  test("the session can stop as a peer writes, until it deliberately edits a disowned path", async () => {
+    const tracked = "docs/tracked.md"
+    const created = "peer.ts"
+    await Bun.write(join(cwd, tracked), "earlier change\n")
+    await startSession()
+    const selection = { action: "disown", sessionId: session, paths: [tracked] }
+    expect(manageFileOwnership(selection, cwd).ok).toBe(true)
+    const staged = await stagedFiles()
+    for (const command of ["git status --short | wc -l", "biome check own.ts", "bun run lint"]) {
+      const check = call(command)
+      await observeBefore(check)
+      await peerEdit(tracked, command)
+      await peerEdit(created, command)
+      await observeAfter(check)
+      expect(getIssueStore().listSessionEdits(fileClaimProjectKey(cwd), session)).toEqual([])
+      expect((await ownership()).editedByOthers.toSorted()).toEqual([tracked, created])
+      const stop = hookOutputSchema.parse(await evaluateStopGitStatus(input()))
+      expect(stop.decision).toBeUndefined()
+      expect(stop.systemMessage).toContain("Leave peer files untouched")
+      expect(stop.systemMessage).not.toMatch(/git (add|commit)/)
+      expect(await evaluateStopUnownedChanges(input())).toEqual({})
+      expect(await stagedFiles()).toBe(staged)
+      for (const path of [tracked, created]) {
+        expect(await Bun.file(join(cwd, path)).text()).toBe(command)
+      }
+    }
+
+    const edit = editCall(tracked)
+    await observeBefore(edit)
+    await Bun.write(join(cwd, tracked), "deliberate edit\n")
+    await observeAfter(edit)
+    expect(await ownership()).toMatchObject({ editedByUs: [tracked], editedByOthers: [created] })
+    const stop = hookOutputSchema.parse(await evaluateStopGitStatus(input()))
+    expect(stop.systemMessage).toContain(`held in this session:\n    - ${tracked}`)
+    expect(stop.systemMessage).not.toMatch(/git add -- [^\n]*peer\.ts/)
+  })
+
+  test("one visible transcript cannot account for an unknown edit alongside confirmed peer work", async () => {
+    await startSession()
+    const check = call("biome check own.ts")
+    await observeBefore(check)
+    await peerEdit("docs/tracked.md", "peer\n")
+    await Bun.write(join(cwd, "unknown.ts"), "no record\n")
+    await observeAfter(check)
+    expect(await ownership()).toMatchObject({
+      editedByUs: [],
+      editedByOthers: ["docs/tracked.md"],
+      unattributed: ["unknown.ts"],
+    })
+    const git = hookOutputSchema.parse(await evaluateStopGitStatus(input()))
+    expect(git.systemMessage).toContain("Ownership not recorded")
+    expect(git.systemMessage).not.toMatch(/git (add|commit)/)
+    const unowned = hookOutputSchema.parse(await evaluateStopUnownedChanges(input()))
+    expect(unowned.decision).toBe("block")
+    expect(unowned.reason).toContain("unknown.ts")
+    expect(unowned.reason).not.toContain("docs/tracked.md")
   })
 })

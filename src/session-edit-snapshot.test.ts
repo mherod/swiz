@@ -6,16 +6,18 @@ import { getGitClient } from "./git/client.ts"
 import {
   captureEditSnapshot,
   editSnapshotStats,
+  isObservedEditCall,
   MAX_CONTENT_HASH_BYTES,
   resetEditSnapshotCacheForTests,
 } from "./session-edit-snapshot.ts"
+import { initTestGitRepo } from "./utils/test-utils.ts"
 
 const tempDirs: string[] = []
 
 async function createRepo(files: Record<string, string>): Promise<string> {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "swiz-edit-snapshot-")))
   tempDirs.push(dir)
-  await getGitClient().run(["init", "-q"], { cwd: dir })
+  await initTestGitRepo(dir)
   for (const [name, content] of Object.entries(files)) await Bun.write(join(dir, name), content)
   return dir
 }
@@ -23,6 +25,40 @@ async function createRepo(files: Record<string, string>): Promise<string> {
 function sha256(content: string): string {
   return new Bun.CryptoHasher("sha256").update(content).digest("hex")
 }
+
+describe("shell checks and edit observations (#1080)", () => {
+  test.each([
+    "git status --short | wc -l",
+    "pwd && git diff --stat",
+    "biome check own.ts",
+    'biome lint "src/some file.ts"',
+    "bunx --bun --no-install biome check src/a.ts src/b.ts",
+    "eslint --max-warnings=0 src/a.ts && git status --short",
+    "tsc --noEmit --incremental false",
+  ])("does not attribute changes around %s", (command) => {
+    expect(isObservedEditCall({ tool_name: "Bash", tool_input: { command } })).toBe(false)
+  })
+
+  test.each([
+    "git status | wc -l > count.txt",
+    "biome check --write own.ts",
+    'biome check --wr"ite" own.ts',
+    "biome check --reporter-file=report.txt own.ts",
+    "biome check $FLAGS own.ts",
+    "biome check *",
+    "biome check $(bun generate.ts)",
+    "biome check own.ts; bun generate.ts",
+    "bunx --bun --no-install biome check --fix own.ts",
+    "bunx biome check own.ts",
+    "bun run lint",
+    "eslint --cache src/a.ts",
+    "eslint --fix src/a.ts",
+    "tsc --noEmit --incremental",
+    "tsc --noEmit",
+  ])("still observes possible writes from %s", (cmd) => {
+    expect(isObservedEditCall({ tool_name: "exec_command", tool_input: { cmd } })).toBe(true)
+  })
+})
 
 describe("captureEditSnapshot", () => {
   beforeEach(resetEditSnapshotCacheForTests)

@@ -54,16 +54,46 @@ export function isObservedEditTool(name: string): boolean {
 /** Keep script interpreters, pagers, sed programs and unknown commands under observation. */
 const SNAPSHOT_FREE_READ_COMMANDS = new Set(["cat", "head", "tail", "grep", "rg", "ls", "git"])
 
+/** Only literal check forms qualify. Unknown flags, scripts and shell expansions can write. */
+function isCheckOnlyInvocation([name, ...args]: string[]): boolean {
+  const isPath = (arg: string) => !arg.startsWith("-")
+  switch (name) {
+    case "biome":
+      return (
+        ["check", "lint", "ci", "format"].includes(args[0] ?? "") && args.slice(1).every(isPath)
+      )
+    case "eslint":
+      return args.every((arg) => isPath(arg) || /^--max-warnings=\d+$/.test(arg))
+    case "tsc":
+      // --noEmit alone can still write incremental build metadata.
+      return args.join(" ") === "--noEmit --incremental false"
+    default:
+      return false
+  }
+}
+
+function isSnapshotFreeSegment(segment: string): boolean {
+  const tokens = tokenizeShellSegment(segment)
+  const command = tokens[0] ?? ""
+  if (SNAPSHOT_FREE_READ_COMMANDS.has(command)) return isReadOnlyInspectionCommand(segment)
+  if (!/^[\w./= \t"'-]+$/.test(segment)) return false
+  if (command === "wc" || command === "pwd") return true
+  if (command === "bunx") {
+    const index = tokens[1] === "--bun" ? 2 : 1
+    return tokens[index] === "--no-install" && isCheckOnlyInvocation(tokens.slice(index + 1))
+  }
+  return isCheckOnlyInvocation(tokens)
+}
+
 export function isObservedEditCall(input: ToolHookInput): boolean {
   const name = input.tool_name ?? ""
   if (!isObservedEditTool(name)) return false
   if (!isShellTool(name)) return true
   const args = input.tool_input
   const command = typeof args === "object" && args ? (args.command ?? args.cmd) : args
-  if (typeof command !== "string" || !isReadOnlyInspectionCommand(command)) return true
-  return !splitShellSegments(command)
-    .filter((segment) => segment.trim())
-    .every((segment) => SNAPSHOT_FREE_READ_COMMANDS.has(tokenizeShellSegment(segment)[0] ?? ""))
+  if (typeof command !== "string") return true
+  const segments = splitShellSegments(command).filter((segment) => segment.trim())
+  return segments.length === 0 || !segments.every(isSnapshotFreeSegment)
 }
 
 export function editContinuationInput(input: ToolHookInput): string | null {

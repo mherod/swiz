@@ -210,15 +210,19 @@ async function resolveUnattributed(
   }
 ): Promise<SessionFileOwnership> {
   const { cwd, gitRoot, sessionId, nowMs, transcriptPath, versions } = options
-  const needsHistory = ownership.unattributed.some(
-    (file) => !versions.has(canonicalClaimPath(resolve(gitRoot, file)))
-  )
+  const hasDisown = (file: string) =>
+    versions.size > 0 && versions.has(canonicalClaimPath(resolve(gitRoot, file)))
+  const needsHistory = ownership.unattributed.some((file) => !hasDisown(file))
   const disowned = needsHistory
     ? await readDisownedPaths(transcriptPath, cwd, sessionId, new Set(newerRevisions?.values()))
     : new Set<string>()
   const corrected = await applyDisowns(ownership, { gitRoot, versions, disowned })
-  // Being the only visible session does not account for a rewrite since our last edit.
-  const inheritable = corrected.unattributed.filter((file) => !newerRevisions?.has(file))
+  // A peer may have no visible transcript. Their dirty files rule out sole-writer inference.
+  if (corrected.editedByOthers.length) return corrected
+  // A rewrite after our last edit or disown needs fresh evidence of who made it.
+  const inheritable = corrected.unattributed.filter(
+    (file) => !newerRevisions?.has(file) && !hasDisown(file)
+  )
   if (!inheritable.length || !isSoleLiveSession(sessionId, await listLiveSessionIds(cwd, nowMs))) {
     return corrected
   }
