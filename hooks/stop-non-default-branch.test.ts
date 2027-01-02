@@ -97,6 +97,8 @@ describe("stop-non-default-branch", () => {
           PATH: process.env.PATH,
           HOME: await tmp.create(),
           TMPDIR: await tmp.create(),
+          // Without a locale, even git --version can stall on macOS in this isolated home.
+          LC_ALL: "C",
           SWIZ_BRANCH_FIXTURE_CHILD: "1",
           GIT_DIR: join(caller, ".git"),
           GIT_WORK_TREE: caller,
