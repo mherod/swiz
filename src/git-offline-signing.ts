@@ -1,3 +1,4 @@
+import { basename, isAbsolute, normalize } from "node:path"
 import { fileURLToPath } from "node:url"
 import { verifiedSigningFingerprint } from "./git-signing.ts"
 import {
@@ -8,7 +9,8 @@ import {
   runIdentityCommand,
   updateRepositoryGitConfig,
 } from "./github-identity.ts"
-import { quotePosixShellArg } from "./utils/shell-patterns.ts"
+import { identicalFiles } from "./utils/identical-files.ts"
+import { quotePosixShellArg, tokenizeShellSegment } from "./utils/shell-patterns.ts"
 
 const HOOK_NAME = "swiz-offline-signatures"
 const EVENT = `hook.${HOOK_NAME}.event`
@@ -93,20 +95,45 @@ async function requireHookSupport(options: IdentityOptions, cmd: string): Promis
     throw new Error("Offline signing requires Git with enabled config-based pre-push hooks.")
 }
 
-function verifierCommand(): string {
+function verifierCommand(bun = process.execPath): string {
   const path = fileURLToPath(new URL("./git-offline-push.ts", import.meta.url))
-  return `${quotePosixShellArg(process.execPath)} --no-env-file --config=/dev/null ${quotePosixShellArg(path)}`
+  return `${quotePosixShellArg(bun)} --no-env-file --config=/dev/null ${quotePosixShellArg(path)}`
+}
+
+async function matchesVerifierCommand(command: string, signal?: AbortSignal): Promise<boolean> {
+  if (command === verifierCommand()) return true
+  // Rebuild the entire command so only Bun's absolute path can vary. Even bunx
+  // can have the same bytes as Bun but behave differently based on argv[0].
+  const [bun] = tokenizeShellSegment(command)
+  if (
+    !bun ||
+    !isAbsolute(bun) ||
+    normalize(bun) !== bun ||
+    !["bun", "bun.exe"].includes(basename(bun)) ||
+    command !== verifierCommand(bun) ||
+    !Bun.which(bun)
+  )
+    return false
+  try {
+    return await identicalFiles(process.execPath, bun, signal)
+  } catch {
+    signal?.throwIfAborted()
+    return false
+  }
 }
 
 async function installPushVerifier(options: IdentityOptions, signer: string): Promise<void> {
-  const cmd = verifierCommand()
   const [event, existing, signers] = await Promise.all([
     config(options, EVENT, ["--local"], true),
     config(options, COMMAND, ["--local"]),
     config(options, OFFLINE_SIGNERS, ["--local"], true),
   ])
-  if ((existing && existing !== cmd) || (event && event !== "pre-push"))
+  if (
+    (event && event !== "pre-push") ||
+    (existing && !(await matchesVerifierCommand(existing, options.signal)))
+  )
     throw new Error(`The named Git hook ${HOOK_NAME} is already configured differently.`)
+  const cmd = existing || verifierCommand()
   if (!event || !existing || !signers.split("\n").includes(signer)) {
     await requireHookSupport(options, cmd)
     await updateRepositoryGitConfig(
@@ -123,7 +150,7 @@ async function installPushVerifier(options: IdentityOptions, signer: string): Pr
   await checkActiveHook(options, cmd)
 }
 
-async function checkActiveHook(options: IdentityOptions, cmd: string): Promise<void> {
+async function checkActiveHook(options: IdentityOptions, verifiedCommand?: string): Promise<void> {
   const [active, effective, eventEnabled, hookEnabled] = await Promise.all([
     signingGit(options, ["hook", "list", "pre-push"]),
     config(options, COMMAND),
@@ -133,8 +160,8 @@ async function checkActiveHook(options: IdentityOptions, cmd: string): Promise<v
   if (
     eventEnabled === "false" ||
     hookEnabled === "false" ||
-    effective !== cmd ||
-    !hasVerifier(identityCommandOutput(active, "Check active pre-push hooks"))
+    !hasVerifier(identityCommandOutput(active, "Check active pre-push hooks")) ||
+    (effective !== verifiedCommand && !(await matchesVerifierCommand(effective, options.signal)))
   )
     throw new Error("The repository's GitHub pre-push signature verifier must be active.")
 }
@@ -147,7 +174,7 @@ export async function checkOfflinePushHook(
   if (!(await config(options, OFFLINE_SIGNERS, [], true))) return
   if (args.includes("--no-verify"))
     throw new Error("Offline signatures require the Git pre-push hook.")
-  await checkActiveHook(options, verifierCommand())
+  await checkActiveHook(options)
 }
 
 export async function prepareOfflineSigning(options: IdentityOptions): Promise<string> {

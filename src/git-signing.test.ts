@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test"
-import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, rm, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import posttool from "../hooks/posttooluse-github-identity.ts"
 import pretool from "../hooks/pretooluse-github-identity.ts"
 import { recordGhIncident, setGhCallWindowForTests } from "./gh-call-window.ts"
-import { checkOfflinePushHook } from "./git-offline-signing.ts"
+import { checkOfflinePushHook, prepareOfflineSigning } from "./git-offline-signing.ts"
 import { signingPostflight, signingPreflight, type UploadedSigningKey } from "./git-signing.ts"
 import { githubInvocations } from "./github-hook-identity.ts"
 import {
@@ -260,6 +260,64 @@ integration("real OpenPGP identity pre/postflight", () => {
       await rm(`${configPath}.lock`)
     }
   })
+
+  test.skipIf(!composableHooks)(
+    "accepts only equivalent Bun verifier commands",
+    async () => {
+      const repo = join(directory, "Bun's install")
+      await mkdir(repo)
+      const fixture = { cwd: repo, env: options.env! }
+      const git = async (...args: string[]) =>
+        identityCommandOutput(await runIdentityCommand(["git", ...args], fixture), args[0]!)
+      await git("init", "--quiet")
+      await git("remote", "add", "origin", "https://github.com/fixture/repo.git")
+      await git("config", "user.email", account.email)
+      await git("config", "user.signingkey", fingerprint)
+      await git("config", "gpg.program", gpg!)
+      await prepareOfflineSigning(fixture)
+      const key = "hook.swiz-offline-signatures.command"
+      const registered = await git("config", key)
+      const alias = join(repo, "bun")
+      await symlink(process.execPath, alias)
+      await symlink(process.execPath, join(repo, "bunx"))
+      const fake = join(repo, "bun.exe")
+      const marker = join(repo, "executed")
+      await Bun.write(fake, `#!/bin/sh\ntouch ${quotePosixShellArg(marker)}\necho ${Bun.version}\n`)
+      await chmod(fake, 0o755)
+      const command = (path: string) =>
+        registered.replace(quotePosixShellArg(process.execPath), () => quotePosixShellArg(path))
+      const alternate = command(alias)
+      expect(alternate).not.toBe(registered)
+      await git("config", key, alternate)
+      await expect(checkOfflinePushHook(fixture, [])).resolves.toBeUndefined()
+      await expect(checkOfflinePushHook(fixture, ["--no-verify"])).rejects.toThrow("pre-push")
+      // Reinstalling a missing event must preserve the verified command.
+      await git("config", "--unset", "hook.swiz-offline-signatures.event")
+      expect(await prepareOfflineSigning(fixture)).toBe(account.email)
+      expect(await git("config", key)).toBe(alternate)
+      for (const invalid of [
+        command("bun"),
+        command(fake),
+        command(join(repo, "bunx")),
+        command(join(repo, "missing", "bun")),
+        alternate.replace("--no-env-file", "--preload preload.ts"),
+        alternate.replace("--config=/dev/null", "--config=other.toml"),
+        alternate.replace("git-offline-push.ts", "other.ts"),
+        `${alternate} || true`,
+      ]) {
+        const gitArgs = ["-c", `${key}=${invalid}`]
+        await expect(checkOfflinePushHook({ ...fixture, gitArgs }, [])).rejects.toThrow(
+          "must be active"
+        )
+      }
+      expect(await Bun.file(marker).exists()).toBe(false)
+      const gitArgs = ["-c", "hook.swiz-offline-signatures.enabled=false"]
+      await expect(checkOfflinePushHook({ ...fixture, gitArgs }, [])).rejects.toThrow("pre-push")
+      await git("config", key, `${alternate} --extra`)
+      await expect(prepareOfflineSigning(fixture)).rejects.toThrow("configured differently")
+    },
+    15_000
+  )
 
   test.skipIf(!composableHooks)(
     "signs offline and verifies the exact outgoing history before a real Git push",

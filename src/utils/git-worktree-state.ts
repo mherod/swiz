@@ -3,6 +3,7 @@ import { basename, join } from "node:path"
 import { getGitClient } from "../git/client.ts"
 import { isNodeModulesPath } from "../node-modules-path.ts"
 import { isPathInsideRoot } from "../session-edit-identity.ts"
+import { identicalFiles } from "./identical-files.ts"
 import { quotePosixShellArg } from "./shell-patterns.ts"
 
 export interface Worktree {
@@ -169,21 +170,6 @@ function disposableOutput(path: string): boolean {
     name === ".eslintcache" ||
     name === ".DS_Store"
   )
-}
-
-async function identicalFiles(left: string, right: string): Promise<boolean> {
-  const a = Bun.file(left)
-  const b = Bun.file(right)
-  const [aStat, bStat] = await Promise.all([a.stat(), b.stat()])
-  if (!aStat.isFile() || !bStat.isFile() || aStat.size !== bStat.size) return false
-  // Compare raw bytes in bounded chunks, without Git filters or text decoding.
-  const chunk = 64 * 1024
-  for (let start = 0; start < aStat.size; start += chunk) {
-    const end = Math.min(start + chunk, aStat.size)
-    const [x, y] = await Promise.all([a.slice(start, end).bytes(), b.slice(start, end).bytes()])
-    if (x.length !== end - start || !Bun.deepEquals(x, y)) return false
-  }
-  return true
 }
 
 async function ignoredCopyProblem(primary: Worktree, source: Worktree, path: string) {
