@@ -1,6 +1,6 @@
 import { expect, mock, spyOn, test } from "bun:test"
 import { join } from "node:path"
-import { useTempDir, withSandboxHome } from "../utils/test-utils.ts"
+import { acquireEnvLock, releaseEnvLockFn, useTempDir } from "../utils/test-utils.ts"
 import { claimTimeoutNotice, readClientTimeouts, recordClientTimeout } from "./client-timeouts.ts"
 import { formatDaemonTimeout, resetDaemonBackoff, tryDaemonDispatch } from "./daemon-client.ts"
 import * as dispatchLog from "./dispatch-log.ts"
@@ -8,9 +8,12 @@ import * as dispatchLog from "./dispatch-log.ts"
 const temp = useTempDir("swiz-timeout-client-")
 
 async function withClient(fn: (port: number) => Promise<void>) {
-  await withSandboxHome(async () => {
-    process.env.HOME = await temp.create()
-    const original = process.env.SWIZ_NO_DAEMON
+  const home = await temp.create()
+  await acquireEnvLock()
+  const originalHome = process.env.HOME
+  const original = process.env.SWIZ_NO_DAEMON
+  try {
+    process.env.HOME = home
     process.env.SWIZ_NO_DAEMON = ""
     const log = spyOn(dispatchLog, "appendDispatchLogLine").mockResolvedValue(undefined)
     const stderr = spyOn(process.stderr, "write").mockImplementation(() => true)
@@ -19,11 +22,15 @@ async function withClient(fn: (port: number) => Promise<void>) {
     } finally {
       stderr.mockRestore()
       log.mockRestore()
-      resetDaemonBackoff()
-      if (original === undefined) delete process.env.SWIZ_NO_DAEMON
-      else process.env.SWIZ_NO_DAEMON = original
     }
-  })
+  } finally {
+    resetDaemonBackoff()
+    if (originalHome === undefined) delete process.env.HOME
+    else process.env.HOME = originalHome
+    if (original === undefined) delete process.env.SWIZ_NO_DAEMON
+    else process.env.SWIZ_NO_DAEMON = original
+    releaseEnvLockFn()
+  }
 }
 
 test("an output-free Cursor event leaves the next prompt notice available", async () => {
