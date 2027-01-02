@@ -48,7 +48,14 @@ import {
 import { isSwizCommand } from "./inline-hook-helpers.ts"
 import { detectPackageManager, detectPkgRunner, detectRuntime } from "./package-detection.ts"
 import { createSessionTask } from "./session-task-io.ts"
-import { withSandboxHome } from "./test-utils.ts"
+import {
+  acquireEnvLock,
+  makeTempGitRepo,
+  releaseEnvLockFn,
+  runGit,
+  useTempDir,
+  withSandboxHome,
+} from "./test-utils.ts"
 import { extractToolNamesFromTranscript } from "./transcript.ts"
 
 // ─── git() edge cases ───────────────────────────────────────────────────────
@@ -856,6 +863,7 @@ describe("mutation guards — Codex toolAliases translateMatcher", () => {
 // ─── getGitAheadBehind() edge cases ─────────────────────────────────────────
 
 describe("getGitAheadBehind() with malformed inputs", () => {
+  const temp = useTempDir()
   // Import dynamically to avoid import issues
   const { getGitAheadBehind } = require("./git-utils.ts")
 
@@ -865,10 +873,21 @@ describe("getGitAheadBehind() with malformed inputs", () => {
   })
 
   it("falls back to cwd for empty string", async () => {
-    // Bun.spawn({ cwd: "" }) falls back to process.cwd() — verify both return the same result
-    const resultEmpty = await getGitAheadBehind("")
-    const resultCwd = await getGitAheadBehind(process.cwd())
-    expect(resultEmpty).toEqual(resultCwd)
+    // Track a local branch so checking an unpushed commit never contacts the developer's remote.
+    const repo = await makeTempGitRepo(temp, { seedCommits: 2 })
+    await runGit(repo, ["branch", "baseline", "HEAD~1"])
+    await runGit(repo, ["branch", "--set-upstream-to=baseline"])
+    await acquireEnvLock()
+    const original = process.cwd()
+    try {
+      process.chdir(repo)
+      const resultCwd = await getGitAheadBehind(process.cwd())
+      expect(resultCwd).toEqual({ ahead: 1, behind: 0, upstream: "baseline" })
+      expect(await getGitAheadBehind("")).toEqual(resultCwd)
+    } finally {
+      process.chdir(original)
+      releaseEnvLockFn()
+    }
   })
 
   it("returns null for non-git directory", async () => {
