@@ -271,6 +271,8 @@ integration("real OpenPGP identity pre/postflight", () => {
         identityCommandOutput(await runIdentityCommand(["git", ...args], fixture), args[0]!)
       await git("init", "--quiet")
       await git("remote", "add", "origin", "https://github.com/fixture/repo.git")
+      await git("config", "user.useConfigOnly", "true")
+      await git("config", "user.name", "Signing Fixture")
       await git("config", "user.email", account.email)
       await git("config", "user.signingkey", fingerprint)
       await git("config", "gpg.program", gpg!)
