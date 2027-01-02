@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdir } from "node:fs/promises"
+import { mkdir, symlink } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { detectLockfile } from "../hooks/stop-lockfile-drift/lockfile-detector.ts"
 import { executeDispatch } from "./dispatch/execute.ts"
@@ -85,6 +85,8 @@ test("repeated npm verification preserves dependencies and reports selection", a
   const bin = join(root, "bin")
   await mkdir(join(project, "node_modules", ".bin"), { recursive: true })
   await mkdir(bin)
+  // Use the runner's Git for branch advice without starting the macOS developer tools shim.
+  await symlink(Bun.which("git")!, join(bin, "git"))
   await Bun.write(join(root, "pnpm-lock.yaml"), "")
   await Bun.write(join(project, "package.json"), JSON.stringify({ scripts: { lint: "fixture" } }))
   await Bun.write(join(project, "package-lock.json"), "{}")
