@@ -1076,6 +1076,10 @@ inefficiencies. Filed 7 issues:
 
 ### New Features
 
+- **Audit strictness control** — Added a new `audit-strictness` setting for
+  governance enforcement, with `strict`, `relaxed`, and `local-dev` modes
+  available in settings output and the web settings panel (#402).
+
 - **Multi-layer Codex hooks discovery** — Codex CLI now discovers hooks from both
   global (`~/.codex/hooks.json`) and per-project (`<cwd>/.codex/hooks.json`) layers,
   matching the behavior of Claude Code, Cursor, and Gemini. `swiz hooks`, `swiz status`,
