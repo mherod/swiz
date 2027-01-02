@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { type ApiFlags, apiMethod, githubApiTarget, isGithubReadQuery } from "./gh-api-flags.ts"
+import { loginPattern } from "./gh-local.ts"
 import { isGithubRepoSlug, parseRemoteUrl } from "./git/remote-url.ts"
 import type { IdentityOptions, IdentityRunner } from "./github-identity.ts"
 
@@ -13,14 +14,7 @@ export interface RepositoryAccess {
   login?: string
 }
 
-const loginPattern = /^[a-z\d][a-z\d-]*$/i
-
-export function accountArgument(args: string[]): { args: string[]; account?: string } {
-  if (args[0] !== "--account") return { args }
-  if (!loginPattern.test(args[1] ?? "") || args[2] === "--account")
-    throw new Error("Expected one GitHub login after --account.")
-  return { account: args[1], args: args.slice(2) }
-}
+export { accountArgument } from "./gh-local.ts"
 
 /** Extract a command's repository operand, never a URL in an issue body or a filter. */
 export function repositoryOperand(args: string[]): string | undefined {

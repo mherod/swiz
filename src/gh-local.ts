@@ -1,3 +1,13 @@
+export const loginPattern = /^[a-z\d][a-z\d-]*$/i
+
+/** Parse the account selector without loading repository access or API schemas. */
+export function accountArgument(args: string[]): { args: string[]; account?: string } {
+  if (args[0] !== "--account") return { args }
+  if (!loginPattern.test(args[1] ?? "") || args[2] === "--account")
+    throw new Error("Expected one GitHub login after --account.")
+  return { account: args[1], args: args.slice(2) }
+}
+
 // Extensions and user-defined aliases can execute arbitrary commands when
 // passed --help. Only recognise unambiguous help for built-in gh commands.
 const builtins = new Set([

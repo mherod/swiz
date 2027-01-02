@@ -1,4 +1,3 @@
-import { detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
 import type { SwizHookOutput } from "../SwizHook.ts"
 import type { ResourceReadings, ResourceShortage } from "../utils/launch-resources.ts"
 import { mayExecuteShell } from "../utils/shell-execution.ts"
@@ -69,7 +68,8 @@ export async function tryLowDiskSpaceFastPath(
   // Only an enabled guard may start cleanup.
   const { withDiskRelief } = await import("../utils/disk-relief.ts")
   const denial = await withDiskRelief(result, readings, payload.cwd)
-  const { parseValidatedAgentDispatchWireJson } = await import("./dispatch-zod-surfaces.ts")
+  const [{ detectCurrentAgentFromHookPayload }, { parseValidatedAgentDispatchWireJson }] =
+    await Promise.all([import("../agent-paths.ts"), import("./dispatch-zod-surfaces.ts")])
   const output =
     canonicalEvent === "permissionRequest"
       ? {

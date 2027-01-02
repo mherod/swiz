@@ -1,5 +1,5 @@
 /** Lightweight transport shared by both CLI entry points; no manifest or engine imports. */
-import { identityHookApplies, unverifiedIdentityResponse } from "../github-hook-identity.ts"
+import { identityHookApplies } from "../github-hook-commands.ts"
 import { swizDaemonCircuitPath } from "../temp-paths.ts"
 import { detectDispatchTerminal } from "../utils/terminal-detection.ts"
 import { callerEnv } from "./caller-env.ts"
@@ -48,7 +48,7 @@ function daemonInBackoff(): boolean {
  */
 export function daemonDispatchPolicy(
   canonicalEvent: string,
-  payloadStr?: string
+  payload?: string | { checksIdentity: boolean }
 ): {
   timeoutMs: number
   timeoutFallback: "local" | "allow" | "block"
@@ -61,16 +61,23 @@ export function daemonDispatchPolicy(
     canonicalEvent === "stop" ||
     canonicalEvent === "subagentStop" ||
     GIT_HOOK_EVENTS.has(canonicalEvent)
+  const checksIdentity =
+    typeof payload === "object"
+      ? payload.checksIdentity
+      : identityHookApplies(canonicalEvent, payload)
   return {
-    timeoutMs: identityHookApplies(canonicalEvent, payloadStr)
+    timeoutMs: checksIdentity
       ? GITHUB_IDENTITY_HOOK_TIMEOUT_SEC * 1000 + HOOK_CONTEXT_HUMANISE_TIMEOUT_MS
       : Math.max(1000, budgetMs - 3000),
     timeoutFallback: keepsChecks ? "local" : "allow",
   }
 }
 
-export function daemonClientTimeoutMs(canonicalEvent: string, payloadStr?: string): number {
-  return daemonDispatchPolicy(canonicalEvent, payloadStr).timeoutMs
+export function daemonClientTimeoutMs(
+  canonicalEvent: string,
+  payload?: string | { checksIdentity: boolean }
+): number {
+  return daemonDispatchPolicy(canonicalEvent, payload).timeoutMs
 }
 
 export type DaemonDispatchResult =
@@ -294,6 +301,7 @@ async function preserveIdentityTimeoutAdvisory(
   payloadStr: string
 ): Promise<DaemonDispatchResult> {
   if (result.kind !== "timeout") return result
+  const { unverifiedIdentityResponse } = await import("../github-hook-identity.ts")
   const advisory = unverifiedIdentityResponse(canonicalEvent, payloadStr)
   return advisory
     ? {
@@ -316,6 +324,7 @@ async function retryIdentityDispatch(
   send: (unavailable: Record<string, any>) => Promise<DaemonDispatchResult>
 ): Promise<DaemonDispatchResult> {
   const { canonicalEvent, hookEventName } = event
+  const { unverifiedIdentityResponse } = await import("../github-hook-identity.ts")
   const advisory = unverifiedIdentityResponse(canonicalEvent, payloadStr, "unavailable")
   if (!advisory) return skipped
   const unavailable = await formatRecoveryOutput(

@@ -35,10 +35,8 @@
 
 import { readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
-import { ZodError } from "zod"
 import { getHomeDirOrNull } from "../home.ts"
 import { projectKeyFromCwd } from "../project-key.ts"
-import { log } from "./engine.ts"
 
 /** Source of the resolved `cwd` value — used to gate disk-based inference. */
 type CwdSource = "payload" | "env" | "process"
@@ -54,6 +52,7 @@ export async function backfillPayloadDefaults(
   options: { daemonContext?: boolean } = {}
 ): Promise<void> {
   if (options.daemonContext && !isNonEmptyString(payload.cwd)) {
+    const { ZodError } = await import("zod")
     throw new ZodError([
       {
         code: "custom",
@@ -63,7 +62,7 @@ export async function backfillPayloadDefaults(
       },
     ])
   }
-  const cwdSource = backfillCwd(payload)
+  const cwdSource = await backfillCwd(payload)
   await backfillSessionId(payload, cwdSource)
 }
 
@@ -83,7 +82,7 @@ function isNonEmptyString(value: unknown): value is string {
  * and return the source tier. Later inference steps consult the source to
  * decide whether cwd-scoped disk lookups are trustworthy.
  */
-function backfillCwd(payload: Record<string, any>): CwdSource {
+async function backfillCwd(payload: Record<string, any>): Promise<CwdSource> {
   if (isNonEmptyString(payload.cwd)) return "payload"
 
   const envCwd =
@@ -99,6 +98,7 @@ function backfillCwd(payload: Record<string, any>): CwdSource {
   trackInferred(payload, "cwd")
 
   if (payload._cwdCleared) {
+    const { log } = await import("./engine.ts")
     log(
       `[warn] Dispatch: cwd was cleared during payload normalization ` +
         `(Cursor global dir detected) and fell back to ${processCwd}. ` +
@@ -141,6 +141,7 @@ async function backfillSessionId(
     if (fromDisk) {
       payload.session_id = fromDisk
       trackInferred(payload, "session_id")
+      const { log } = await import("./engine.ts")
       log(
         `[warn] Dispatch: session_id missing from payload; inferred latest ` +
           `Claude session "${fromDisk}" from ~/.claude/projects. Upstream ` +

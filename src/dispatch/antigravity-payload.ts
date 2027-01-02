@@ -1,21 +1,8 @@
 import { AntigravityToolCallSchema } from "agent-hook-schemas/antigravity"
 import { normalizeAntigravityToolInput } from "../antigravity-tools.ts"
 
-/** Preserve protojson metadata while exposing the canonical fields hooks consume. */
-export function normalizeAntigravityPayload(payload: Record<string, any>): void {
-  for (const [canonical, native] of [
-    ["session_id", "conversationId"],
-    ["workspace_roots", "workspacePaths"],
-    ["transcript_path", "transcriptPath"],
-    ["model", "modelName"],
-    ["prompt", "lastUserInput"],
-    ["hook_event_name", "hookEventName"],
-    ["stop_hook_active", "continuationActive"],
-  ] as const) {
-    if (payload[canonical] === undefined && payload[native] !== undefined)
-      payload[canonical] = payload[native]
-  }
-
+/** Preserve protojson metadata while exposing canonical tool fields. */
+export function normalizeAntigravityTool(payload: Record<string, any>): void {
   normalizeToolCall(payload)
   const input = payload.tool_input
   if (input && typeof input === "object" && !Array.isArray(input)) {

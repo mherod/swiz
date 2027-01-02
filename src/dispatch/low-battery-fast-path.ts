@@ -1,4 +1,3 @@
-import { detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
 import { mayExecuteShell } from "../utils/shell-execution.ts"
 
 /** PreToolUse may time out or skip the daemon for subagents. Check power first
@@ -20,7 +19,8 @@ export async function tryLowBatteryFastPath(
     payload
   )
   if (groups.length === 0) return null
-  const { parseValidatedAgentDispatchWireJson } = await import("./dispatch-zod-surfaces.ts")
+  const [{ detectCurrentAgentFromHookPayload }, { parseValidatedAgentDispatchWireJson }] =
+    await Promise.all([import("../agent-paths.ts"), import("./dispatch-zod-surfaces.ts")])
   return parseValidatedAgentDispatchWireJson(
     result,
     canonicalEvent,
