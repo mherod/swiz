@@ -47,13 +47,16 @@ const RENAMES_RE = /\.(?:with_\w+|replace|stem)\b/
 
 const MAX_SCRIPT_LENGTH = 256 * 1024
 const MAX_CANDIDATES = 64
+const MAX_CYCLE_REVISITS = 64
 const MAX_PATH_LENGTH = 300
 const UNKNOWN = "…"
 
-type Names = Map<string, string[]>
+type Names = Map<string, Set<string>>
 
 function addName(names: Names, name: string, expression: string): void {
-  names.set(name, [...(names.get(name) ?? []), expression])
+  const existing = names.get(name)
+  if (existing) existing.add(expression)
+  else names.set(name, new Set([expression]))
 }
 
 /** `def edit(path, old, new)` gets its path from calls such as `edit("README.md", …)`. */
@@ -78,45 +81,165 @@ function collectNames(script: string): Names {
   return names
 }
 
+/** Cap distinct alternatives as we collect them, before expanding another name or path part. */
+function candidates(groups: Iterable<string[]>): string[] {
+  const result = new Set<string>()
+  for (const group of groups) {
+    for (const value of group) {
+      result.add(value)
+      if (result.size === MAX_CANDIDATES) return [...result]
+    }
+  }
+  return [...result]
+}
+
+function* references(expressions: Set<string>): Generator<string> {
+  for (const expression of expressions) {
+    if (RENAMES_RE.test(expression)) continue
+    for (const token of expression.matchAll(TOKEN_RE)) {
+      const [, , , , name] = token
+      if (name) yield name
+    }
+  }
+}
+
+interface Binding {
+  name: string
+  expressions: Set<string>
+  dependencies: SetIterator<string>
+  inputs: Map<string, string[]>
+  cyclic: boolean
+}
+
+function binding(name: string, expressions: Set<string>): Binding {
+  return {
+    name,
+    expressions,
+    dependencies: new Set(references(expressions)).values(),
+    inputs: new Map(),
+    cyclic: false,
+  }
+}
+
+type Lookup = (name: string) => string[] | undefined
+
 class PythonPaths {
+  // Acyclic results are valid everywhere. For cycles, keep the answer at a
+  // write site separate from answers that skipped a reference to an ancestor.
+  private readonly resolved = new Map<string, string[]>()
+  private readonly roots = new Map<string, string[]>()
+  private readonly partial = new Map<string, string[]>()
+  private remainingRevisits = MAX_CYCLE_REVISITS
+
   constructor(
     private readonly names: Names,
     private readonly args: string[]
   ) {}
 
+  /**
+   * Resolve shared names once, dependencies first. Walking every path to the
+   * same name takes exponential time on the daemon's event loop, even with a
+   * single output string. An explicit stack also handles long chains.
+   */
+  private resolve(root: string): string[] {
+    const cached = this.resolved.get(root) ?? this.roots.get(root)
+    const expressions = this.names.get(root)
+    if (cached || !expressions) return cached ?? []
+    const stack = [binding(root, expressions)]
+    const active = new Set([root])
+    for (;;) {
+      const current = stack.at(-1)!
+      const dependency = current.dependencies.next()
+      if (!dependency.done) {
+        this.visit(dependency.value, current, stack, active)
+        continue
+      }
+      stack.pop()
+      active.delete(current.name)
+      const values = this.finish(current)
+      const parent = stack.at(-1)
+      if (!parent) {
+        if (current.cyclic) this.roots.set(root, values)
+        return values
+      }
+      parent.inputs.set(current.name, values)
+      if (current.cyclic) parent.cyclic = true
+    }
+  }
+
+  private visit(name: string, parent: Binding, stack: Binding[], active: Set<string>): void {
+    const expressions = this.names.get(name)
+    if (!expressions) return
+    if (active.has(name)) {
+      parent.cyclic = true
+      return
+    }
+    const cached = this.resolved.get(name)
+    if (cached) {
+      parent.inputs.set(name, cached)
+      return
+    }
+    // A cycle depends on which ancestors we skipped. Re-evaluate from a
+    // different branch, but bound those extra visits across the whole script.
+    const partial = this.partial.get(name)
+    if (partial && this.remainingRevisits === 0) {
+      parent.inputs.set(name, partial)
+      parent.cyclic = true
+      return
+    }
+    if (partial) this.remainingRevisits--
+    active.add(name)
+    stack.push(binding(name, expressions))
+  }
+
+  private finish({ name, expressions, inputs, cyclic }: Binding): string[] {
+    const groups = expressions
+      .values()
+      .map((value) => this.strings(value, (key) => inputs.get(key)))
+    const values = candidates(groups)
+    if (cyclic) this.partial.set(name, values)
+    else this.resolved.set(name, values)
+    return values
+  }
+
   /** Every string that an expression may hold. */
-  strings(expression: string, seen: ReadonlySet<string> = new Set()): string[] {
+  strings(expression: string, lookup: Lookup = (name) => this.resolve(name)): string[] {
     if (RENAMES_RE.test(expression)) return []
-    const parts = [...expression.matchAll(TOKEN_RE)]
-      .map((token) => this.tokenStrings(token, seen))
+    const parts = expression
+      .matchAll(TOKEN_RE)
+      .map((token) => this.tokenStrings(token, lookup))
       .filter((values) => values.length > 0)
     // `root / "docs" / name` and `os.path.join(root, name)` build one path from several parts.
     const joins = /["'\w)]\s*\/\s*["'\w(]|\bjoin\(/.test(
       expression.replace(/"[^"]*"|'[^']*'/g, '""')
     )
-    return (joins ? joinParts(parts) : parts.flat()).slice(0, MAX_CANDIDATES)
+    return joins ? joinParts(parts) : candidates(parts)
   }
 
-  private tokenStrings(token: RegExpMatchArray, seen: ReadonlySet<string>): string[] {
+  private tokenStrings(token: RegExpMatchArray, lookup: Lookup): string[] {
     const [, double, single, argument, name] = token
     const literal = double ?? single
     if (literal !== undefined) return [literal.replace(/\{[^{}]*\}/g, UNKNOWN)]
     if (argument) return this.args
-    if (!name || seen.has(name)) return []
-    const values = this.names.get(name) ?? []
-    return values.flatMap((value) => this.strings(value, new Set([...seen, name])))
+    return name ? (lookup(name) ?? []) : []
   }
 }
 
-function joinParts(parts: string[][]): string[] {
-  const [first = [], ...rest] = parts
-  return rest.reduce(
-    (paths, names) =>
-      paths
-        .flatMap((path) => names.map((name) => (name.startsWith("/") ? name : `${path}/${name}`)))
-        .slice(0, MAX_CANDIDATES),
-    first
-  )
+function joinPath(parent: string, name: string): string {
+  // Keep an overlong prefix invalid without letting repeated joins double its size.
+  return name.startsWith("/") ? name : `${parent}/${name}`.slice(0, MAX_PATH_LENGTH + 1)
+}
+
+function joinParts(parts: Iterable<string[]>): string[] {
+  let paths: string[] = []
+  for (const names of parts) {
+    if (!paths.length) paths = candidates([names])
+    else {
+      const joined = paths.values().map((path) => names.map((name) => joinPath(path, name)))
+      paths = candidates(joined)
+    }
+  }
+  return paths
 }
 
 /** Replacement text and file modes are strings too. Keep only what can be a path. */
@@ -131,9 +254,9 @@ export function findPythonWrites(script: string, args: string[] = []): FileWrite
     [...script.matchAll(re)].map(([, expression = ""]) => ({ api, expression }))
   )
   if (calls.length === 0) return []
-  const paths = new PythonPaths(collectNames(script), args)
+  const paths = new PythonPaths(collectNames(script), candidates([args]))
   return calls.map(({ api, expression }) => ({
     api,
-    targets: [...new Set(paths.strings(expression).filter(canBePath))],
+    targets: paths.strings(expression).filter(canBePath),
   }))
 }

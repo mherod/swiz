@@ -34,6 +34,74 @@ describe("findPythonWrites", () => {
     expect(targets(script)).toEqual(expect.arrayContaining(["a.md", "b.md"]))
   })
 
+  test("resolves shared names and dense cycles without blocking the caller", async () => {
+    // A timeout on this test's own JS thread cannot interrupt a synchronous scan.
+    const cycle = Array.from({ length: 220 }, (_, i) => `v${i}`)
+    const script = [
+      'p0 = "a.md"',
+      "p1 = p0",
+      ...Array.from({ length: 36 }, (_, i) => `p${i + 2} = p${i + 1} or p${i}`),
+      'open(p37, "w")',
+      ...cycle.map((name) => `${name} = [${cycle.join(",")}]`),
+      'v0 = "b.md"',
+      'open(v0, "w")',
+    ].join("\n")
+    const detector = new URL("./python-write-detection.ts", import.meta.url).href
+    const code = `import { findPythonWrites } from ${JSON.stringify(detector)}
+      console.log(JSON.stringify(findPythonWrites(await Bun.stdin.text())))`
+    const proc = Bun.spawn([process.execPath, "-e", code], {
+      stdin: new Blob([script]),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 2_000,
+      killSignal: "SIGKILL",
+    })
+    const [stdout, stderr] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ])
+    await proc.exited
+    expect({ exit: proc.exitCode, stderr }).toEqual({ exit: 0, stderr: "" })
+    expect(JSON.parse(stdout)).toEqual([
+      { api: "open", targets: ["a.md"] },
+      { api: "open", targets: ["b.md"] },
+    ])
+  })
+
+  test("duplicate alternatives do not crowd out a later target", () => {
+    const names = Array(70).fill("first").join(", ")
+    const script = `first = "a.md"\nfiles = [${names}, "b.md"]\nopen(files, "w")`
+    expect(targets(script)).toEqual(["a.md", "b.md"])
+    const args = [...Array(70).fill("a.md"), "b.md"]
+    expect(targets('open("docs" / sys.argv[1], "w")', args)).toEqual(["docs/a.md", "docs/b.md"])
+  })
+
+  test("retains repeated components and separate writes through a cycle", () => {
+    const script = [
+      "a = b",
+      "b = a",
+      'a = "sub"',
+      'pair = b / a / "x.md"',
+      'open(pair, "w")',
+      'open(a / a / "y.md", "w")',
+      'open(b / "z.md", "w")',
+    ]
+    expect(targets(script.join("\n"))).toEqual(["sub/sub/x.md", "sub/sub/y.md", "sub/z.md"])
+  })
+
+  test("limits path combinations and refuses to turn overlong paths into shorter targets", () => {
+    const choices = Array.from({ length: 64 }, (_, i) => `"part${i}"`).join(", ")
+    const script = `a = [${choices}]\nopen(a / a, "w")`
+    expect(targets(script)).toEqual(Array.from({ length: 64 }, (_, i) => `part0/part${i}`))
+    const long = Array.from({ length: 36 }, (_, i) => `p${i + 1} = p${i} / p${i}`)
+    expect(targets(['p0 = "a"', ...long, 'open(p36 / "a.md", "w")'].join("\n"))).toEqual([])
+  })
+
+  test("follows long chains without exhausting the JS stack", () => {
+    const aliases = Array.from({ length: 5_000 }, (_, i) => `p${i + 1} = p${i}`)
+    expect(targets(['p0 = "a.md"', ...aliases, 'open(p5000, "w")'].join("\n"))).toEqual(["a.md"])
+  })
+
   test.each([
     ["a read", `open("a.md").read()`],
     ["an explicit read mode", `open("a.md", "r")`],
