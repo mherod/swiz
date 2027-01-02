@@ -12,9 +12,12 @@ const indexPath = join(import.meta.dir, "../../../index.ts")
 const LISTENER_QUERY_TIMEOUT_MS = 5000
 const LISTENER_CLIENT_TIMEOUT_MS = LISTENER_QUERY_TIMEOUT_MS * 12 + 5000
 
-async function realListenerPids(port: number): Promise<number[]> {
+async function realListenerPids(port: number, clientPid: number): Promise<number[]> {
   return listDaemonPids(port, async (command) => {
-    const proc = Bun.spawn(command, {
+    // Intersect the real listener query with both fixture processes. This
+    // still catches a connected client selected as a listener without walking
+    // unrelated processes' file descriptors on every restart poll.
+    const proc = Bun.spawn([...command, "-p", `${process.pid},${clientPid}`], {
       stdout: "pipe",
       stderr: "pipe",
       timeout: LISTENER_QUERY_TIMEOUT_MS,
@@ -80,12 +83,13 @@ test
     try {
       const chunk = await ready.read()
       expect(new TextDecoder().decode(chunk.value)).toBe("ready\n")
-      const pids = await realListenerPids(listener.port)
+      const listPids = (port: number) => realListenerPids(port, client.pid)
+      const pids = await listPids(listener.port)
       expect(pids).toEqual([process.pid])
       expect(pids).not.toContain(client.pid)
       const signals: Array<[number, string | undefined]> = []
       const operations = {
-        listPids: realListenerPids,
+        listPids,
         kill: (pid: number, signal?: NodeJS.Signals) => {
           signals.push([pid, signal])
         },
@@ -483,6 +487,7 @@ esac
     chmodSync(launchctl, 0o755)
     let probes = 0
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       async fetch() {
         probes++
@@ -505,7 +510,9 @@ esac
             SWIZ_DIRECT: "1",
             AI_TEST_NO_BACKEND: "1",
             RESTART_SCENARIO: scenario,
-            SWIZ_DAEMON_RESTART_TIMEOUT_MS: "1000",
+            // Only the unhealthy case needs a short deadline. A single health
+            // probe can take a full second, so let a healthy job retry normally.
+            SWIZ_DAEMON_RESTART_TIMEOUT_MS: scenario === "unhealthy" ? "1000" : undefined,
           },
           stdout: "pipe",
           stderr: "pipe",
@@ -518,7 +525,7 @@ esac
       ])
       const exitCode = await proc.exited
       if (scenario === "success") {
-        expect(exitCode).toBe(0)
+        expect(exitCode, stderr).toBe(0)
         expect(stderr).toBe("")
         expect(stdout).toContain("reloaded via launchctl")
         expect(await Bun.file(commandLog).text()).toContain(
