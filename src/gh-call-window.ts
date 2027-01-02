@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite"
+import { Database, SQLiteError } from "bun:sqlite"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { mkdirSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -279,7 +279,10 @@ export function shouldAnnounceGithubDeferral(
         )
       })
       .immediate()
-  } catch {
+  } catch (error) {
+    // SQLITE_BUSY means another writer prevented this claim. A later Stop
+    // can still claim the notice if nobody else committed it.
+    if (error instanceof SQLiteError && (error.errno & 255) === 5) return false
     return deferred
   }
 }

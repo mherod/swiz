@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite"
 import { expect, spyOn, test } from "bun:test"
 import { chmod, mkdir } from "node:fs/promises"
 import { join } from "node:path"
@@ -10,6 +11,7 @@ import {
   recordGhIncident,
   reserveGhCall,
   setGhCallWindowForTests,
+  shouldAnnounceGithubDeferral,
 } from "./gh-call-window.ts"
 import { observeGhResult } from "./gh-response.ts"
 import { deferredGithubCheck, optionalGithubCheck } from "./github-advisories.ts"
@@ -135,6 +137,26 @@ test("standalone Stop workers announce each deferral once and resume after recov
   expect(notices.map((result) => result.out).sort()).toEqual(["false", "true"])
   expect((await check(false)).out).toBe("false")
   expect((await check(true)).out).toBe("true")
+})
+
+test("a busy Stop worker cannot claim a duplicate deferral notice", async () => {
+  const path = join(await temp.create(), "gh-calls.db")
+  setGhCallWindowForTests(path)
+  const announce = (session: string) => shouldAnnounceGithubDeferral(session, "/repo", true)
+  const writer = new Database(path)
+  try {
+    expect(announce("existing")).toBe(true)
+    writer.exec("BEGIN IMMEDIATE")
+    expect(announce("existing")).toBe(false)
+    expect(announce("new")).toBe(false)
+    writer.exec("ROLLBACK")
+    expect(announce("existing")).toBe(false)
+    expect(announce("new")).toBe(true)
+    expect(announce("new")).toBe(false)
+  } finally {
+    writer.close()
+    setGhCallWindowForTests(":memory:")
+  }
 })
 
 async function fixtureHome(slots: number, business = "", httpResponse = ""): Promise<string> {
