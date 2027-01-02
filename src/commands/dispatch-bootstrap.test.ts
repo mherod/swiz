@@ -160,32 +160,32 @@ await Bun.sleep(${startupDelayMs})`
       "preToolUse",
       JSON.stringify({ tool_name: "Bash", tool_input: { command } })
     )
+    const daemonReply = { systemMessage: "Daemon completed the check." }
+    // A loopback connection can use the entire remaining second before the
+    // server sees a request. Observe dispatch in the child and let the real
+    // transport deadline cancel the simulated reply.
     await Bun.write(
       entry,
-      `import { runThinDispatch } from ${JSON.stringify(join(import.meta.dir, "dispatch-bootstrap.ts"))}
+      `import { setTimeout as delay } from "node:timers/promises"
+import { runThinDispatch } from ${JSON.stringify(join(import.meta.dir, "dispatch-bootstrap.ts"))}
+globalThis.fetch = async (url, { method, signal }) => {
+  process.stderr.write(method + " " + new URL(url).pathname + "\\n")
+  if (${timeLeft}) {
+    signal.addEventListener("abort", () => process.stderr.write("daemon request aborted\\n"), { once: true })
+    await delay(${timeLeft + 1_000}, undefined, { signal })
+  }
+  return Response.json(${JSON.stringify(daemonReply)})
+}
 await runThinDispatch(["preToolUse", "PreToolUse"], performance.now() - ${budget - timeLeft})`
     )
-    const daemonReply = { systemMessage: "Daemon completed the check." }
-    let received = 0
-    const server = Bun.serve({
-      port: 0,
-      async fetch() {
-        received++
-        if (timeLeft) await Bun.sleep(timeLeft + 1_000)
-        return Response.json(daemonReply)
-      },
-    })
-    try {
-      const { response } = await runShellHook(dir, server.port!, [entry], command)
-      expect(received).toBe(requests)
-      if (command === "git push")
-        expect(response).toMatchObject({
-          hookSpecificOutput: { additionalContext: expect.stringContaining("fail-open") },
-        })
-      else expect(response).toEqual(daemonReply)
-    } finally {
-      await server.stop(true)
-    }
+    const { response, stderr } = await runShellHook(dir, 1, [entry], command)
+    expect(stderr.match(/^POST \/dispatch$/gm) ?? [], stderr).toHaveLength(requests)
+    if (timeLeft) expect(stderr).toContain("daemon request aborted")
+    if (command === "git push")
+      expect(response).toMatchObject({
+        hookSpecificOutput: { additionalContext: expect.stringContaining("fail-open") },
+      })
+    else expect(response).toEqual(daemonReply)
   })
 
   for (const [event, hookEventName] of [
