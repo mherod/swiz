@@ -1,4 +1,5 @@
 import { resolve } from "node:path"
+import { gitEnv } from "../src/git/client.ts"
 
 /**
  * Keep reporting in batches, but give each file a fresh Bun process: reused
@@ -18,22 +19,11 @@ export function discoverTestFiles(cwd: string): string[] {
     .map((path) => resolve(cwd, path))
 }
 
-/**
- * A push can carry Git settings for one command, such as the account to sign in with. The pre-push
- * hook inherits them, but tests use a fake account and must not see the real one.
- */
-function testEnvironment(): Record<string, string | undefined> {
-  return Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) => !/^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+)$/.test(name)
-    )
-  )
-}
-
 async function runBunTest(file: string, timeoutMs: number): Promise<number> {
+  // A push can supply a real account and an absolute GIT_DIR that overrides a fixture's cwd.
   const proc = Bun.spawn(
     [process.execPath, "test", "--reporter=dots", `--timeout=${timeoutMs}`, file],
-    { env: testEnvironment(), stdin: "inherit", stdout: "pipe", stderr: "pipe" }
+    { env: gitEnv(), stdin: "inherit", stdout: "pipe", stderr: "pipe" }
   )
   const [stdout, stderr] = await Promise.all([
     new Response(proc.stdout).text(),

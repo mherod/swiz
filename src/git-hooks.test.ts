@@ -14,6 +14,7 @@ async function fixture(staged: string[] = [], { withResect = true } = {}) {
   const cwd = await tmp.create()
   const env = {
     HOME: cwd,
+    LC_ALL: "C",
     GIT_CONFIG_GLOBAL: join(cwd, "global.gitconfig"),
     GIT_CONFIG_SYSTEM: join(cwd, "system.gitconfig"),
     GIT_CONFIG_COUNT: "0",

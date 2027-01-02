@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { chmod, mkdir } from "node:fs/promises"
+import { chmod, mkdir, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { nativeApiPlan } from "./gh-api-command.ts"
 import { GhCallLimitReached, getGhCallWindowStats, reserveGhCall } from "./gh-call-window.ts"
@@ -198,6 +198,7 @@ async function fixture() {
   const home = await temp.create()
   const bin = join(home, "bin")
   await mkdir(bin)
+  await symlink(Bun.which("git")!, join(bin, "git"))
   const gh = join(bin, "gh")
   await Bun.write(
     gh,
@@ -230,6 +231,7 @@ async function fixture() {
   )
   const env = {
     HOME: home,
+    LC_ALL: "C",
     PATH: `${bin}:/usr/bin:/bin`,
     GH_TOKEN: credentials.token,
     GH_REPO: "acme/sample",

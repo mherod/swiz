@@ -5,6 +5,7 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { reserveGhCall, setGhCallWindowForTests } from "../src/gh-call-window.ts"
+import { getGitClient, gitEnv } from "../src/git/client.ts"
 import {
   githubIdentityShellFixture,
   writeGithubFetchPreload,
@@ -56,13 +57,12 @@ async function runHook(
     cwd,
   })
 
-  const env = {
-    ...process.env,
+  const env = gitEnv({
     HOME: cwd,
     ...(pathOverride
       ? { PATH: `${pathOverride}:${process.env.PATH ?? ""}`, GH_CONFIG_DIR: pathOverride }
       : {}),
-  }
+  })
   const preload = pathOverride ? ["--preload", join(pathOverride, "github-fetch-fixture.ts")] : []
   const proc = Bun.spawn([BUN_EXE, ...preload, "hooks/pretooluse-block-commit-to-main.ts"], {
     cwd: WORKSPACE_ROOT,
@@ -73,11 +73,14 @@ async function runHook(
   })
   await proc.stdin.write(payload)
   await proc.stdin.end()
-  const raw = (await new Response(proc.stdout).text()).trim()
-  const stderr = (await new Response(proc.stderr).text()).trim()
+  const [stdout, stderr] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ])
   const exitCode = await proc.exited
+  const raw = stdout.trim()
   if (exitCode !== 0) {
-    throw new Error(`hook exited with ${exitCode}: ${stderr || "(no stderr)"}`)
+    throw new Error(`hook exited with ${exitCode}: ${stderr.trim() || "(no stderr)"}`)
   }
   if (!raw) return { raw, parsed: null }
   const parsed = JSON.parse(raw) as Record<string, any>
@@ -144,15 +147,13 @@ describe("pretooluse-block-commit-to-main", () => {
   })
 
   test("allows git commit on feature branch in collaborative repo", async () => {
-    const repo = await createTestRepo("https://github.com/acme/repo.git")
+    const repo = await createTestRepo("https://github.com/acme/repo.git", {
+      featureBranch: "feat/test",
+    })
     const fakeBin = await createFakeGhBin("mherod")
-    await Bun.spawn(["git", "checkout", "-b", "feat/test"], {
-      cwd: repo,
-      stdout: "pipe",
-      stderr: "pipe",
-      env: process.env,
-    }).exited
     try {
+      const branch = await getGitClient().run(["branch", "--show-current"], { cwd: repo })
+      expect(branch.stdout.trim()).toBe("feat/test")
       const result = await runHook(repo, 'git commit -m "test"', fakeBin)
       expect(result.decision).toBe("allow")
     } finally {

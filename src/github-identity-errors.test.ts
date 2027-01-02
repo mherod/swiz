@@ -156,7 +156,7 @@ test("a failed login cannot mask a verified signer or poison the next attempt", 
   const options = {
     cwd,
     signing: true,
-    env: { GH_CONFIG_DIR: cwd, GIT_COMMITTER_EMAIL: email, PATH: process.env.PATH },
+    env: { GH_CONFIG_DIR: cwd, GIT_COMMITTER_EMAIL: email, LC_ALL: "C", PATH: process.env.PATH },
   }
   const failure = await resolver.resolve([], options).catch((error: Error) => error)
   if (!(failure instanceof Error)) throw new Error("Both profile requests should fail")

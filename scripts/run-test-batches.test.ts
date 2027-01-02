@@ -148,6 +148,10 @@ test("keeps the Git settings of a push out of the test files", async () => {
     `import { test } from "bun:test"; test("settings", async () => { await Bun.write(${JSON.stringify(seen)}, JSON.stringify(Object.keys(process.env))); });`
   )
   const push = {
+    GIT_DIR: join(home, ".git"),
+    GIT_COMMON_DIR: join(home, ".git"),
+    GIT_WORK_TREE: home,
+    GIT_INDEX_FILE: join(home, ".git", "index"),
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "credential.https://github.com.username",
     GIT_CONFIG_VALUE_0: "someone-else",
@@ -165,5 +169,7 @@ test("keeps the Git settings of a push out of the test files", async () => {
   }
   const names: string[] = await Bun.file(seen).json()
   expect(names).toContain("SWIZ_TEST_KEPT")
-  expect(names.filter((name) => /^GIT_CONFIG_(COUNT|KEY|VALUE)/.test(name))).toEqual([])
+  for (const name of Object.keys(push)) {
+    if (name.startsWith("GIT_")) expect(names).not.toContain(name)
+  }
 })

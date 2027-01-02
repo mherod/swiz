@@ -33,6 +33,7 @@ async function createFixture(): Promise<Fixture> {
     env: {
       PATH: process.env.PATH,
       HOME: cwd,
+      LC_ALL: "C",
       XDG_CONFIG_HOME: join(cwd, ".config"),
       GIT_CONFIG_GLOBAL: join(cwd, "global.gitconfig"),
       GIT_CONFIG_SYSTEM: join(cwd, "system.gitconfig"),

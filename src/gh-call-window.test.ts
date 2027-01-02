@@ -75,6 +75,7 @@ async function run(command: string[], home: string) {
     cwd: home,
     env: {
       HOME: home,
+      LC_ALL: "C",
       PATH: `${home}/bin:${process.env.PATH}`,
       GH_HOST: "github.com",
       GIT_COMMITTER_NAME: "Fixture",
