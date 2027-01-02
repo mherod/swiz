@@ -11,6 +11,7 @@ import {
 } from "../../launch-agents.ts"
 import { formatUnifiedDiff } from "../../utils/diff-utils.ts"
 import { readFileText } from "../../utils/file-utils.ts"
+import { quotePosixShellArg } from "../../utils/shell-patterns.ts"
 import { removeFile, writeWithBackup } from "./file-helpers.ts"
 
 /** Minimum PATH directories the daemon needs. /usr/sbin is required for
@@ -83,18 +84,23 @@ export function redactDaemonLaunchAgentPlistSecrets(plist: string): string {
   })
 }
 
-export function buildDaemonPath(bunPath: string): string {
-  const dirs = new Set(REQUIRED_DAEMON_PATH_DIRS)
+export function buildDaemonPath(bunPath: string, { preferRuntime = false } = {}): string {
+  const dirs = [...REQUIRED_DAEMON_PATH_DIRS]
   const bunDir = dirname(bunPath)
-  if (bunDir && bunDir !== ".") dirs.add(bunDir)
-  return [...dirs].join(":")
+  if (bunDir && bunDir !== ".") {
+    if (preferRuntime) dirs.unshift(bunDir)
+    else dirs.push(bunDir)
+  }
+  return [...new Set(dirs)].join(":")
 }
 
-export function buildDaemonLaunchAgentPlist(port: number): string {
-  const bunPath = Bun.which("bun") ?? "/opt/homebrew/bin/bun"
-  const projectRoot = dirname(Bun.main)
+export function buildDaemonLaunchAgentPlist(port: number, projectRoot = dirname(Bun.main)): string {
+  // Use the stable project link across upgrades. A distribution without dev
+  // dependencies can still run under the Bun that invoked the installer.
+  const bunPath = Bun.which(join(projectRoot, "node_modules/.bin/bun")) ?? process.execPath
   const indexPath = join(projectRoot, "index.ts")
-  const envPath = buildDaemonPath(bunPath)
+  const envPath = buildDaemonPath(bunPath, { preferRuntime: true })
+  const command = `exec ${quotePosixShellArg(bunPath)} --use-system-ca run ${quotePosixShellArg(indexPath)} daemon --port ${port} 2>&1`
 
   // launchd has its own network context. Include macOS-trusted enterprise
   // roots without saving a shell's ephemeral proxy or certificate paths.
@@ -111,11 +117,11 @@ export function buildDaemonLaunchAgentPlist(port: number): string {
       <array>
         <string>/bin/sh</string>
         <string>-c</string>
-        <string>exec ${bunPath} --use-system-ca run ${indexPath} daemon --port ${port} 2&gt;&amp;1</string>
+        <string>${escapePlistString(command)}</string>
       </array>
 
       <key>WorkingDirectory</key>
-      <string>${projectRoot}</string>
+      <string>${escapePlistString(projectRoot)}</string>
 
       <!-- Tool calls wait for this service. Standard launchd jobs receive CPU
            and I/O throttling, which is unsuitable for interactive hook deadlines. -->

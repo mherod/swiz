@@ -307,7 +307,11 @@ export function startDaemonWebServer(ctx: DaemonWebServerContext): DaemonWebServ
     port: ctx.port,
     routes: {
       "/health": new Response("ok", {
-        headers: { "x-swiz-daemon-pid": String(process.pid), "cache-control": "no-store" },
+        headers: {
+          "x-swiz-daemon-pid": String(process.pid),
+          "x-swiz-bun-version": Bun.version,
+          "cache-control": "no-store",
+        },
       }),
       "/memory": () => memoryPressureResponse("/memory", ctx.globalMetrics)!,
       "/": async (req) => {

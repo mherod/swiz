@@ -23,6 +23,7 @@ export async function fetchDaemonStatus(port: number): Promise<void> {
       return
     }
     const data = (await resp.json()) as {
+      bunVersion?: string
       uptimeHuman: string
       totalDispatches: number
       byEvent: Record<string, SerializedEventMetrics>
@@ -36,6 +37,7 @@ export async function fetchDaemonStatus(port: number): Promise<void> {
       >
     }
     console.log(`Daemon uptime: ${data.uptimeHuman}`)
+    console.log(`Daemon Bun: ${data.bunVersion ? `v${data.bunVersion}` : "unknown"}`)
     console.log(`Total dispatches: ${data.totalDispatches}`)
     const events = Object.entries(data.byEvent)
     if (events.length > 0) {
@@ -75,7 +77,7 @@ export type DaemonStatus =
   | { installed: false; loaded: false; healthy: false }
   | { installed: true; loaded: false; healthy: false }
   | { installed: true; loaded: true; healthy: false }
-  | { installed: true; loaded: true; healthy: true }
+  | { installed: true; loaded: true; healthy: true; bunVersion: string | null }
 
 /**
  * Detect daemon readiness by checking three layers in order:
@@ -103,7 +105,12 @@ export async function getDaemonStatus(
       signal: AbortSignal.timeout(healthTimeoutMs),
     })
     if (resp.ok) {
-      return { installed: true, loaded: true, healthy: true }
+      return {
+        installed: true,
+        loaded: true,
+        healthy: true,
+        bunVersion: resp.headers.get("x-swiz-bun-version"),
+      }
     }
   } catch {
     // Health check failed — daemon loaded but not responding

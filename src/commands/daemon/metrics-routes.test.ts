@@ -132,6 +132,7 @@ describe("metrics routes", () => {
     const response = await routes.handleMetricsRoute(new URL("http://daemon/metrics"), ctx)
     const body = await response.json()
 
+    expect(body.bunVersion).toBe(Bun.version)
     expect(body.totalDispatches).toBe(1)
     expect(body.projects["/repo"].totalDispatches).toBe(1)
     expect(body.caches.snapshots.size).toBe(3)

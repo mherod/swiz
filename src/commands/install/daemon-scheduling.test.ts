@@ -1,7 +1,23 @@
+import { join } from "node:path"
 import { expect, it } from "vitest"
 import { buildDaemonLaunchAgentPlist } from "./daemon-helpers.ts"
 
 const macTest = process.platform === "darwin" ? it : it.skip
+
+it("runs the checkout's Bun ahead of any shell or Homebrew Bun", () => {
+  const root = join(import.meta.dir, "../../..")
+  const bin = join(root, "node_modules/.bin")
+  const plist = buildDaemonLaunchAgentPlist(7943, root)
+  expect(plist).toContain(`exec ${bin}/bun --use-system-ca run ${root}/index.ts daemon`)
+  expect(plist).toContain(`<string>${bin}:`)
+})
+
+it("keeps the installing runtime for a distribution without development dependencies", () => {
+  const plist = buildDaemonLaunchAgentPlist(7943, "/Applications/Swiz & Tools")
+  expect(plist).toContain(`exec ${process.execPath} --use-system-ca run`)
+  expect(plist).toContain("&apos;/Applications/Swiz &amp; Tools/index.ts&apos; daemon")
+  expect(plist).toContain("<string>/Applications/Swiz &amp; Tools</string>")
+})
 
 it("uses system trust in launchd without persisting a caller's broker or trust overrides", () => {
   const plist = buildDaemonLaunchAgentPlist(7943)

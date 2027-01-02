@@ -216,9 +216,8 @@ describe("swiz doctor", () => {
       result = await runDoctor(home)
     })
 
-    test("reports Bun runtime as passing", () => {
-      expect(result.stdout).toContain("Bun runtime")
-      expect(result.stdout).toMatch(/Bun runtime.*v\d+/)
+    test("reports the CLI version and the absence of a managed daemon", () => {
+      expect(result.stdout).toMatch(/Bun runtime.*CLI v\d+.*daemon not installed/)
     })
 
     test("reports hook scripts check", () => {

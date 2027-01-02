@@ -104,6 +104,7 @@ export async function handleMetricsRoute(url: URL, ctx: MetricsRoutesContext): P
   }
   return Response.json({
     ...serializeMetrics(ctx.globalMetrics),
+    bunVersion: Bun.version,
     projects,
     caches: cacheMetrics,
     hookLogs: getHookLogMetrics(),
