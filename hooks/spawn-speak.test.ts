@@ -1,5 +1,7 @@
-import { describe, expect, it } from "bun:test"
+import { describe, expect, it, spyOn } from "bun:test"
+import { join } from "node:path"
 import { extractAssistantText, spawnSpeak } from "../src/speech.ts"
+import { acquireEnvLock, releaseEnvLockFn } from "../src/utils/test-utils.ts"
 
 const NO_VOICE: { narratorVoice: string; narratorSpeed: number } = {
   narratorVoice: "",
@@ -87,10 +89,22 @@ describe("spawnSpeak", () => {
     expect(result).toBeUndefined()
   })
 
-  it("uses default speak.ts path (hooks directory) when no path given", async () => {
-    // With speak disabled (no real audio in CI), the real speak.ts will exit non-zero
-    // but spawnSpeak must still resolve without throwing
-    const result = await spawnSpeak("test", NO_VOICE)
-    expect(result).toBeUndefined()
-  }, 30000)
+  it("passes text to the default speak.ts and tolerates a failed launch", async () => {
+    await acquireEnvLock()
+    const spawn = spyOn(Bun, "spawn").mockImplementation(() => {
+      throw new Error("Speech engine unavailable")
+    })
+    try {
+      expect(await spawnSpeak("test", NO_VOICE)).toBeUndefined()
+      expect(spawn).toHaveBeenCalledTimes(1)
+      const [command, options] = spawn.mock.calls[0]!
+      expect(command).toEqual(["bun", join(import.meta.dir, "speak.ts")])
+      const input = options?.stdin
+      if (!(input instanceof ReadableStream)) throw new Error("Missing speech input stream")
+      expect(await new Response(input).text()).toBe("test")
+    } finally {
+      spawn.mockRestore()
+      releaseEnvLockFn()
+    }
+  })
 })
