@@ -15,6 +15,10 @@ const BACKOFF_MS = 30_000
 const RECOVERY_HEALTH_TIMEOUT_MS = 500
 let lastDaemonFailureAt = 0
 
+/** Only a matching response header certifies that the daemon finished the CLI's output work. */
+export const DISPATCH_OUTPUT_HEADER = "x-swiz-dispatch-output"
+export const AGENT_OUTPUT_VERSION = "agent-v1"
+
 /**
  * How long every dispatch client skips a daemon that failed to answer in time.
  * Each hook call is a fresh process, so without a shared marker every call
@@ -40,6 +44,10 @@ function daemonInBackoff(): boolean {
   return lastDaemonFailureAt > 0 && Date.now() - lastDaemonFailureAt < BACKOFF_MS
 }
 
+export function isStopLikeEvent(canonicalEvent: string): boolean {
+  return canonicalEvent === "stop" || canonicalEvent === "subagentStop"
+}
+
 /**
  * Stop and git hooks keep their checks on a transport timeout by running
  * locally: a stop decision and the commit and push floor must not be skipped
@@ -57,10 +65,7 @@ export function daemonDispatchPolicy(
   if (canonicalEvent === "preSkillShellCommand") {
     return { timeoutMs: Math.max(1000, budgetMs - 3000), timeoutFallback: "block" }
   }
-  const keepsChecks =
-    canonicalEvent === "stop" ||
-    canonicalEvent === "subagentStop" ||
-    GIT_HOOK_EVENTS.has(canonicalEvent)
+  const keepsChecks = isStopLikeEvent(canonicalEvent) || GIT_HOOK_EVENTS.has(canonicalEvent)
   const checksIdentity =
     typeof payload === "object"
       ? payload.checksIdentity
@@ -81,13 +86,14 @@ export function daemonClientTimeoutMs(
 }
 
 export type DaemonDispatchResult =
-  | { kind: "response"; response: Record<string, any> }
+  | { kind: "response"; response: Record<string, any>; agentOutput?: true }
   | { kind: "unavailable" }
   /** `skipped`: the breaker was open, so the daemon was not contacted at all. */
   | { kind: "timeout"; skipped?: boolean }
 
 export interface DaemonDispatchOptions {
   timeoutMs?: number
+  agentOutput?: boolean
   fetch?: (url: string, init: RequestInit) => Promise<Response>
   /**
    * Breaker marker file. Defaults to the shared per-port marker; `null` disables
@@ -256,7 +262,10 @@ async function requestDaemonDispatch(
       {
         method: "POST",
         body: payloadStr,
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(transport.agentOutput && { [DISPATCH_OUTPUT_HEADER]: AGENT_OUTPUT_VERSION }),
+        },
         signal: deadline,
       }
     )
@@ -268,6 +277,11 @@ async function requestDaemonDispatch(
     const value: unknown = await response.json()
     const parsed = normalizeDaemonResponse(value)
     if (!supportsPreSkillResponse(canonicalEvent, parsed)) return { kind: "unavailable" }
+    if (
+      transport.agentOutput &&
+      response.headers.get(DISPATCH_OUTPUT_HEADER) === AGENT_OUTPUT_VERSION
+    )
+      return { kind: "response", response: parsed, agentOutput: true }
     return {
       kind: "response",
       response: parsed,
@@ -300,7 +314,7 @@ async function preserveIdentityTimeoutAdvisory(
   hookEventName: string,
   payloadStr: string
 ): Promise<DaemonDispatchResult> {
-  if (result.kind !== "timeout") return result
+  if (result.kind !== "timeout" || !identityHookApplies(canonicalEvent, payloadStr)) return result
   const { unverifiedIdentityResponse } = await import("../github-hook-identity.ts")
   const advisory = unverifiedIdentityResponse(canonicalEvent, payloadStr)
   return advisory
@@ -324,6 +338,7 @@ async function retryIdentityDispatch(
   send: (unavailable: Record<string, any>) => Promise<DaemonDispatchResult>
 ): Promise<DaemonDispatchResult> {
   const { canonicalEvent, hookEventName } = event
+  if (!identityHookApplies(canonicalEvent, payloadStr)) return skipped
   const { unverifiedIdentityResponse } = await import("../github-hook-identity.ts")
   const advisory = unverifiedIdentityResponse(canonicalEvent, payloadStr, "unavailable")
   if (!advisory) return skipped
@@ -340,6 +355,7 @@ async function retryIdentityDispatch(
 
 interface DispatchTransport {
   origin: string
+  agentOutput: boolean
   send: NonNullable<DaemonDispatchOptions["fetch"]>
   deadline: AbortSignal
 }
@@ -351,6 +367,7 @@ function createDispatchTransport(
 ): DispatchTransport {
   return {
     origin: `http://127.0.0.1:${daemonPort()}`,
+    agentOutput: options.agentOutput === true,
     send: options.fetch ?? fetch,
     deadline: AbortSignal.timeout(
       options.timeoutMs ?? daemonClientTimeoutMs(canonicalEvent, payloadStr)

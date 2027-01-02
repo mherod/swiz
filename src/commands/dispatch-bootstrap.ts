@@ -1,5 +1,5 @@
 /**
- * Thin daemon-first bootstrap for non-stop hook dispatches.
+ * Thin daemon-first bootstrap for hook dispatches.
  *
  * The normal CLI command registry imports the manifest and every command. A
  * hook invocation that can be served by the already-running daemon does not
@@ -12,16 +12,16 @@ import { appendFile } from "node:fs/promises"
 import { normalizeClientPayload } from "../dispatch/client-payload.ts"
 import { type PluginConfirmation, pairCodexDispatch } from "../dispatch/codex-dispatch-pair.ts"
 import {
+  type DaemonDispatchResult,
   daemonClientTimeoutMs,
   daemonDispatchPolicy,
   enrichDispatchPayload,
+  isStopLikeEvent,
   tryDaemonDispatch,
 } from "../dispatch/daemon-client.ts"
-import {
-  mergeDependencyGuidance,
-  prepareDependencyGuidance,
-} from "../dispatch/dependency-guidance-fast-path.ts"
+import { prepareDependencyGuidance } from "../dispatch/dependency-guidance-fast-path.ts"
 import { ensureDispatchId } from "../dispatch/dispatch-id.ts"
+import type { DispatchTiming } from "../dispatch/dispatch-log.ts"
 import { gitHookBlockReason } from "../dispatch/git-hook-events.ts"
 import {
   flushIncomingDispatchCaptures,
@@ -31,6 +31,7 @@ import {
 import { tryInstallRegistryFastPath } from "../dispatch/install-registry-fast-path.ts"
 import { tryLowBatteryFastPath } from "../dispatch/low-battery-fast-path.ts"
 import { tryLowDiskSpaceFastPath } from "../dispatch/low-disk-space-fast-path.ts"
+import { backfillPayloadDefaults } from "../dispatch/payload-backfill.ts"
 import { formatRecoveryOutput } from "../dispatch/recovery-output.ts"
 import { identityHookApplies } from "../github-hook-commands.ts"
 
@@ -109,29 +110,6 @@ function parsePayload(payloadStr: string, canonicalEvent: string): Record<string
   return value as Record<string, any>
 }
 
-function trackInferred(payload: Record<string, any>, field: string): void {
-  const fields = Array.isArray(payload._inferredFields) ? (payload._inferredFields as string[]) : []
-  if (!fields.includes(field)) fields.push(field)
-  payload._inferredFields = fields
-}
-
-async function backfillPayload(payload: Record<string, any>): Promise<void> {
-  const hasSessionId = typeof payload.session_id === "string" && payload.session_id.trim() !== ""
-  if (!hasSessionId) {
-    const { backfillPayloadDefaults } = await import("../dispatch/payload-backfill.ts")
-    await backfillPayloadDefaults(payload)
-    return
-  }
-
-  if (typeof payload.cwd === "string" && payload.cwd.trim() !== "") return
-  payload.cwd =
-    process.env.GEMINI_CWD ||
-    process.env.GEMINI_PROJECT_DIR ||
-    process.env.CLAUDE_PROJECT_DIR ||
-    process.cwd()
-  trackInferred(payload, "cwd")
-}
-
 /**
  * Git only reads a hook's exit status, so a block on a git-hook event is spelled out on stderr
  * and the caller must exit non-zero. Agent events are untouched: they act on the JSON response.
@@ -202,7 +180,6 @@ async function runLocalFallbackWithinBudget(
   canonicalEvent: string,
   hookEventName: string,
   payload: Record<string, any>,
-  guidance: Record<string, any> | null,
   remainingMs: number
 ): Promise<Record<string, any> | null> {
   if (remainingMs > 0) {
@@ -237,6 +214,7 @@ async function runLocalFallbackWithinBudget(
           : "allowing without waiting further\n")
   )
   if (!didWriteDispatchResponse()) {
+    const guidance = await prepareDependencyGuidance(canonicalEvent, hookEventName, payload)
     const response =
       identityFallback || !guidance
         ? await formatRecoveryOutput(identityFallback ?? {}, canonicalEvent, hookEventName, payload)
@@ -319,6 +297,7 @@ function captureInvalidPayload(
 interface PreparedPayload {
   payload: Record<string, any>
   confirm?: PluginConfirmation
+  stopTiming?: DispatchTiming
 }
 
 async function writeHookResponse(response: Record<string, any>, confirm?: PluginConfirmation) {
@@ -345,7 +324,7 @@ async function preparePayload(
   ensureDispatchId(payload)
   const incomingBeforeNormalize = shouldCaptureIncomingPayloads() ? structuredClone(payload) : null
   await normalizeClientPayload(payload)
-  await backfillPayload(payload)
+  await backfillPayloadDefaults(payload)
   if (incomingBeforeNormalize) {
     scheduleIncomingDispatchCapture({
       canonicalEvent,
@@ -362,7 +341,6 @@ async function preparePayload(
 async function writeDaemonTimeout(
   canonicalEvent: string,
   hookEventName: string,
-  guidance: Record<string, any> | null,
   payload: Record<string, any>,
   skipped?: boolean
 ): Promise<void> {
@@ -376,6 +354,7 @@ async function writeDaemonTimeout(
           `and ${outcome}\n`
       : `swiz daemon did not answer ${canonicalEvent} within ${daemonClientTimeoutMs(canonicalEvent, JSON.stringify(payload))}ms; ${outcome}\n`
   )
+  const guidance = await prepareDependencyGuidance(canonicalEvent, hookEventName, payload)
   const response =
     guidance ?? (await formatRecoveryOutput({}, canonicalEvent, hookEventName, payload))
   process.stdout.write(`${JSON.stringify(response)}\n`)
@@ -394,49 +373,70 @@ function dispatchTimeLeft(
   return () => Math.max(0, Math.ceil(deadline - performance.now()))
 }
 
+async function writeDaemonResult(
+  result: Extract<DaemonDispatchResult, { kind: "response" }>,
+  canonicalEvent: string,
+  hookEventName: string,
+  { payload, confirm }: PreparedPayload
+): Promise<void> {
+  if (result.agentOutput) {
+    await writeHookResponse(result.response, confirm)
+  } else {
+    // Older daemons and locally generated transport advisories need the original formatter.
+    const { finalizeAgentResponse, writeResponse } = await import("../dispatch/cli-output.ts")
+    writeResponse(
+      await finalizeAgentResponse(result.response, canonicalEvent, hookEventName, payload)
+    )
+    await confirm?.()
+  }
+  if (reportGitHookBlock(canonicalEvent, result.response)) process.exitCode = 1
+}
+
 async function dispatchWithinBudget(
   canonicalEvent: string,
   hookEventName: string,
-  { payload, confirm }: PreparedPayload,
-  guidance: Record<string, any> | null,
+  prepared: PreparedPayload,
   processStartedAt: number
 ): Promise<void> {
+  const { payload, confirm, stopTiming } = prepared
   const payloadStr = JSON.stringify(payload)
   const timeLeft = dispatchTimeLeft(canonicalEvent, payload, processStartedAt)
+  const started = performance.now()
   const timeoutMs = timeLeft()
   if (timeoutMs > 0) {
     const result = await tryDaemonDispatch(canonicalEvent, hookEventName, payloadStr, {
       timeoutMs,
+      agentOutput: true,
     })
     if (result.kind === "response") {
-      const [{ formatDaemonResponse }, { detectCurrentAgentFromHookPayload }] = await Promise.all([
-        import("../dispatch/cli-output.ts"),
-        import("../agent-paths.ts"),
-      ])
-      const response = await formatDaemonResponse(
-        mergeDependencyGuidance(result.response, guidance),
-        canonicalEvent,
-        hookEventName,
-        detectCurrentAgentFromHookPayload(payload)?.id
-      )
-      await writeHookResponse(response, confirm)
-      if (reportGitHookBlock(canonicalEvent, result.response)) process.exitCode = 1
+      const daemonMs = Math.round(performance.now() - started)
+      await writeDaemonResult(result, canonicalEvent, hookEventName, prepared)
+      if (stopTiming) {
+        const { appendCliTimingLog } = await import("../dispatch/dispatch-log.ts")
+        const totalMs = Math.round(performance.now() - stopTiming.t0)
+        void appendCliTimingLog({ ...stopTiming, totalMs, daemonMs, route: "daemon" })
+      }
       return
     }
     if (
       result.kind === "timeout" &&
       daemonDispatchPolicy(canonicalEvent).timeoutFallback !== "local"
     ) {
-      await writeDaemonTimeout(canonicalEvent, hookEventName, guidance, payload, result.skipped)
+      await writeDaemonTimeout(canonicalEvent, hookEventName, payload, result.skipped)
       return
     }
   }
 
+  if (stopTiming) {
+    // Keep the full Stop checks on both timeout and unavailability, without a second CLI deadline.
+    const daemonMs = Math.round(performance.now() - started)
+    const { executeLocalDispatch } = await import("./dispatch.ts")
+    return executeLocalDispatch(stopTiming, payload, payloadStr, daemonMs, confirm)
+  }
   const localResponse = await runLocalFallbackWithinBudget(
     canonicalEvent,
     hookEventName,
     payload,
-    guidance,
     timeLeft()
   )
   if (localResponse) await confirm?.()
@@ -456,11 +456,21 @@ export async function runThinDispatch(
     canonicalEvent = parsedArgs.canonicalEvent
     hookEventName = parsedArgs.hookEventName
     agentId = parsedArgs.agentId
+    const t0 = performance.now()
     const rawPayloadStr = await readStdinPayload()
+    const received = performance.now()
     const prepared = await preparePayload(rawPayloadStr, canonicalEvent, hookEventName, agentId)
     if (!prepared) return
     payload = prepared.payload
     enrichDispatchPayload(payload, parsedArgs.agentId, processStartedAt)
+    if (isStopLikeEvent(canonicalEvent)) {
+      const { dispatchTiming } = await import("../dispatch/dispatch-log.ts")
+      prepared.stopTiming = dispatchTiming(canonicalEvent, hookEventName, payload, {
+        t0,
+        stdinMs: Math.round(received - t0),
+        prepareMs: Math.round(performance.now() - received),
+      })
+    }
 
     const block =
       (await tryLowBatteryFastPath(canonicalEvent, hookEventName, payload)) ??
@@ -471,9 +481,12 @@ export async function runThinDispatch(
       return
     }
 
-    const guidance = await prepareDependencyGuidance(canonicalEvent, hookEventName, payload)
-    await dispatchWithinBudget(canonicalEvent, hookEventName, prepared, guidance, processStartedAt)
+    await dispatchWithinBudget(canonicalEvent, hookEventName, prepared, processStartedAt)
   } catch (err) {
+    if (isStopLikeEvent(canonicalEvent)) {
+      const { handleDispatchCommandFailure } = await import("./dispatch.ts")
+      return handleDispatchCommandFailure(args, err)
+    }
     await flushIncomingDispatchCaptures()
     await failOpen(canonicalEvent, hookEventName, err, payload, agentId)
   }

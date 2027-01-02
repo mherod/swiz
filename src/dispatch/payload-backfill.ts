@@ -98,7 +98,7 @@ async function backfillCwd(payload: Record<string, any>): Promise<CwdSource> {
   trackInferred(payload, "cwd")
 
   if (payload._cwdCleared) {
-    const { log } = await import("./engine.ts")
+    const { log } = await import("./dispatch-log.ts")
     log(
       `[warn] Dispatch: cwd was cleared during payload normalization ` +
         `(Cursor global dir detected) and fell back to ${processCwd}. ` +
@@ -141,7 +141,7 @@ async function backfillSessionId(
     if (fromDisk) {
       payload.session_id = fromDisk
       trackInferred(payload, "session_id")
-      const { log } = await import("./engine.ts")
+      const { log } = await import("./dispatch-log.ts")
       log(
         `[warn] Dispatch: session_id missing from payload; inferred latest ` +
           `Claude session "${fromDisk}" from ~/.claude/projects. Upstream ` +

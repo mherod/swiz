@@ -5,16 +5,12 @@
  * Extracted from src/commands/dispatch.ts (issue #84).
  */
 
-import { AsyncLocalStorage } from "node:async_hooks"
-import { appendFile } from "node:fs/promises"
 import { join } from "node:path"
 import { merge } from "lodash-es"
-import { debugLog } from "../debug.ts"
 import { SwizHookExit, withInlineSwizHookRun } from "../inline-hook-context.ts"
 import { evalCondition, type HookGroup, hookIdentifier, isInlineHookDef } from "../manifest.ts"
 import { runSwizHook, type SwizHook, type SwizHookRunContext } from "../SwizHook.ts"
 import { hookBaseSchema, hookOutputSchema } from "../schemas.ts"
-import { swizDispatchLogPath } from "../temp-paths.ts"
 import {
   extractFileEditTargetPaths,
   isEditTool,
@@ -32,6 +28,7 @@ import { hasNonEmptyHookOutput, messageFromUnknownError } from "../utils/hook-js
 import { getHookSpecificOutput } from "../utils/hook-specific-output.ts"
 import { spawnWithTimeout } from "../utils/process-utils.ts"
 import { callerEnv } from "./caller-env.ts"
+import { log } from "./dispatch-log.ts"
 import { isWithinCooldown, markHookCooldown } from "./filters.ts"
 import {
   projectMonitorBashPayload,
@@ -53,14 +50,13 @@ import {
 
 // ─── Module-level constants ─────────────────────────────────────────────────
 
-const LOG_PATH = swizDispatchLogPath()
-
 export {
   didWriteDispatchResponse,
   markDispatchResponseWritten,
   resetDispatchResponseWriteState,
   writeResponse,
 } from "./cli-output.ts"
+export { log, withLogBuffer } from "./dispatch-log.ts"
 // Re-export for barrel (index.ts) and downstream consumers.
 export { classifyHookOutput, DEFAULT_TIMEOUT }
 
@@ -161,48 +157,6 @@ export interface HookExecution {
 type HookDef = HookGroup["hooks"][number]
 
 // ─── Debug logger ───────────────────────────────────────────────────────────
-
-/** Per-dispatch log buffer. When a dispatch is active, lines accumulate here
- *  and are flushed as a single appendFile at the end. Falls back to per-line
- *  writes when called outside a dispatch context (e.g. direct test calls). */
-type GlobalWithLogBufferStorage = typeof globalThis & {
-  __swizDispatchLogBufferStorage?: AsyncLocalStorage<string[]>
-}
-
-function getLogBufferStorage(): AsyncLocalStorage<string[]> {
-  const globalStorage = globalThis as GlobalWithLogBufferStorage
-  globalStorage.__swizDispatchLogBufferStorage ??= new AsyncLocalStorage<string[]>()
-  return globalStorage.__swizDispatchLogBufferStorage
-}
-
-export function log(msg: string): void {
-  const buffer = getLogBufferStorage().getStore()
-  if (buffer) {
-    buffer.push(`${msg}\n`)
-  } else {
-    appendFile(LOG_PATH, `${msg}\n`).catch(() => {})
-  }
-  debugLog(msg)
-}
-
-/**
- * Run `fn` inside a per-dispatch log buffer context.
- * All `log()` calls within `fn` (including nested async work that inherits
- * the async context) are accumulated and flushed as a single `appendFile`
- * when `fn` resolves or rejects — regardless of early returns or exceptions.
- */
-export async function withLogBuffer<T>(fn: () => Promise<T>): Promise<T> {
-  const buffer: string[] = []
-  return getLogBufferStorage().run(buffer, async () => {
-    try {
-      return await fn()
-    } finally {
-      if (buffer.length > 0) {
-        appendFile(LOG_PATH, buffer.join("")).catch(() => {})
-      }
-    }
-  })
-}
 
 export function logHeader(
   event: string,

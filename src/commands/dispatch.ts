@@ -38,13 +38,19 @@ import {
   daemonClientTimeoutMs,
   daemonDispatchPolicy,
   enrichDispatchPayload,
+  isStopLikeEvent,
   tryDaemonDispatch,
 } from "../dispatch/daemon-client.ts"
 import {
   mergeDependencyGuidance,
   prepareDependencyGuidance,
 } from "../dispatch/dependency-guidance-fast-path.ts"
-import { dispatchToolUseId, ensureDispatchId } from "../dispatch/dispatch-id.ts"
+import { ensureDispatchId } from "../dispatch/dispatch-id.ts"
+import {
+  appendCliTimingLog,
+  type DispatchTiming,
+  dispatchTiming,
+} from "../dispatch/dispatch-log.ts"
 import {
   flushIncomingDispatchCaptures,
   scheduleIncomingDispatchCapture,
@@ -53,7 +59,6 @@ import { tryInstallRegistryFastPath } from "../dispatch/install-registry-fast-pa
 import { tryLowBatteryFastPath } from "../dispatch/low-battery-fast-path.ts"
 import { tryLowDiskSpaceFastPath } from "../dispatch/low-disk-space-fast-path.ts"
 import { formatRecoveryOutput } from "../dispatch/recovery-output.ts"
-import { appendHookLog, type HookLogEntry } from "../hook-log.ts"
 import { manifest } from "../manifest.ts"
 import { compactStopMessage } from "../stop-feedback.ts"
 import { swizDispatchLogPath } from "../temp-paths.ts"
@@ -109,71 +114,6 @@ async function readStdinPayloadWithTimeout(
       reader.releaseLock()
     } catch {}
   }
-}
-
-// ─── CLI timing log ─────────────────────────────────────────────────────────
-
-interface CliTimingInfo {
-  canonicalEvent: string
-  hookEventName: string
-  sessionId?: string
-  cwd: string
-  toolName?: string
-  dispatchId?: string
-  toolUseId?: string
-  totalMs: number
-  stdinMs: number
-  prepareMs: number
-  daemonMs: number
-  localMs?: number
-  route: "daemon" | "local"
-}
-
-function appendCliTimingLog(info: CliTimingInfo): Promise<void> {
-  const entry: HookLogEntry = {
-    ts: new Date().toISOString(),
-    event: info.canonicalEvent,
-    hookEventName: info.hookEventName,
-    hook: `cli:${info.route}`,
-    status: "ok",
-    durationMs: info.totalMs,
-    exitCode: null,
-    kind: "dispatch",
-    sessionId: info.sessionId,
-    cwd: info.cwd,
-    toolName: info.toolName,
-    dispatchId: info.dispatchId,
-    toolUseId: info.toolUseId,
-    stdoutSnippet: [
-      `stdin: ${info.stdinMs}ms`,
-      `prepare: ${info.prepareMs}ms`,
-      `daemon: ${info.daemonMs}ms (${info.route === "daemon" ? "forwarded" : "fallback"})`,
-      info.localMs !== undefined ? `local: ${info.localMs}ms` : null,
-      `total: ${info.totalMs}ms`,
-    ]
-      .filter(Boolean)
-      .join(", "),
-  }
-  return appendHookLog(entry)
-}
-
-// ─── Fast path ─────────────────────────────────────────────────────────────
-
-interface DispatchTiming {
-  canonicalEvent: string
-  hookEventName: string
-  sessionId?: string
-  cwd: string
-  toolName?: string
-  dispatchId?: string
-  toolUseId?: string
-  t0: number
-  stdinMs: number
-  prepareMs: number
-}
-
-function isStopLikeEvent(canonicalEvent: string): boolean {
-  return canonicalEvent === "stop" || canonicalEvent === "subagentStop"
 }
 
 function describeDispatchFailure(err: unknown): { message: string; detail: string } {
@@ -306,7 +246,7 @@ async function prepareDispatch(
   assertDispatchInboundNotParseError(canonicalEvent, parseError)
   const confirm = await pairCodexDispatch(agentId, canonicalEvent, inboundPayloadStr, payload)
   if (confirm === "delivered") return null
-  const dispatchId = ensureDispatchId(payload)
+  ensureDispatchId(payload)
   const incomingBeforeNormalize = structuredClone(payload)
   const tNormalize = performance.now()
   normalizeAgentHookPayload(payload)
@@ -327,18 +267,7 @@ async function prepareDispatch(
   log(`   ⏱ cli:enrich: ${Math.round(performance.now() - tEnrich)}ms`)
   const prepareMs = Math.round(performance.now() - tPrepare)
   log(`   ⏱ cli:prepare: ${prepareMs}ms`)
-  const timing: DispatchTiming = {
-    canonicalEvent,
-    hookEventName,
-    sessionId: typeof payload.session_id === "string" ? payload.session_id : undefined,
-    cwd: payload.cwd as string,
-    toolName: (payload.tool_name ?? payload.toolName) as string | undefined,
-    dispatchId,
-    toolUseId: dispatchToolUseId(payload),
-    t0,
-    stdinMs,
-    prepareMs,
-  }
+  const timing = dispatchTiming(canonicalEvent, hookEventName, payload, { t0, stdinMs, prepareMs })
   return { payload, timing, confirm }
 }
 
@@ -358,7 +287,7 @@ async function handleFastDispatchPaths(
   return false
 }
 
-async function executeLocalDispatch(
+export async function executeLocalDispatch(
   timing: DispatchTiming,
   payload: Record<string, any>,
   payloadStr: string,
@@ -595,7 +524,7 @@ async function writeDispatchFailureResponse(
   markDispatchResponseWritten()
 }
 
-async function handleDispatchCommandFailure(args: string[], err: unknown): Promise<void> {
+export async function handleDispatchCommandFailure(args: string[], err: unknown): Promise<void> {
   await flushIncomingDispatchCaptures()
   const context = resolveDispatchFailureContext(args)
   const message = messageFromUnknownError(err)

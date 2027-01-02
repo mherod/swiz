@@ -108,7 +108,7 @@ function shouldUseThinDispatch(argv: string[]): boolean {
     else positional.push(args[index]!)
   }
   const event = positional[0]
-  return !!event && event !== "replay" && event !== "stop" && event !== "subagentStop"
+  return !!event && event !== "replay"
 }
 
 async function loadAllCommands(): Promise<import("./src/types.ts").Command[]> {

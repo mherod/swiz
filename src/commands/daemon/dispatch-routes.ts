@@ -2,6 +2,8 @@
 import { ZodError } from "zod"
 import { detectCurrentAgentFromHookPayload } from "../../agent-paths.ts"
 import { debugLog } from "../../debug.ts"
+import { finalizeAgentResponse } from "../../dispatch/cli-output.ts"
+import { AGENT_OUTPUT_VERSION, DISPATCH_OUTPUT_HEADER } from "../../dispatch/daemon-client.ts"
 import { ensureDispatchId } from "../../dispatch/dispatch-id.ts"
 import {
   DispatchPayloadValidationError,
@@ -338,7 +340,8 @@ function dispatchTimeoutResponse(
   return response
 }
 
-async function completeDaemonDispatch(options: {
+interface DispatchCompletion {
+  agentOutput: boolean
   canonicalEvent: string
   ctx: DispatchRoutesContext
   hookEventName: string
@@ -347,7 +350,29 @@ async function completeDaemonDispatch(options: {
   recordCompletedDispatch: ReturnType<typeof createDispatchMetricRecorder>
   dispatchPayloadStr: string
   scope: DispatchRequestScope
-}): Promise<Response> {
+}
+
+async function dispatchHttpResponse(
+  response: Record<string, any>,
+  { agentOutput, canonicalEvent, hookEventName, parsedPayload }: DispatchCompletion
+): Promise<Response> {
+  if (!agentOutput || !parsedPayload) return Response.json(response)
+  try {
+    const output = await finalizeAgentResponse(
+      response,
+      canonicalEvent,
+      hookEventName,
+      parsedPayload
+    )
+    return Response.json(output, { headers: { [DISPATCH_OUTPUT_HEADER]: AGENT_OUTPUT_VERSION } })
+  } catch (error) {
+    // The hooks already ran. Let the client format the validated response without replaying them.
+    debugLog("[daemon] falling back to client-side output formatting", error)
+    return Response.json(response)
+  }
+}
+
+async function completeDaemonDispatch(options: DispatchCompletion): Promise<Response> {
   const {
     canonicalEvent,
     ctx,
@@ -383,7 +408,8 @@ async function completeDaemonDispatch(options: {
       detectCurrentAgentFromHookPayload(parsedPayload)?.id
     )
     if (shouldCaptureIncomingPayloads()) scheduleStaleIncomingCapturePrune()
-    const httpResponse = Response.json(response)
+    const httpResponse = await dispatchHttpResponse(response, options)
+    scope.signal.throwIfAborted()
     const persistenceMs = performance.now() - persistenceStartedAt
     recordCompletedDispatch(
       raceResult,
@@ -448,6 +474,7 @@ export async function handleDispatchRoute(
         lifecycleStopAdvisory: lifecyclePreparation.advisory,
       })
       return completeDaemonDispatch({
+        agentOutput: req.headers.get(DISPATCH_OUTPUT_HEADER) === AGENT_OUTPUT_VERSION,
         canonicalEvent,
         ctx,
         dispatchPayloadStr,

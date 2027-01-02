@@ -14,16 +14,9 @@
  */
 
 import { basename } from "node:path"
-import { formatActionPlan } from "../src/action-plan.ts"
-import { detectCurrentAgentFromHookPayload } from "../src/agent-paths.ts"
 import { extractExecutableSubcommands, normalizeCommand } from "../src/command-utils.ts"
 import { resolveSpawnCwd } from "../src/cwd.ts"
-import {
-  preToolUseDeny,
-  runSwizHookAsMain,
-  type SwizHookOutput,
-  type SwizToolHook,
-} from "../src/SwizHook.ts"
+import type { SwizHookOutput, SwizToolHook } from "../src/SwizHook.ts"
 import type { ToolHookInput } from "../src/schemas.ts"
 import { EMPTY_TRASH_ADVICE } from "../src/utils/disk-recovery.ts"
 import {
@@ -1045,11 +1038,12 @@ function searchCommand(command: string, search: CommandSearch): MatchedDiskHeavy
   return null
 }
 
-function buildDenyMessage(
+async function buildDenyMessage(
   match: MatchedDiskHeavyCommand | null,
   freeBytes: number,
   review: string[]
-): string {
+): Promise<string> {
+  const { formatActionPlan } = await import("../src/action-plan.ts")
   return [
     match
       ? `**Low disk space: \`${match.invocation}\` (${match.category}) blocked.**`
@@ -1114,7 +1108,7 @@ async function diskShortageMessage(
       ...review,
     ].join("\n")
   }
-  return buildDenyMessage(match, freeBytes, review)
+  return await buildDenyMessage(match, freeBytes, review)
 }
 
 /** The same policy runs before transport and when the hook runs in the daemon. */
@@ -1135,9 +1129,11 @@ export async function formatResourceDenial(
   input: ToolHookInput,
   shortage: ResourceShortage
 ): Promise<SwizHookOutput> {
+  const { preToolUseDeny } = await import("../src/SwizHook.ts")
   const reasons: string[] = []
   if (shortage.memory) reasons.push(memoryShortageMessage(shortage.memory.available))
   if (shortage.disk) {
+    const { detectCurrentAgentFromHookPayload } = await import("../src/agent-paths.ts")
     const concise = detectCurrentAgentFromHookPayload(input)?.id === "codex"
     reasons.push(await diskShortageMessage(shortage.disk, concise))
   }
@@ -1171,4 +1167,7 @@ const pretooluseLowDiskSpace: SwizToolHook = {
 export default pretooluseLowDiskSpace
 
 // ─── Standalone execution (file-based dispatch / manual testing) ────────────
-if (import.meta.main) await runSwizHookAsMain(pretooluseLowDiskSpace)
+if (import.meta.main) {
+  const { runSwizHookAsMain } = await import("../src/SwizHook.ts")
+  await runSwizHookAsMain(pretooluseLowDiskSpace)
+}

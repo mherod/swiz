@@ -1,11 +1,6 @@
 #!/usr/bin/env bun
 
-import {
-  preToolUseDenyWithSystemMessage,
-  runSwizHookAsMain,
-  type SwizHookOutput,
-  type SwizToolHook,
-} from "../src/SwizHook.ts"
+import type { SwizHookOutput, SwizToolHook } from "../src/SwizHook.ts"
 import type { ToolHookInput } from "../src/schemas.ts"
 import {
   type BatteryReader,
@@ -30,6 +25,7 @@ export async function evaluateLowBattery(
     if (!match) continue
     const level = await lowBatteryLevel(signal, read)
     if (level === null) return {}
+    const { preToolUseDenyWithSystemMessage } = await import("../src/SwizHook.ts")
     const message = `Low battery (${level}%). Blocked ${match.category} until the battery reaches ${MIN_BATTERY_PERCENT}%.`
     return preToolUseDenyWithSystemMessage(
       `${message} Stop now and let the user connect power. Do not retry automatically.`,
@@ -52,4 +48,7 @@ const pretooluseLowBattery: SwizToolHook = {
 
 export default pretooluseLowBattery
 
-if (import.meta.main) await runSwizHookAsMain(pretooluseLowBattery)
+if (import.meta.main) {
+  const { runSwizHookAsMain } = await import("../src/SwizHook.ts")
+  await runSwizHookAsMain(pretooluseLowBattery)
+}

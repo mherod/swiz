@@ -9,7 +9,12 @@ import {
   buildConcurrentFileEditGuidance,
   buildConcurrentWorkGuidance,
 } from "../../utils/concurrent-work-guidance.ts"
-import { acquireEnvLock, releaseEnvLockFn, useTempDir } from "../../utils/test-utils.ts"
+import {
+  acquireEnvLock,
+  initTestGitRepo,
+  releaseEnvLockFn,
+  useTempDir,
+} from "../../utils/test-utils.ts"
 import { resolveSessionLines } from "../../utils/transcript.ts"
 import { CappedMap } from "./cache/capped-map.ts"
 import { LastUserMessageCache } from "./cache/last-user-message-cache.ts"
@@ -200,6 +205,39 @@ describe("handleDispatchActive", () => {
 })
 
 describe("handleDispatchRoute", () => {
+  test("only completes dependency advice for clients requesting the supported output version", async () => {
+    const cwd = await temp.create()
+    await initTestGitRepo(cwd)
+    const url = new URL("http://daemon/dispatch?event=postToolUse&hookEventName=PostToolUse")
+    const ctx = createDispatchContext()
+    const header = "x-swiz-dispatch-output"
+    for (const version of [undefined, "unknown", "agent-v1"]) {
+      const response = await handleDispatchRoute(
+        new Request(url, {
+          method: "POST",
+          headers: version ? { [header]: version } : {},
+          body: JSON.stringify({
+            _agent: "codex",
+            cwd,
+            session_id: crypto.randomUUID(),
+            tool_name: "Bash",
+            tool_input: { command: "corepack pnpm@12.10.1 install --offline" },
+            tool_response: "ERR_PNPM_NO_OFFLINE_META Failed to resolve pinned package metadata",
+          }),
+        }),
+        url,
+        ctx
+      )
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      const negotiated = version === "agent-v1"
+      expect(response.headers.get(header)).toBe(negotiated ? "agent-v1" : null)
+      expect(JSON.stringify(body).includes("registry-specific metadata")).toBe(negotiated)
+      expect(body.hookExecutions).toBeUndefined()
+      expect(body.hookSpecificOutput?.permissionDecision).toBeUndefined()
+    }
+  })
+
   test("selects the caller's Codex wire contract independently of the daemon environment", async () => {
     const priorClaude = process.env.CLAUDECODE
     process.env.CLAUDECODE = "1"
@@ -226,6 +264,7 @@ describe("handleDispatchRoute", () => {
       const response = await handleDispatchRoute(
         new Request(url, {
           method: "POST",
+          headers: { "x-swiz-dispatch-output": "agent-v1" },
           body: JSON.stringify({
             _agent: "codex",
             cwd: await temp.create(),
@@ -238,6 +277,7 @@ describe("handleDispatchRoute", () => {
         ctx
       )
       expect(response.status).toBe(200)
+      expect(response.headers.get("x-swiz-dispatch-output")).toBe("agent-v1")
       const body = await response.json()
       expect(CodexPreToolUseStdoutSchema.safeParse(body).success).toBe(true)
       expect(body.decision).toBe("block")
@@ -630,13 +670,18 @@ describe("handleDispatchRoute", () => {
   test("maps invalid dispatch payloads to a structured 400 response", async () => {
     const url = new URL("http://daemon/dispatch?event=preToolUse&hookEventName=PreToolUse")
     const response = await handleDispatchRoute(
-      new Request(url, { method: "POST", body: "not-json{{{" }),
+      new Request(url, {
+        method: "POST",
+        headers: { "x-swiz-dispatch-output": "agent-v1" },
+        body: "not-json{{{",
+      }),
       url,
       createDispatchContext()
     )
     const body = await response.json()
 
     expect(response.status).toBe(400)
+    expect(response.headers.get("x-swiz-dispatch-output")).toBeNull()
     expect(body.error).toBe(
       'Invalid dispatch payload for event "preToolUse": stdin must be valid JSON resolving to an object record'
     )

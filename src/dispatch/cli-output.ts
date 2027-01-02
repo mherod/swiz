@@ -1,5 +1,26 @@
+import { detectCurrentAgentFromHookPayload } from "../agent-paths.ts"
 import { sanitizeHookOutputForAgent } from "../utils/hook-output-agent-compat.ts"
+import {
+  mergeDependencyGuidance,
+  prepareDependencyGuidance,
+} from "./dependency-guidance-fast-path.ts"
 import { stripInternalDispatchFields } from "./dispatch-wire.ts"
+
+/** Run in the daemon, or in the client when talking to a daemon without agent-v1 support. */
+export async function finalizeAgentResponse(
+  response: Record<string, any>,
+  canonicalEvent: string,
+  hookEventName: string,
+  payload: Record<string, any>
+): Promise<Record<string, any>> {
+  const guidance = await prepareDependencyGuidance(canonicalEvent, hookEventName, payload)
+  return formatDaemonResponse(
+    mergeDependencyGuidance(response, guidance),
+    canonicalEvent,
+    hookEventName,
+    detectCurrentAgentFromHookPayload(payload)?.id
+  )
+}
 
 /** Older daemons may still send full reports. Recheck them after merging local guidance. */
 export async function formatDaemonResponse(
