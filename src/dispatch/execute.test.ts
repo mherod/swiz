@@ -1,8 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test"
+import { join } from "node:path"
 import { ZodError } from "zod"
 import type { RepositoryCapability } from "../repository-capability.ts"
 import { preToolUseDeny, type SwizHook } from "../SwizHook.ts"
-import { acquireEnvLock, releaseEnvLockFn, useTempDir } from "../utils/test-utils.ts"
+import {
+  acquireEnvLock,
+  initTestGitRepo,
+  neutralAgentEnvOverrides,
+  releaseEnvLockFn,
+  useTempDir,
+} from "../utils/test-utils.ts"
 import {
   coerceDispatchAgentEnvelopeInPlace,
   DispatchPayloadValidationError,
@@ -11,11 +18,12 @@ import { type DispatchRequest, executeDispatch, resolveLifecycleRequestId } from
 import { DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT } from "./stop-response.ts"
 
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const tempDirs = useTempDir("swiz-dispatch-auto-continue-")
+const tempDirs = useTempDir("swiz-dispatch-")
+let repoDir: string
 
 function repositoryCapability(overrides: Partial<RepositoryCapability> = {}): RepositoryCapability {
   return {
-    canonicalRoot: process.cwd(),
+    canonicalRoot: repoDir,
     repoKey: "test-repository-capability",
     isRepo: true,
     repoSlug: "owner/repo",
@@ -57,20 +65,39 @@ describe("resolveLifecycleRequestId", () => {
 })
 
 describe("dispatch execute integration", () => {
-  let prevCaptureIncoming: string | undefined
-  let prevNoBackend: string | undefined
-  beforeAll(() => {
-    prevCaptureIncoming = process.env.SWIZ_CAPTURE_INCOMING
-    prevNoBackend = process.env.AI_TEST_NO_BACKEND
-    process.env.SWIZ_CAPTURE_INCOMING = "0"
-    // Full-manifest dispatch must not start authenticated AI clients or their MCP servers.
-    process.env.AI_TEST_NO_BACKEND = "1"
+  const originalEnv = new Map<string, string | undefined>()
+  beforeAll(async () => {
+    repoDir = await tempDirs.create("swiz-dispatch-repo-")
+    const home = await tempDirs.create("swiz-dispatch-home-")
+    // Real hooks also resolve tasks through HOME, independently of settingsHomeOverride.
+    const env = neutralAgentEnvOverrides({
+      HOME: home,
+      XDG_CONFIG_HOME: join(home, ".config"),
+      GH_CONFIG_DIR: join(home, ".config", "gh"),
+      // The empty payload test uses dispatch's environment fallback for cwd.
+      CLAUDE_PROJECT_DIR: repoDir,
+      GEMINI_CWD: undefined,
+      GEMINI_SESSION_ID: undefined,
+      // Git context hooks query /git/state directly, even with SWIZ_NO_DAEMON set.
+      SWIZ_NO_DAEMON: "1",
+      SWIZ_DAEMON_PORT: "1",
+      SWIZ_CAPTURE_INCOMING: "0",
+      AI_TEST_NO_BACKEND: "1",
+    })
+    await acquireEnvLock()
+    for (const [key, value] of Object.entries(env)) {
+      originalEnv.set(key, process.env[key])
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await initTestGitRepo(repoDir)
   })
   afterAll(() => {
-    if (prevCaptureIncoming === undefined) delete process.env.SWIZ_CAPTURE_INCOMING
-    else process.env.SWIZ_CAPTURE_INCOMING = prevCaptureIncoming
-    if (prevNoBackend === undefined) delete process.env.AI_TEST_NO_BACKEND
-    else process.env.AI_TEST_NO_BACKEND = prevNoBackend
+    for (const [key, value] of originalEnv) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    releaseEnvLockFn()
   })
 
   describe("executeDispatch", () => {
@@ -78,7 +105,7 @@ describe("dispatch execute integration", () => {
       const req: DispatchRequest = {
         canonicalEvent: "nonexistentEvent",
         hookEventName: "NonexistentEvent",
-        payloadStr: JSON.stringify({ cwd: "/tmp/test-dispatch", session_id: "test-session" }),
+        payloadStr: JSON.stringify({ cwd: repoDir, session_id: "test-session" }),
       }
       const result = await executeDispatch(req)
       expect(result).toBeDefined()
@@ -110,7 +137,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "postToolUse",
         hookEventName: "PostToolUse",
         payloadStr: JSON.stringify({
-          cwd: process.cwd(),
+          cwd: repoDir,
           session_id: "codex-session",
           transcript_path: null,
           turn_id: "turn-1",
@@ -136,7 +163,7 @@ describe("dispatch execute integration", () => {
           canonicalEvent: "nonexistentEvent",
           hookEventName: "NonexistentEvent",
           payloadStr: JSON.stringify({
-            cwd: "/tmp/test-daemon-env-iso",
+            cwd: repoDir,
             session_id: "daemon-env-iso",
             _env: { CLAUDECODE: "1", CODEX_THREAD_ID: "should-not-leak" },
           }),
@@ -160,7 +187,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "stop",
         hookEventName: "AfterAgent",
         payloadStr: JSON.stringify({
-          cwd: "/tmp/gemini-stop-test",
+          cwd: await tempDirs.create(),
           session_id: "gemini-session",
           hook_event_name: "AfterAgent",
           stop_hook_active: true,
@@ -176,7 +203,7 @@ describe("dispatch execute integration", () => {
       const req: DispatchRequest = {
         canonicalEvent: "nonexistentEvent",
         hookEventName: "NonexistentEvent",
-        payloadStr: JSON.stringify({ cwd: "/tmp/test-daemon-ctx", session_id: "daemon-test" }),
+        payloadStr: JSON.stringify({ cwd: repoDir, session_id: "daemon-test" }),
         daemonContext: true,
       }
       const result = await executeDispatch(req)
@@ -185,67 +212,45 @@ describe("dispatch execute integration", () => {
     })
 
     it("normalizes stop dispatch when cwd is not a git repo", async () => {
-      // Isolation: non-git cwd causes an early exit in performDispatch before any
-      // stop hooks run, so this test never reads ~/.claude/tasks/ regardless of
-      // the developer's real session state. Use a random session id to ensure no
-      // collision with a real tasks directory under concurrent execution.
-      // We also isolate process.env.HOME to prevent fallback behavior.
-      await acquireEnvLock()
-      const originalHome = process.env.HOME
-      try {
-        process.env.HOME = `/tmp/swiz-dispatch-no-git-${Date.now()}`
-        const req: DispatchRequest = {
-          canonicalEvent: "stop",
-          hookEventName: "Stop",
-          payloadStr: JSON.stringify({
-            cwd: `/tmp/swiz-dispatch-no-git-${Date.now()}`,
-            session_id: crypto.randomUUID(),
+      const nonRepoDir = await tempDirs.create()
+      const req: DispatchRequest = {
+        canonicalEvent: "stop",
+        hookEventName: "Stop",
+        payloadStr: JSON.stringify({
+          cwd: nonRepoDir,
+          session_id: crypto.randomUUID(),
+        }),
+        daemonContext: true,
+        repositoryCapabilityProvider: async () =>
+          repositoryCapability({
+            canonicalRoot: nonRepoDir,
+            isRepo: false,
+            repoSlug: null,
           }),
-          daemonContext: true,
-          repositoryCapabilityProvider: async () =>
-            repositoryCapability({
-              canonicalRoot: `/tmp/swiz-dispatch-no-git-${Date.now()}`,
-              isRepo: false,
-              repoSlug: null,
-            }),
-          replayPendingMutations: async () => {
-            throw new Error("non-Git dispatch must not replay mutations")
-          },
-        }
-        const result = await executeDispatch(req)
-        expect(result.response.continue).toBe(true)
-        expect(result.response.hookSpecificOutput).toBeUndefined()
-        expect(result.response.reason).toBe(DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT)
-        expect(result.response.stopReason).toBe(DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT)
-      } finally {
-        if (originalHome === undefined) delete process.env.HOME
-        else process.env.HOME = originalHome
-        releaseEnvLockFn()
+        replayPendingMutations: async () => {
+          throw new Error("non-Git dispatch must not replay mutations")
+        },
       }
+      const result = await executeDispatch(req)
+      expect(result.response.continue).toBe(true)
+      expect(result.response.hookSpecificOutput).toBeUndefined()
+      expect(result.response.reason).toBe(DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT)
+      expect(result.response.stopReason).toBe(DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT)
     })
 
     it("normalizes stop dispatch when manifest yields zero matching hook groups", async () => {
-      await acquireEnvLock()
-      const originalHome = process.env.HOME
-      try {
-        process.env.HOME = `/tmp/swiz-dispatch-empty-manifest-${Date.now()}`
-        const req: DispatchRequest = {
-          canonicalEvent: "stop",
-          hookEventName: "Stop",
-          payloadStr: JSON.stringify({ cwd: process.cwd(), session_id: "stop-empty-manifest" }),
-          manifestProvider: async () => [],
-          daemonContext: true,
-        }
-        const result = await executeDispatch(req)
-        expect(result.response.continue).toBe(true)
-        expect(result.response.hookSpecificOutput).toBeUndefined()
-        expect(result.response.reason).toBe(DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT)
-        expect(result.response.stopReason).toBe(DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT)
-      } finally {
-        if (originalHome === undefined) delete process.env.HOME
-        else process.env.HOME = originalHome
-        releaseEnvLockFn()
+      const req: DispatchRequest = {
+        canonicalEvent: "stop",
+        hookEventName: "Stop",
+        payloadStr: JSON.stringify({ cwd: repoDir, session_id: "stop-empty-manifest" }),
+        manifestProvider: async () => [],
+        daemonContext: true,
       }
+      const result = await executeDispatch(req)
+      expect(result.response.continue).toBe(true)
+      expect(result.response.hookSpecificOutput).toBeUndefined()
+      expect(result.response.reason).toBe(DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT)
+      expect(result.response.stopReason).toBe(DEFAULT_STOP_DISPATCH_ALLOW_CONTEXT)
     })
 
     it("allows stop without running blockers when autoContinue is disabled", async () => {
@@ -362,7 +367,7 @@ describe("dispatch execute integration", () => {
           canonicalEvent: "preToolUse",
           hookEventName: "PreToolUse",
           payloadStr: JSON.stringify({
-            cwd: process.cwd(),
+            cwd: repoDir,
             session_id: "codex-daemon-session",
             tool_name: "Bash",
             tool_input: { command: "echo ok" },
@@ -379,7 +384,8 @@ describe("dispatch execute integration", () => {
         }
 
         const result = await executeDispatch(req)
-        expect(result.response.hookSpecificOutput?.additionalContext).toContain("daemon hint")
+        // No other session's project transition should be appended to the fixture hint.
+        expect(result.response.hookSpecificOutput?.additionalContext).toBe("daemon hint")
         expect(result.response.hookSpecificOutput?.permissionDecision).toBeUndefined()
         expect(result.response.hookSpecificOutput?.permissionDecisionReason).toBeUndefined()
       } finally {
@@ -430,7 +436,7 @@ describe("dispatch execute integration", () => {
           canonicalEvent: "preToolUse",
           hookEventName: "PreToolUse",
           payloadStr: JSON.stringify({
-            cwd: process.cwd(),
+            cwd: repoDir,
             session_id: `skill-md-${payload.tool_name}`,
             ...payload,
           }),
@@ -485,7 +491,7 @@ describe("dispatch execute integration", () => {
           canonicalEvent: "preToolUse",
           hookEventName: "PreToolUse",
           payloadStr: JSON.stringify({
-            cwd: process.cwd(),
+            cwd: repoDir,
             session_id: `non-skill-md-${payload.tool_name}`,
             ...payload,
           }),
@@ -527,7 +533,7 @@ describe("dispatch execute integration", () => {
           canonicalEvent: "preToolUse",
           hookEventName: "PreToolUse",
           payloadStr: JSON.stringify({
-            cwd: process.cwd(),
+            cwd: repoDir,
             session_id: `markdown-read-${payload.tool_name}`,
             ...payload,
           }),
@@ -561,7 +567,7 @@ describe("dispatch execute integration", () => {
           canonicalEvent: "preToolUse",
           hookEventName: "PreToolUse",
           payloadStr: JSON.stringify({
-            cwd: process.cwd(),
+            cwd: repoDir,
             session_id: `non-markdown-read-${payload.tool_name}`,
             ...payload,
           }),
@@ -583,7 +589,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "preToolUse",
         hookEventName: "PreToolUse",
         payloadStr: JSON.stringify({
-          cwd: process.cwd(),
+          cwd: repoDir,
           session_id: "mcp-skip-session",
           tool_name: "mcp__claude_ai_Vercel__deploy_to_vercel",
           tool_input: {},
@@ -604,7 +610,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "postToolUse",
         hookEventName: "PostToolUse",
         payloadStr: JSON.stringify({
-          cwd: process.cwd(),
+          cwd: repoDir,
           session_id: "mcp-post-session",
           tool_name: "mcp__swiz__TaskList",
           tool_input: {},
@@ -624,7 +630,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "preToolUse",
         hookEventName: "PreToolUse",
         payloadStr: JSON.stringify({
-          cwd: process.cwd(),
+          cwd: repoDir,
           session_id: "non-mcp-session",
           tool_name: "Bash",
           tool_input: { command: "echo hi" },
@@ -644,7 +650,7 @@ describe("dispatch execute integration", () => {
       // Inject settings via `settingsHomeOverride` instead of mutating the
       // shared global `process.env.HOME` — mutating it races with other
       // settings-dependent tests under `bun test --concurrent`.
-      const tempHome = `/tmp/swiz-mcp-toggle-${Date.now()}-${crypto.randomUUID()}`
+      const tempHome = await tempDirs.create()
       try {
         const defaults = await readSwizSettings({ home: tempHome })
         await writeSwizSettings({ ...defaults, ignoreMcpTools: false }, { home: tempHome })
@@ -657,7 +663,7 @@ describe("dispatch execute integration", () => {
           hookEventName: "PreToolUse",
           settingsHomeOverride: tempHome,
           payloadStr: JSON.stringify({
-            cwd: process.cwd(),
+            cwd: repoDir,
             session_id: "mcp-toggle-session",
             tool_name: "mcp__some_server__some_tool",
             tool_input: {},
@@ -683,7 +689,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "preToolUse",
         hookEventName: "PreToolUse",
         payloadStr: JSON.stringify({
-          cwd: process.cwd(),
+          cwd: repoDir,
           session_id: "subagent-session",
           tool_name: "Bash",
           tool_input: { command: "echo hi" },
@@ -701,34 +707,25 @@ describe("dispatch execute integration", () => {
     })
 
     it("skips dispatch for subagent payloads on stop", async () => {
-      await acquireEnvLock()
-      const originalHome = process.env.HOME
-      try {
-        process.env.HOME = `/tmp/swiz-subagent-stop-${Date.now()}`
-        let providerCalled = false
-        const req: DispatchRequest = {
-          canonicalEvent: "stop",
-          hookEventName: "Stop",
-          payloadStr: JSON.stringify({
-            cwd: process.cwd(),
-            session_id: "subagent-stop-session",
-            agent_type: "general-purpose",
-          }),
-          manifestProvider: async () => {
-            providerCalled = true
-            return []
-          },
-          daemonContext: true,
-        }
-        const result = await executeDispatch(req)
-        expect(providerCalled).toBe(false)
-        // Stop-like events still emit a normalized allow envelope
-        expect(result.response.continue).toBe(true)
-      } finally {
-        if (originalHome === undefined) delete process.env.HOME
-        else process.env.HOME = originalHome
-        releaseEnvLockFn()
+      let providerCalled = false
+      const req: DispatchRequest = {
+        canonicalEvent: "stop",
+        hookEventName: "Stop",
+        payloadStr: JSON.stringify({
+          cwd: repoDir,
+          session_id: "subagent-stop-session",
+          agent_type: "general-purpose",
+        }),
+        manifestProvider: async () => {
+          providerCalled = true
+          return []
+        },
+        daemonContext: true,
       }
+      const result = await executeDispatch(req)
+      expect(providerCalled).toBe(false)
+      // Stop-like events still emit a normalized allow envelope
+      expect(result.response.continue).toBe(true)
     })
 
     it("does not skip for top-level session (no agent_type/agent_id)", async () => {
@@ -737,7 +734,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "preToolUse",
         hookEventName: "PreToolUse",
         payloadStr: JSON.stringify({
-          cwd: process.cwd(),
+          cwd: repoDir,
           session_id: "top-level-session",
           tool_name: "Bash",
           tool_input: { command: "echo hi" },
@@ -757,7 +754,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "preCommit",
         hookEventName: "PreCommit",
         payloadStr: JSON.stringify({
-          cwd: process.cwd(),
+          cwd: repoDir,
           session_id: "subagent-commit-session",
           agent_type: "general-purpose",
         }),
@@ -776,7 +773,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "prePush",
         hookEventName: "PrePush",
         payloadStr: JSON.stringify({
-          cwd: process.cwd(),
+          cwd: repoDir,
           session_id: "subagent-push-session",
           agent_type: "general-purpose",
         }),
@@ -797,7 +794,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "commitMsg",
         hookEventName: "CommitMsg",
         payloadStr: JSON.stringify({
-          cwd: process.cwd(),
+          cwd: repoDir,
           session_id: "subagent-commitmsg-session",
           agent_type: "general-purpose",
         }),
@@ -816,7 +813,7 @@ describe("dispatch execute integration", () => {
       // Inject settings via `settingsHomeOverride` instead of mutating the
       // shared global `process.env.HOME` — mutating it races with other
       // settings-dependent tests under `bun test --concurrent`.
-      const tempHome = `/tmp/swiz-subagent-toggle-${Date.now()}-${crypto.randomUUID()}`
+      const tempHome = await tempDirs.create()
       try {
         const defaults = await readSwizSettings({ home: tempHome })
         await writeSwizSettings({ ...defaults, relaxSubagentHooks: false }, { home: tempHome })
@@ -829,7 +826,7 @@ describe("dispatch execute integration", () => {
           hookEventName: "PreToolUse",
           settingsHomeOverride: tempHome,
           payloadStr: JSON.stringify({
-            cwd: process.cwd(),
+            cwd: repoDir,
             session_id: "subagent-strict-session",
             tool_name: "Bash",
             tool_input: { command: "echo hi" },
@@ -860,7 +857,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "nonexistentEvent",
         hookEventName: "NonexistentEvent",
         payloadStr: JSON.stringify({
-          cwd: process.cwd(),
+          cwd: repoDir,
           session_id: "repository-capability-reuse",
         }),
         repositoryCapabilityProvider: async () => {
@@ -900,7 +897,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "preToolUse",
         hookEventName: "PreToolUse",
         payloadStr: JSON.stringify({
-          cwd: process.cwd(),
+          cwd: repoDir,
           session_id: "repository-capability-trust",
           tool_name: "Bash",
           tool_input: { command: "true" },
@@ -938,7 +935,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "preToolUse",
         hookEventName: "PreToolUse",
         payloadStr: JSON.stringify({
-          cwd: process.cwd(),
+          cwd: repoDir,
           session_id: "test-session",
           transcript_path: "/nonexistent/transcript.jsonl",
           tool_name: "Bash",
@@ -973,7 +970,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "nonexistentEvent",
         hookEventName: "NonexistentEvent",
         payloadStr: JSON.stringify({
-          cwd: "/tmp/test-no-provider",
+          cwd: repoDir,
           session_id: "test-session",
           transcript_path: "/nonexistent/transcript.jsonl",
         }),
@@ -993,7 +990,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "preToolUse",
         hookEventName: "PreToolUse",
         payloadStr: JSON.stringify({
-          cwd: process.cwd(),
+          cwd: repoDir,
           session_id: "usage-session",
           transcript_path: "/nonexistent/transcript.jsonl",
           tool_name: "Bash",
@@ -1020,7 +1017,7 @@ describe("dispatch execute integration", () => {
       const { writeSwizSettings, invalidateSettingsCache, getSwizSettingsPath, readSwizSettings } =
         await import("../settings.ts")
       // Subagent hooks are relaxed by default; disable that so the enrichment path runs.
-      const tempHome = `/tmp/swiz-usage-key-${Date.now()}-${crypto.randomUUID()}`
+      const tempHome = await tempDirs.create()
       try {
         const defaults = await readSwizSettings({ home: tempHome })
         await writeSwizSettings({ ...defaults, relaxSubagentHooks: false }, { home: tempHome })
@@ -1038,7 +1035,7 @@ describe("dispatch execute integration", () => {
             hookEventName: "PreToolUse",
             settingsHomeOverride: tempHome,
             payloadStr: JSON.stringify({
-              cwd: process.cwd(),
+              cwd: repoDir,
               session_id: "usage-session",
               ...(agent_id ? { agent_id } : {}),
               tool_name: "Read",
@@ -1089,7 +1086,7 @@ describe("dispatch execute integration", () => {
         canonicalEvent: "preToolUse",
         hookEventName: "PreToolUse",
         payloadStr: JSON.stringify({
-          cwd: "/tmp/test-no-manifest-provider",
+          cwd: repoDir,
           session_id: "test-session",
           tool_name: "Bash",
           tool_input: { command: "echo hello" },
@@ -1103,12 +1100,12 @@ describe("dispatch execute integration", () => {
 
   describe("daemon /dispatch endpoint", () => {
     let server: ReturnType<typeof Bun.serve>
-    const TEST_PORT = 17943
 
     beforeAll(async () => {
       // Start daemon inline for testing
       server = Bun.serve({
-        port: TEST_PORT,
+        hostname: "127.0.0.1",
+        port: 0,
         routes: {
           "/health": new Response("ok"),
         },
@@ -1157,19 +1154,19 @@ describe("dispatch execute integration", () => {
     })
 
     afterAll(() => {
-      void server?.stop()
+      return server?.stop(true)
     })
 
     it("health endpoint returns ok", async () => {
-      const resp = await fetch(`http://127.0.0.1:${TEST_PORT}/health`)
+      const resp = await fetch(`http://127.0.0.1:${server.port}/health`)
       expect(resp.ok).toBe(true)
       expect(await resp.text()).toBe("ok")
     })
 
     it("dispatch endpoint returns JSON response", async () => {
-      const payload = JSON.stringify({ cwd: "/tmp/test-dispatch", session_id: "test-session" })
+      const payload = JSON.stringify({ cwd: repoDir, session_id: "test-session" })
       const resp = await fetch(
-        `http://127.0.0.1:${TEST_PORT}/dispatch?event=nonexistentEvent&hookEventName=NonexistentEvent`,
+        `http://127.0.0.1:${server.port}/dispatch?event=nonexistentEvent&hookEventName=NonexistentEvent`,
         { method: "POST", body: payload, headers: { "Content-Type": "application/json" } }
       )
       expect(resp.ok).toBe(true)
@@ -1179,7 +1176,7 @@ describe("dispatch execute integration", () => {
 
     it("dispatch endpoint returns 400 for stop with invalid JSON body", async () => {
       const resp = await fetch(
-        `http://127.0.0.1:${TEST_PORT}/dispatch?event=stop&hookEventName=Stop`,
+        `http://127.0.0.1:${server.port}/dispatch?event=stop&hookEventName=Stop`,
         { method: "POST", body: "not-json", headers: { "Content-Type": "application/json" } }
       )
       expect(resp.status).toBe(400)
@@ -1190,14 +1187,14 @@ describe("dispatch execute integration", () => {
 
     it("dispatch endpoint returns 400 for invalid JSON on non-stop events", async () => {
       const resp = await fetch(
-        `http://127.0.0.1:${TEST_PORT}/dispatch?event=nonexistentEvent&hookEventName=NonexistentEvent`,
+        `http://127.0.0.1:${server.port}/dispatch?event=nonexistentEvent&hookEventName=NonexistentEvent`,
         { method: "POST", body: "not-json{{{", headers: { "Content-Type": "application/json" } }
       )
       expect(resp.status).toBe(400)
     })
 
     it("dispatch endpoint returns 400 when event param is missing", async () => {
-      const resp = await fetch(`http://127.0.0.1:${TEST_PORT}/dispatch`, {
+      const resp = await fetch(`http://127.0.0.1:${server.port}/dispatch`, {
         method: "POST",
         body: "{}",
       })
@@ -1208,7 +1205,7 @@ describe("dispatch execute integration", () => {
 
     it("dispatch endpoint matches daemon and local response parity", async () => {
       const payload = JSON.stringify({
-        cwd: "/tmp/parity-test",
+        cwd: repoDir,
         session_id: "parity-session",
         tool_name: "SomeUnknownTool",
       })
@@ -1222,7 +1219,7 @@ describe("dispatch execute integration", () => {
 
       // Daemon execution
       const resp = await fetch(
-        `http://127.0.0.1:${TEST_PORT}/dispatch?event=preToolUse&hookEventName=PreToolUse`,
+        `http://127.0.0.1:${server.port}/dispatch?event=preToolUse&hookEventName=PreToolUse`,
         { method: "POST", body: payload, headers: { "Content-Type": "application/json" } }
       )
       const daemonResult = await resp.json()
@@ -1233,7 +1230,7 @@ describe("dispatch execute integration", () => {
     })
 
     it("returns 404 for unknown paths", async () => {
-      const resp = await fetch(`http://127.0.0.1:${TEST_PORT}/unknown`)
+      const resp = await fetch(`http://127.0.0.1:${server.port}/unknown`)
       expect(resp.status).toBe(404)
     })
   })
