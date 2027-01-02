@@ -1,6 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, mock, test } from "bun:test"
+import { join } from "node:path"
 import { observeGhResult } from "../../gh-response.ts"
 import type { HookLogEntry } from "../../hook-log.ts"
+import { withSandboxHome } from "../../utils/test-utils.ts"
 import { RpcFailure } from "./cache/worker-rpc.ts"
 import type { MetricsRoutesContext } from "./metrics-routes.ts"
 import {
@@ -81,6 +83,7 @@ beforeEach(() => {
 function createContext(): MetricsRoutesContext {
   const projectSettingsCache = new ProjectSettingsCache()
   return {
+    port: 7943,
     ghCache: new GhQueryCache(),
     transcriptIndex: new TranscriptIndexCache(),
     eligibilityCache: new HookEligibilityCache(),
@@ -121,7 +124,83 @@ const sessionReadStats = {
   summaryMisses: 2,
 }
 
+// PROCESS_CONTRACT_TEST: independent CLI processes must claim one notice and
+// report their own deadlines to a daemon with a different temporary directory.
+const cli = join(import.meta.dir, "../../../index.ts")
+const healthyMachine = join(import.meta.dir, "../../dispatch/fixtures/healthy-machine.ts")
+
+async function runClient(port: number, args: string[]) {
+  const cwd = process.env.HOME!
+  const proc = Bun.spawn([process.execPath, "--preload", healthyMachine, ...args], {
+    cwd,
+    env: {
+      HOME: cwd,
+      TMPDIR: cwd,
+      PATH: process.env.PATH,
+      SWIZ_DIRECT: "1",
+      SWIZ_NO_DAEMON: "",
+      SWIZ_DAEMON_PORT: String(port),
+      SWIZ_DAEMON_CIRCUIT: "0",
+      SWIZ_CAPTURE_INCOMING: "0",
+      AI_TEST_NO_BACKEND: "1",
+    },
+    stdin: new Blob([JSON.stringify({ cwd, _agent: "claude", session_id: crypto.randomUUID() })]),
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [stdout, stderr] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ])
+  await proc.exited
+  expect(proc.exitCode, stderr).toBe(0)
+  return stdout.trim()
+}
+
 describe("metrics routes", () => {
+  test("counts both clients across restarts but shows one context notice across events", async () => {
+    await withSandboxHome(async () => {
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req, listener) {
+          const url = new URL(req.url)
+          if (url.pathname === "/dispatch") return new Response(null, { status: 504 })
+          // Each scrape has fresh daemon state, as after a restart.
+          return routes.handleMetricsRoute(url, { ...createContext(), port: listener.port! })
+        },
+      })
+      try {
+        const port = server.port!
+        const full = join(import.meta.dir, "../dispatch.ts")
+        const responses = await Promise.all([
+          runClient(port, [cli, "dispatch", "postCompact", "PostCompact"]),
+          runClient(port, [
+            "-e",
+            `import { dispatchCommand } from ${JSON.stringify(full)}
+             await dispatchCommand.run(["userPromptSubmit", "UserPromptSubmit"])`,
+          ]),
+        ])
+        const notices = responses.map((s) => JSON.parse(s).systemMessage).filter(Boolean)
+        expect(notices).toEqual([expect.stringMatching(/^Swiz skipped context hooks.*8s.*$/)])
+        const metrics = await (await fetch(new URL("/metrics", server.url))).json()
+        expect(metrics.clientTimeouts).toEqual({ postCompact: 1, userPromptSubmit: 1 })
+        expect(metrics.byEvent).toEqual({})
+        const output = await runClient(port, [cli, "daemon", "status", "--port", String(port)])
+        expect(output).toContain("Client timeouts by event (cumulative)")
+        expect(output).toContain("  postCompact: 1")
+        expect(output).toContain("  userPromptSubmit: 1")
+        const other = await routes.handleMetricsRoute(server.url, {
+          ...createContext(),
+          port: port + 1,
+        })
+        expect((await other.json()).clientTimeouts).toEqual({})
+      } finally {
+        await server.stop(true)
+      }
+    })
+  }, 15_000)
+
   test("returns global and per-project dispatch metrics", async () => {
     const ctx = createContext()
     const project = createMetrics()
@@ -202,6 +281,7 @@ describe("metrics routes", () => {
     ).json()
 
     expect(known).toMatchObject({ project: "/repo", totalDispatches: 1 })
+    expect(known).not.toHaveProperty("clientTimeouts")
     expect(known.workerPool).toMatchObject({ initialized: false })
     expect(unknown).toMatchObject({ project: "/missing", totalDispatches: 0 })
   })

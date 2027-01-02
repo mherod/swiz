@@ -16,7 +16,7 @@
 
 ### `DISPATCH_ROUTES`
 
-Defined in `src/dispatch/index.ts`. Maps canonical event names to dispatch strategies:
+The table in [routes.ts](../src/dispatch/routes.ts) is re-exported by `src/dispatch/index.ts`. It maps canonical events to dispatch strategies. The following rows show common examples.
 
 | Canonical event    | Strategy     |
 | ------------------ | ------------ |
@@ -359,7 +359,7 @@ Use `emitContext(eventName, context, cwd?)` from `hooks/hook-utils.ts`.
 
 ## Log File
 
-All dispatch activity is logged to `/tmp/swiz-dispatch.log`:
+Swiz writes `swiz-dispatch.log` in the process's temporary directory. Each context result includes the hook's elapsed time, even when the hook returns no output. For a missing result, check the [client timeout record](./dispatch-and-daemon.md#dispatch-timeouts-srcdispatchtimeoutsts).
 
 ```
 [2025-01-01T12:00:00.000Z] dispatch preToolUse (3 hook(s) matched)
@@ -370,7 +370,7 @@ All dispatch activity is logged to `/tmp/swiz-dispatch.log`:
    result: all passed
 ```
 
-Slow hooks (> 3000ms) appear with a `[slow: Xms]` annotation.
+Hooks that exceed the slow-hook threshold (3000ms by default) also produce a `SLOW HOOK` warning.
 
 ---
 

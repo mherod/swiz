@@ -138,6 +138,7 @@ describe("web server route context builders", () => {
   test("buildMetricsRoutesContext returns only metrics route capabilities", () => {
     const source = createSentinelContext()
     const keys = [
+      "port",
       "ghCache",
       "transcriptIndex",
       "eligibilityCache",

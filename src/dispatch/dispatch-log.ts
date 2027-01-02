@@ -21,12 +21,17 @@ function getLogBufferStorage(): AsyncLocalStorage<string[]> {
   return globalStorage.__swizDispatchLogBufferStorage
 }
 
+/** A client may exit immediately after a timeout, before buffered output is flushed. */
+export function appendDispatchLogLine(msg: string): Promise<void> {
+  return appendFile(LOG_PATH, `${msg}\n`).catch(() => {})
+}
+
 export function log(msg: string): void {
   const buffer = getLogBufferStorage().getStore()
   if (buffer) {
     buffer.push(`${msg}\n`)
   } else {
-    appendFile(LOG_PATH, `${msg}\n`).catch(() => {})
+    void appendDispatchLogLine(msg)
   }
   debugLog(msg)
 }

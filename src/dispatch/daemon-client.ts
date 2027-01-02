@@ -3,8 +3,10 @@ import { identityHookApplies } from "../github-hook-commands.ts"
 import { swizDaemonCircuitPath } from "../temp-paths.ts"
 import { detectDispatchTerminal } from "../utils/terminal-detection.ts"
 import { callerEnv } from "./caller-env.ts"
+import { mergeDependencyGuidance } from "./dependency-guidance-fast-path.ts"
 import { GIT_HOOK_EVENTS } from "./git-hook-events.ts"
 import { formatRecoveryOutput } from "./recovery-output.ts"
+import { DISPATCH_ROUTES } from "./routes.ts"
 import {
   dispatchTimeoutSeconds,
   GITHUB_IDENTITY_HOOK_TIMEOUT_SEC,
@@ -92,6 +94,8 @@ export type DaemonDispatchResult =
   | { kind: "timeout"; skipped?: boolean }
 
 export interface DaemonDispatchOptions {
+  /** CLI clients supply the normalized caller directory for timeout diagnostics. */
+  cwd?: string
   timeoutMs?: number
   agentOutput?: boolean
   fetch?: (url: string, init: RequestInit) => Promise<Response>
@@ -124,10 +128,10 @@ function supportsPreSkillResponse(canonicalEvent: string, response: Record<strin
 
 // ─── Cross-process circuit breaker ─────────────────────────────────────────
 
-function resolveCircuitPath(options: DaemonDispatchOptions): string | null {
+function resolveCircuitPath(options: DaemonDispatchOptions, port: number): string | null {
   if (options.circuitPath !== undefined) return options.circuitPath
   if (options.fetch || process.env.SWIZ_DAEMON_CIRCUIT === "0") return null
-  return swizDaemonCircuitPath(daemonPort())
+  return swizDaemonCircuitPath(port)
 }
 
 export interface DaemonCircuitState {
@@ -308,13 +312,20 @@ async function probeDaemonHealth({ origin, send, deadline }: DispatchTransport):
   }
 }
 
-async function preserveIdentityTimeoutAdvisory(
+async function recoverDaemonTimeout(
   result: DaemonDispatchResult,
   canonicalEvent: string,
   hookEventName: string,
-  payloadStr: string
+  payloadStr: string,
+  transport: DispatchTransport
 ): Promise<DaemonDispatchResult> {
-  if (result.kind !== "timeout" || !identityHookApplies(canonicalEvent, payloadStr)) return result
+  if (result.kind !== "timeout") return result
+  // Count transport failures before an identity check converts them to advisories.
+  if (transport.cwd) {
+    const { recordClientTimeout } = await import("./client-timeouts.ts")
+    await recordClientTimeout(transport.port, canonicalEvent, transport.cwd, transport.budgetMs)
+  }
+  if (!identityHookApplies(canonicalEvent, payloadStr)) return result
   const { unverifiedIdentityResponse } = await import("../github-hook-identity.ts")
   const advisory = unverifiedIdentityResponse(canonicalEvent, payloadStr)
   return advisory
@@ -355,6 +366,9 @@ async function retryIdentityDispatch(
 
 interface DispatchTransport {
   origin: string
+  port: number
+  cwd?: string
+  budgetMs: number
   agentOutput: boolean
   send: NonNullable<DaemonDispatchOptions["fetch"]>
   deadline: AbortSignal
@@ -365,13 +379,16 @@ function createDispatchTransport(
   payloadStr: string,
   options: DaemonDispatchOptions
 ): DispatchTransport {
+  const budgetMs = options.timeoutMs ?? daemonClientTimeoutMs(canonicalEvent, payloadStr)
+  const port = daemonPort()
   return {
-    origin: `http://127.0.0.1:${daemonPort()}`,
+    origin: `http://127.0.0.1:${port}`,
+    port,
+    cwd: options.cwd,
+    budgetMs,
     agentOutput: options.agentOutput === true,
     send: options.fetch ?? fetch,
-    deadline: AbortSignal.timeout(
-      options.timeoutMs ?? daemonClientTimeoutMs(canonicalEvent, payloadStr)
-    ),
+    deadline: AbortSignal.timeout(budgetMs),
   }
 }
 
@@ -384,8 +401,8 @@ export async function tryDaemonDispatch(
   if (process.env.SWIZ_NO_DAEMON === "1") return { kind: "unavailable" }
   const inBackoff = daemonInBackoff()
   if (inBackoff && !identityHookApplies(canonicalEvent, payloadStr)) return { kind: "unavailable" }
-  const circuitPath = resolveCircuitPath(options)
   const transport = createDispatchTransport(canonicalEvent, payloadStr, options)
+  const circuitPath = resolveCircuitPath(options, transport.port)
   const entry = circuitPath ? await enterCircuit(circuitPath) : null
   const send = async (unavailable?: Record<string, any>): Promise<DaemonDispatchResult> => {
     const result = await requestDaemonDispatch(canonicalEvent, hookEventName, payloadStr, transport)
@@ -396,7 +413,7 @@ export async function tryDaemonDispatch(
       return { kind: "response", response: unavailable }
     if (result.kind === "response") lastDaemonFailureAt = 0
     if (circuitPath && entry) await settleCircuit(circuitPath, entry, result.kind)
-    return preserveIdentityTimeoutAdvisory(result, canonicalEvent, hookEventName, payloadStr)
+    return recoverDaemonTimeout(result, canonicalEvent, hookEventName, payloadStr, transport)
   }
   if (!inBackoff && entry?.mode !== "open") return send()
   const skipped: DaemonDispatchResult = inBackoff
@@ -409,6 +426,41 @@ export async function tryDaemonDispatch(
     transport,
     send
   )
+}
+
+export async function formatDaemonTimeout(
+  result: Extract<DaemonDispatchResult, { kind: "timeout" }>,
+  { canonicalEvent, hookEventName }: { canonicalEvent: string; hookEventName: string },
+  payload: Record<string, any>,
+  guidance: Record<string, any> | null,
+  budgetMs = daemonClientTimeoutMs(canonicalEvent, JSON.stringify(payload))
+): Promise<Record<string, any>> {
+  const outcome =
+    daemonDispatchPolicy(canonicalEvent).timeoutFallback === "block"
+      ? "blocking the unchecked injected command"
+      : "allowing without local re-run"
+  process.stderr.write(
+    result.skipped
+      ? `swiz daemon timed out on a recent dispatch; skipping it for ${canonicalEvent} ` +
+          `and ${outcome}\n`
+      : `swiz daemon did not answer ${canonicalEvent} within ${budgetMs}ms; ${outcome}\n`
+  )
+  if (DISPATCH_ROUTES[canonicalEvent] === "context") {
+    const systemMessage = result.skipped
+      ? "Swiz skipped context hooks while the daemon recovers from a timeout."
+      : `Swiz skipped context hooks because the daemon timed out (${budgetMs / 1000}s budget).`
+    const notice = await formatRecoveryOutput(
+      { systemMessage },
+      canonicalEvent,
+      hookEventName,
+      payload
+    )
+    const { claimTimeoutNotice } = await import("./client-timeouts.ts")
+    if (Object.keys(notice).length && (await claimTimeoutNotice(daemonPort()))) {
+      return mergeDependencyGuidance(notice, guidance)
+    }
+  }
+  return guidance ?? formatRecoveryOutput({}, canonicalEvent, hookEventName, payload)
 }
 
 export function enrichDispatchPayload(

@@ -1,14 +1,38 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { DISPATCH_TIMEOUTS, dispatchTimeoutSeconds } from "../dispatch/timeouts.ts"
+import { swizDispatchLogPath } from "../temp-paths.ts"
 import { daemonClientTimeoutMs } from "./dispatch-bootstrap.ts"
 
 // PROCESS_CONTRACT_TEST: verifies the dispatch client's timeout fallback (exit code, stdout envelope, stderr notice) at the CLI boundary.
 const indexPath = join(import.meta.dir, "../../index.ts")
 const healthyMachine = join(import.meta.dir, "../dispatch/fixtures/healthy-machine.ts")
 const tempDirs: string[] = []
+
+async function timeoutRecords(dir: string) {
+  const file = Bun.file(join(dir, basename(swizDispatchLogPath())))
+  if (!(await file.exists())) return []
+  return (await file.text())
+    .split("\n")
+    .filter((line) => line.startsWith("{") && line.includes('"daemon-client-timeout"'))
+    .map((line) => JSON.parse(line))
+}
+
+async function expectTimeoutRecord(cwd: string, event: string) {
+  const records = await timeoutRecords(cwd)
+  expect(records).toEqual([
+    {
+      kind: "daemon-client-timeout",
+      event,
+      budgetMs: daemonClientTimeoutMs(event),
+      cwd,
+      ts: expect.any(String),
+    },
+  ])
+  expect(Date.parse(records[0].ts)).toBeGreaterThan(0)
+}
 
 afterAll(async () => {
   await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })))
@@ -180,7 +204,14 @@ await runThinDispatch(["preToolUse", "PreToolUse"], performance.now() - ${budget
     )
     const { response, stderr } = await runShellHook(dir, 1, [entry], command)
     expect(stderr.match(/^POST \/dispatch$/gm) ?? [], stderr).toHaveLength(requests)
-    if (timeLeft) expect(stderr).toContain("daemon request aborted")
+    if (timeLeft) {
+      expect(stderr).toContain("daemon request aborted")
+      const records = await timeoutRecords(dir)
+      expect(records).toHaveLength(1)
+      expect(records[0].event).toBe("preToolUse")
+      expect(records[0].budgetMs).toBeGreaterThan(0)
+      expect(records[0].budgetMs).toBeLessThanOrEqual(timeLeft)
+    } else expect(await timeoutRecords(dir)).toEqual([])
     if (command === "git push")
       expect(response).toMatchObject({
         hookSpecificOutput: { additionalContext: expect.stringContaining("fail-open") },
@@ -252,7 +283,9 @@ spyOn(execution, "executeDispatch").mockImplementation(async (request) => {
         expect(requests).toBe(1)
         const response = JSON.parse(stdout.trim())
         if (event === "postCompact") {
-          expect(response).toEqual({})
+          expect(response).toEqual({
+            systemMessage: expect.stringMatching(/^Swiz skipped context hooks.*daemon.*8s.*$/),
+          })
           expect(await Bun.file(marker).exists()).toBe(false)
           expect(stderr).toContain("allowing without local re-run")
         } else {
@@ -262,6 +295,7 @@ spyOn(execution, "executeDispatch").mockImplementation(async (request) => {
           expect(await Bun.file(marker).text()).toBe(event)
           expect(stderr).not.toContain("allowing without local re-run")
         }
+        await expectTimeoutRecord(tempDir, event)
       } finally {
         await server.stop(true)
       }
@@ -307,7 +341,10 @@ spyOn(execution, "executeDispatch").mockImplementation(async (request) => {
 
       expect(proc.exitCode).toBe(0)
       expect(requests).toBe(1)
-      expect(JSON.parse(stdout.trim())).toEqual({})
+      expect(JSON.parse(stdout.trim())).toEqual({
+        systemMessage: expect.stringMatching(/^Swiz skipped context hooks.*daemon.*8s.*$/),
+      })
+      await expectTimeoutRecord(tempDir, "postCompact")
       expect(stderr).toContain("allowing without local re-run")
       // Must finish inside the agent budget, including context humanising.
       expect(elapsed).toBeLessThan(dispatchTimeoutSeconds("postCompact") * 1000)

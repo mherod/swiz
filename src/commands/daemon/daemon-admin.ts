@@ -12,6 +12,18 @@ export function getDaemonPort(): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DAEMON_PORT
 }
 
+function printClientTimeouts(timeouts?: Record<string, number> | null): void {
+  if (timeouts === undefined) return // Older daemon.
+  if (timeouts === null) {
+    console.log("\nClient timeout counts unavailable")
+    return
+  }
+  const counts = Object.entries(timeouts)
+  console.log("\nClient timeouts by event (cumulative)")
+  if (!counts.length) console.log("  None recorded")
+  for (const [event, count] of counts) console.log(`  ${event}: ${count}`)
+}
+
 export async function fetchDaemonStatus(port: number): Promise<void> {
   try {
     const resp = await fetch(`http://127.0.0.1:${port}/metrics`, {
@@ -27,6 +39,7 @@ export async function fetchDaemonStatus(port: number): Promise<void> {
       uptimeHuman: string
       totalDispatches: number
       byEvent: Record<string, SerializedEventMetrics>
+      clientTimeouts?: Record<string, number> | null
       projects?: Record<
         string,
         {
@@ -58,6 +71,7 @@ export async function fetchDaemonStatus(port: number): Promise<void> {
         }
       }
     }
+    printClientTimeouts(data.clientTimeouts)
     if (data.projects) {
       const projectEntries = Object.entries(data.projects)
       if (projectEntries.length > 0) {

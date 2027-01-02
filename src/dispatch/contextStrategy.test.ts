@@ -4,6 +4,7 @@ import type { HookDef } from "../hook-types.ts"
 import { hookOutputSchema } from "../schemas.ts"
 import { useTempDir } from "../utils/test-utils.ts"
 import { ContextStrategy } from "./contextStrategy.ts"
+import * as dispatchLog from "./dispatch-log.ts"
 import { stripInternalDispatchFields } from "./dispatch-wire.ts"
 import { DISPATCH_ROUTES } from "./index.ts"
 
@@ -51,6 +52,26 @@ const contextRoutes = Object.entries(DISPATCH_ROUTES).filter(
 
 /** Local strategy-to-sanitizer fixtures; external acceptance is only confirmed for the reported events. */
 describe("context route envelopes", () => {
+  test("logs each hook's measured duration even when it contributes no context", async () => {
+    const log = spyOn(dispatchLog, "log").mockImplementation(() => {})
+    try {
+      const { result } = await execute("sessionStart", [
+        fixture({ systemMessage: "Hello" }),
+        fixture({}, 1),
+        fixture({ systemMessage: "  " }, 2),
+      ])
+      const outcomes = ["context: Hello", "no output", "no context extracted"]
+      expect(result.hookExecutions).toHaveLength(outcomes.length)
+      for (const [index, execution] of result.hookExecutions.entries()) {
+        expect(log).toHaveBeenCalledWith(
+          `   ✓ ${execution.file} (${execution.durationMs}ms) (${outcomes[index]})`
+        )
+      }
+    } finally {
+      log.mockRestore()
+    }
+  })
+
   for (const [event] of contextRoutes) {
     test(`${event} preserves distinct merged text once`, async () => {
       const { wire } = await execute(event, [

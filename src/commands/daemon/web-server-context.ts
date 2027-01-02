@@ -223,6 +223,7 @@ export function buildComplianceRoutesContext(ctx: DaemonWebServerContext): Compl
 
 export function buildMetricsRoutesContext(ctx: DaemonWebServerContext): MetricsRoutesContext {
   return {
+    port: ctx.port,
     ghCache: ctx.ghCache,
     transcriptIndex: ctx.transcriptIndex,
     eligibilityCache: ctx.eligibilityCache,

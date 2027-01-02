@@ -35,9 +35,9 @@ import {
 import { formatDaemonResponse, writeResponse } from "../dispatch/cli-output.ts"
 import { type PluginConfirmation, pairCodexDispatch } from "../dispatch/codex-dispatch-pair.ts"
 import {
-  daemonClientTimeoutMs,
   daemonDispatchPolicy,
   enrichDispatchPayload,
+  formatDaemonTimeout,
   isStopLikeEvent,
   tryDaemonDispatch,
 } from "../dispatch/daemon-client.ts"
@@ -335,7 +335,8 @@ async function dispatchPreparedRequest(prepared: PreparedDispatch): Promise<void
   const daemonResponse = await tryDaemonDispatch(
     timing.canonicalEvent,
     timing.hookEventName,
-    payloadStr
+    payloadStr,
+    { cwd: timing.cwd }
   )
   const daemonMs = Math.round(performance.now() - tDaemon)
   log(`   ⏱ cli:daemon-attempt: ${daemonMs}ms (${daemonResponse.kind})`)
@@ -348,18 +349,7 @@ async function dispatchPreparedRequest(prepared: PreparedDispatch): Promise<void
     return
   }
   if (daemonResponse.kind === "timeout") {
-    const outcome =
-      daemonDispatchPolicy(timing.canonicalEvent).timeoutFallback === "block"
-        ? "blocking the unchecked injected command"
-        : "allowing without local re-run"
-    process.stderr.write(
-      `swiz daemon did not answer ${timing.canonicalEvent} within ` +
-        `${daemonClientTimeoutMs(timing.canonicalEvent, payloadStr)}ms; ${outcome}\n`
-    )
-    writeResponse(
-      guidance ??
-        (await formatRecoveryOutput({}, timing.canonicalEvent, timing.hookEventName, payload))
-    )
+    writeResponse(await formatDaemonTimeout(daemonResponse, timing, payload, guidance))
     return
   }
   if (daemonResponse.kind !== "response") return

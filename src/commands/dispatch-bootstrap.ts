@@ -16,6 +16,7 @@ import {
   daemonClientTimeoutMs,
   daemonDispatchPolicy,
   enrichDispatchPayload,
+  formatDaemonTimeout,
   isStopLikeEvent,
   tryDaemonDispatch,
 } from "../dispatch/daemon-client.ts"
@@ -338,28 +339,6 @@ async function preparePayload(
   return { payload, confirm }
 }
 
-async function writeDaemonTimeout(
-  canonicalEvent: string,
-  hookEventName: string,
-  payload: Record<string, any>,
-  skipped?: boolean
-): Promise<void> {
-  const outcome =
-    daemonDispatchPolicy(canonicalEvent).timeoutFallback === "block"
-      ? "blocking the unchecked injected command"
-      : "allowing without local re-run"
-  process.stderr.write(
-    skipped
-      ? `swiz daemon timed out on a recent dispatch; skipping it for ${canonicalEvent} ` +
-          `and ${outcome}\n`
-      : `swiz daemon did not answer ${canonicalEvent} within ${daemonClientTimeoutMs(canonicalEvent, JSON.stringify(payload))}ms; ${outcome}\n`
-  )
-  const guidance = await prepareDependencyGuidance(canonicalEvent, hookEventName, payload)
-  const response =
-    guidance ?? (await formatRecoveryOutput({}, canonicalEvent, hookEventName, payload))
-  process.stdout.write(`${JSON.stringify(response)}\n`)
-}
-
 function dispatchTimeLeft(
   canonicalEvent: string,
   payload: Record<string, any>,
@@ -405,6 +384,7 @@ async function dispatchWithinBudget(
   const timeoutMs = timeLeft()
   if (timeoutMs > 0) {
     const result = await tryDaemonDispatch(canonicalEvent, hookEventName, payloadStr, {
+      cwd: payload.cwd,
       timeoutMs,
       agentOutput: true,
     })
@@ -422,7 +402,15 @@ async function dispatchWithinBudget(
       result.kind === "timeout" &&
       daemonDispatchPolicy(canonicalEvent).timeoutFallback !== "local"
     ) {
-      await writeDaemonTimeout(canonicalEvent, hookEventName, payload, result.skipped)
+      const guidance = await prepareDependencyGuidance(canonicalEvent, hookEventName, payload)
+      const response = await formatDaemonTimeout(
+        result,
+        { canonicalEvent, hookEventName },
+        payload,
+        guidance,
+        timeoutMs
+      )
+      process.stdout.write(`${JSON.stringify(response)}\n`)
       return
     }
   }

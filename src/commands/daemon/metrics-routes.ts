@@ -2,6 +2,7 @@
  * Metrics and observability route handlers for the daemon web server.
  * Extracted from web-server.ts (issue #685) to keep routing code focused.
  */
+import { readClientTimeouts } from "../../dispatch/client-timeouts.ts"
 import { readSharedDaemonCircuitState } from "../../dispatch/daemon-client.ts"
 import { getWorkerPoolMetrics } from "../../dispatch/worker-pool.ts"
 import { getGhCallWindowStats } from "../../gh-call-window.ts"
@@ -27,6 +28,7 @@ import { getRuntimeTelemetry } from "./runtime-telemetry.ts"
 import type { SessionDataCache } from "./session-data.ts"
 
 export interface MetricsRoutesContext {
+  port: number
   ghCache: GhQueryCache
   transcriptIndex: TranscriptIndexCache
   eligibilityCache: HookEligibilityCache
@@ -115,6 +117,9 @@ export async function handleMetricsRoute(url: URL, ctx: MetricsRoutesContext): P
     // The dispatch clients' shared breaker: how often it has opened and for how long in
     // total. While it is open, agent tool hooks from every session are let through unchecked.
     breaker: await readSharedDaemonCircuitState(),
+    // Counts span daemon restarts. A client deadline can expire even when the
+    // daemon considers that same dispatch successful.
+    clientTimeouts: await readClientTimeouts(ctx.port),
     // Mirrored from /cache/status. Watcher registration is the only evidence that a project's
     // git state is actually being observed, and looking for it in /metrics — the obvious place —
     // and finding nothing reads as "not watching" rather than "wrong endpoint" (#807).

@@ -9,24 +9,24 @@ function collectContextsFromResults(
 ): string[] {
   const contexts = new Set<string>()
   for (const { execution, parsed: resp } of results) {
+    const label = `${execution.file} (${execution.durationMs}ms)`
+    executions.push(execution)
     if (execution.status === "skipped" || execution.status === "aborted") {
-      executions.push(execution)
+      log(`   ⊘ ${label} (${execution.status})`)
       continue
     }
     if (!resp) {
-      log(`   ✓ ${execution.file} (no output)`)
-      executions.push(execution)
+      log(`   ✓ ${label} (no output)`)
       continue
     }
     const ctxText = collectHookContext(resp)
     if (ctxText) {
       execution.status = "allow-with-reason"
       for (const text of ctxText) contexts.add(text)
-      log(`   ✓ ${execution.file} (context: ${ctxText.join("\n\n").slice(0, 100)})`)
+      log(`   ✓ ${label} (context: ${ctxText.join("\n\n").slice(0, 100)})`)
     } else {
-      log(`   ✓ ${execution.file} (no context extracted)`)
+      log(`   ✓ ${label} (no context extracted)`)
     }
-    executions.push(execution)
   }
   return [...contexts]
 }

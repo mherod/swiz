@@ -79,7 +79,7 @@ Sequence:
 
 ### Routing and strategies
 
-`DISPATCH_ROUTES` (`src/dispatch/index.ts`) maps each canonical event to one of three strategies; `validateDispatchRoutes()` enforces that manifest events, routes, and agent `eventMap`s stay in sync (run from both `swiz dispatch` and `swiz install`).
+`DISPATCH_ROUTES` in [routes.ts](../src/dispatch/routes.ts) maps each canonical event to a strategy. The CLI uses the same table to identify context events on timeout. `validateDispatchRoutes()` checks that manifest events, routes and agent `eventMap`s stay in sync.
 
 | Strategy     | Events                                                                                                                                                                      | Semantics                                                                                                                                     |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -98,6 +98,10 @@ Per-hook execution (subprocess spawn, inline `SwizHook`s, worker pool, timeouts,
 ### Dispatch timeouts (`src/dispatch/timeouts.ts`)
 
 The canonical execution budget is 8 seconds, with 3 seconds reserved for optional context rewriting. `dispatchTimeoutSeconds()` supplies the installed 11-second envelope. Gemini settings express that timeout in milliseconds. Codex `SessionEnd` handlers are capped at 3 seconds when installed; an empty route has no handler to install. Host deadlines and transport cancellation still bound the work.
+
+When the client reaches its deadline or receives HTTP 504, it writes one `daemon-client-timeout` JSON line to its dispatch log. The line records the event, actual budget in milliseconds, working directory and UTC timestamp. If the circuit breaker skips a request, the client leaves the count unchanged. When context is missing, the CLI sends a one-line notice at most once every five minutes per daemon port, on events whose agent format supports it.
+
+Run `swiz daemon status` or read `clientTimeouts` in the global `GET /metrics` response. Each event's total persists across daemon restarts in `~/.cache/swiz/dispatch-timeouts.db`. The daemon counts its own timeouts separately in `byEvent`. A client can give up before the daemon finishes. If the shared cache is unavailable, the client still attempts to log the timeout and preserves the event's fallback policy.
 
 ---
 
@@ -216,7 +220,7 @@ The `command -v` guard makes hooks no-ops if swiz is uninstalled. Writes are ver
 ## Debugging
 
 - **Captures**: `/tmp/swiz-incoming/` — recent sanitized envelopes and rotated per-event JSONL segments, stored in a `0700` directory with `0600` files. Parse-error envelopes contain only byte count and SHA-256 metadata. Exact `.raw.json` companions appear only with `SWIZ_CAPTURE_INCOMING_RAW=1`. Throttled cleanup runs outside request handling and compacts active JSONL records by `_capturedAt`; defaults are a 10-minute age window, 64 MiB total, and 4 MiB per JSONL segment. Inspect with `bun src/dispatch/incoming-inspect.ts list-events --json`.
-- **Dispatch log**: `/tmp/swiz-dispatch.log` — per-hook timing/status; slow hooks (>3s) flagged.
+- **Dispatch log** — Look for `swiz-dispatch.log` in the process's temporary directory. The CLI and a launchd daemon may use different directories. Compare the client timeout timestamp with the daemon's per-hook durations.
 - **Daemon log**: `/tmp/swiz-daemon.log`.
 - **Replay**: `swiz dispatch <event> --replay [--json]` runs the chain without emitting a live response ([details](./dispatch-engine.md#replay-mode--swiz-dispatch-event---replay)).
 - **Diagnosing dispatch failures**: first determine which path ran (daemon vs CLI fallback — check the dispatch log and daemon health); the two paths differ in env handling, caching, and timeout budgets.
