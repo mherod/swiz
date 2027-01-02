@@ -8,12 +8,18 @@ import {
   runIdentityCommand,
   updateRepositoryGitConfig,
 } from "./github-identity.ts"
+import { CappedMap } from "./utils/capped-map.ts"
+import type { SpawnWithTimeoutResult } from "./utils/process-utils.ts"
 import { quotePosixShellArg, tokenizeShellSegment } from "./utils/shell-patterns.ts"
 
 const HOOK_NAME = "swiz-offline-signatures"
 const EVENT = `hook.${HOOK_NAME}.event`
 const COMMAND = `hook.${HOOK_NAME}.command`
 export const OFFLINE_SIGNERS = "swiz.offlineSigner"
+const SIGNER_KEY = OFFLINE_SIGNERS.toLowerCase()
+const ENABLED_KEYS = ["hook.pre-push.enabled", `hook.${HOOK_NAME}.enabled`]
+const PUSH_KEYS = [SIGNER_KEY, COMMAND, ...ENABLED_KEYS]
+const PUSH_PATTERN = `^(${PUSH_KEYS.map((key) => key.replaceAll(".", "\\.")).join("|")})$`
 
 export function signingGit(
   options: IdentityOptions,
@@ -28,6 +34,18 @@ export function signingGit(
   })
 }
 
+function configOutput(result: SpawnWithTimeoutResult, key: string): string {
+  if (
+    result.exitCode === 1 &&
+    !result.stderr &&
+    !result.stdout &&
+    !result.timedOut &&
+    !result.aborted
+  )
+    return ""
+  return identityCommandOutput(result, `Read ${key}`)
+}
+
 async function config(
   options: IdentityOptions,
   key: string,
@@ -35,8 +53,7 @@ async function config(
   all = false
 ): Promise<string> {
   const result = await signingGit(options, ["config", ...flags, all ? "--get-all" : "--get", key])
-  if (result.exitCode === 1 && !result.stderr) return ""
-  return identityCommandOutput(result, `Read ${key}`)
+  return configOutput(result, key)
 }
 
 function keyHasEmail(listing: string, email: string): boolean {
@@ -98,15 +115,27 @@ function verifierCommand(bun = process.execPath): string {
   return `${quotePosixShellArg(bun)} --no-env-file --config=/dev/null ${quotePosixShellArg(path)}`
 }
 
-async function matchesVerifierCommand(command: string, signal?: AbortSignal): Promise<boolean> {
-  if (command === verifierCommand()) return true
+const ownCommand = verifierCommand()
+let alternate: { command: string; bun: string } | undefined
+
+function verifierBun(command: string): string | undefined {
+  if (alternate?.command === command) return alternate.bun
   // Rebuild the entire command so only Bun's absolute path can vary. Even bunx
   // can have the same bytes as Bun but behave differently based on argv[0].
   const [bun] = tokenizeShellSegment(command)
-  if (!bun || command !== verifierCommand(bun)) return false
+  return bun && command === verifierCommand(bun) ? bun : undefined
+}
+
+async function matchesVerifierCommand(command: string, signal?: AbortSignal): Promise<boolean> {
+  if (command === ownCommand) return true
+  const bun = verifierBun(command)
+  if (!bun) return false
   try {
     const { identicalBunExecutables } = await import("./commands/daemon/bun-comparison.ts")
-    return await identicalBunExecutables(process.execPath, bun, signal)
+    // Reuse only the parsed path. The files behind both paths can change at any time.
+    if (!(await identicalBunExecutables(process.execPath, bun, signal))) return false
+    alternate = { command, bun }
+    return true
   } catch {
     signal?.throwIfAborted()
     return false
@@ -124,7 +153,7 @@ async function installPushVerifier(options: IdentityOptions, signer: string): Pr
     (existing && !(await matchesVerifierCommand(existing, options.signal)))
   )
     throw new Error(`The named Git hook ${HOOK_NAME} is already configured differently.`)
-  const cmd = existing || verifierCommand()
+  const cmd = existing || ownCommand
   if (!event || !existing || !signers.split("\n").includes(signer)) {
     await requireHookSupport(options, cmd)
     await updateRepositoryGitConfig(
@@ -138,21 +167,72 @@ async function installPushVerifier(options: IdentityOptions, signer: string): Pr
       "Register repository pre-push signature verification"
     )
   }
-  await checkActiveHook(options, cmd)
+  await checkActiveHook(options, [], cmd)
 }
 
-async function checkActiveHook(options: IdentityOptions, verifiedCommand?: string): Promise<void> {
-  const [active, effective, eventEnabled, hookEnabled] = await Promise.all([
-    signingGit(options, ["hook", "list", "pre-push"]),
-    config(options, COMMAND),
-    config(options, "hook.pre-push.enabled", ["--bool"]),
-    config(options, `hook.${HOOK_NAME}.enabled`, ["--bool"]),
+function parsePushConfig(output: string) {
+  let enrolled = false
+  let command = ""
+  const flags = new Set<string>()
+
+  // Git emits key LF value NUL, or just key NUL for a valueless entry. Values can
+  // contain newlines. Any signer enrolls the repo, but only the last command wins.
+  for (const entry of output.split("\0")) {
+    if (!entry) continue
+    const separator = entry.indexOf("\n")
+    const key = separator < 0 ? entry : entry.slice(0, separator)
+    const value = separator < 0 ? "" : entry.slice(separator + 1)
+    if (key === SIGNER_KEY) enrolled ||= !!value.trim()
+    else if (key === COMMAND) command = value.trim()
+    else if (ENABLED_KEYS.includes(key)) {
+      // Unless every occurrence is literally true, ask Git to resolve the full
+      // sequence. Even an overridden malformed boolean can invalidate the read.
+      if (value !== "true") flags.add(key)
+    } else throw new Error("Unexpected Git pre-push configuration.")
+  }
+  return { enrolled, command, flags }
+}
+
+// A warm daemon can avoid listing hooks for unenrolled repositories. This is only
+// a scheduling hint. A fresh Git query always controls whether verification runs.
+const unenrolled = new CappedMap<string, true>(64)
+
+async function checkoutKey(cwd: string) {
+  const { getCanonicalPathHash } = await import("./git-helpers.ts")
+  return getCanonicalPathHash(cwd)
+}
+
+async function readPushHook(options: IdentityOptions, skip: boolean) {
+  // A fresh CLI in an enrolled checkout needs neither a path lookup nor Git helpers.
+  const key = unenrolled.size ? await checkoutKey(options.cwd) : undefined
+  const list = () => signingGit(options, ["hook", "list", "pre-push"])
+  const [result, listed] = await Promise.all([
+    signingGit(options, ["config", "--null", "--get-regexp", PUSH_PATTERN]),
+    skip || (key && unenrolled.get(key)) ? undefined : list(),
+  ])
+  const output = configOutput(result, "pre-push configuration")
+  if (result.exitCode === 0 && !output.endsWith("\0"))
+    throw new Error("Incomplete Git pre-push configuration.")
+  const settings = parsePushConfig(output)
+  if (!settings.enrolled) unenrolled.set(key ?? (await checkoutKey(options.cwd)), true)
+  else if (key) unenrolled.delete(key)
+  return { ...settings, hooks: () => listed ?? list() }
+}
+
+async function checkActiveHook(options: IdentityOptions, args: string[], verifiedCommand?: string) {
+  const skip = args.includes("--no-verify")
+  const settings = await readPushHook(options, skip)
+  if (!settings.enrolled && !verifiedCommand) return
+  if (skip) throw new Error("Offline signatures require the Git pre-push hook.")
+  const [active, enabled] = await Promise.all([
+    settings.hooks(),
+    Promise.all([...settings.flags].map((flag) => config(options, flag, ["--bool"]))),
   ])
   if (
-    eventEnabled === "false" ||
-    hookEnabled === "false" ||
+    enabled.includes("false") ||
     !hasVerifier(identityCommandOutput(active, "Check active pre-push hooks")) ||
-    (effective !== verifiedCommand && !(await matchesVerifierCommand(effective, options.signal)))
+    (settings.command !== verifiedCommand &&
+      !(await matchesVerifierCommand(settings.command, options.signal)))
   )
     throw new Error("The repository's GitHub pre-push signature verifier must be active.")
 }
@@ -162,10 +242,7 @@ export async function checkOfflinePushHook(
   options: IdentityOptions,
   args: string[]
 ): Promise<void> {
-  if (!(await config(options, OFFLINE_SIGNERS, [], true))) return
-  if (args.includes("--no-verify"))
-    throw new Error("Offline signatures require the Git pre-push hook.")
-  await checkActiveHook(options)
+  await checkActiveHook(options, args)
 }
 
 export async function prepareOfflineSigning(options: IdentityOptions): Promise<string> {
