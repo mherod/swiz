@@ -72,6 +72,20 @@ async function writeSentinel(sentinel: string, createPath = true): Promise<void>
   } catch {}
 }
 
+/** Write sentinel inside the new dir when created, or the existing (possibly legacy) store dir otherwise. */
+async function writeTaskOutcomeSentinel(
+  storeKey: TaskStoreKey,
+  sentinel: string,
+  created: boolean
+): Promise<void> {
+  if (created) {
+    await writeSentinel(sentinel)
+    return
+  }
+  const existingDir = await readTaskStorePath(storeKey, createDefaultTaskStore().tasksDir)
+  await writeSentinel(join(existingDir, basename(sentinel)), false)
+}
+
 /** Build the argv array for `swiz tasks create` subprocess calls. */
 function buildTaskCreateArgs(
   swizBin: string,
@@ -132,14 +146,19 @@ export async function createSessionTask(
 
   // In-process path: direct disk write, no subprocess
   try {
-    const { createTaskInProcess } = await import("../tasks/task-service.ts")
-    await createTaskInProcess({ sessionId: directoryName, storeKey, subject, description, cwd })
-    await writeSentinel(sentinel)
+    const { createTaskWithOutcome } = await import("../tasks/task-service.ts")
+    const { created } = await createTaskWithOutcome({
+      sessionId: directoryName,
+      storeKey,
+      subject,
+      description,
+      cwd,
+    })
+    await writeTaskOutcomeSentinel(storeKey, sentinel, created)
   } catch (err) {
     if (err instanceof DuplicateTaskError) {
       // A collision leaves a legacy project store in place until the next task write.
-      const existingDir = await readTaskStorePath(storeKey, createDefaultTaskStore().tasksDir)
-      await writeSentinel(join(existingDir, basename(sentinel)), false)
+      await writeTaskOutcomeSentinel(storeKey, sentinel, false)
       return
     }
     stderrLog(

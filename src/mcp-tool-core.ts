@@ -248,6 +248,23 @@ export function readMcpTaskQueue(projectKey: string, tasksDir?: string): Promise
 
 // ─── TaskCreate ─────────────────────────────────────────────────────────────
 
+async function resolveTaskCreateDeadline(
+  input: McpToolInput & { subject: string; description: string },
+  cwd: string,
+  storeKey: TaskStoreKey,
+  activeForm: string | undefined
+): Promise<Deadline | undefined> {
+  if (input.deadline === undefined) return undefined
+  const existingTasks = await readTaskStore(storeKey)
+  const { deadline } = await setTaskDeadline(
+    taskDeadlineSchema.parse(input.deadline),
+    cwd,
+    { subject: input.subject, description: input.description, activeForm },
+    () => validateTaskCollision(input.subject, existingTasks)
+  )
+  return deadline
+}
+
 async function runTaskCreateTool(input: McpToolInput, cwd: string): Promise<McpToolResult> {
   const name = getTaskToolName("TaskCreate")
   if (typeof input.subject !== "string" || typeof input.description !== "string") {
@@ -256,33 +273,24 @@ async function runTaskCreateTool(input: McpToolInput, cwd: string): Promise<McpT
   try {
     validateTaskSubject(input.subject)
     const projectKey = projectKeyFromCwd(cwd)
+    const storeKey = projectStoreKey(cwd)
     const activeForm = typeof input.activeForm === "string" ? input.activeForm : undefined
-    const existingTasks = await readTaskStore(projectStoreKey(cwd))
-    const deadline =
-      input.deadline === undefined
-        ? undefined
-        : (
-            await setTaskDeadline(
-              taskDeadlineSchema.parse(input.deadline),
-              cwd,
-              {
-                subject: input.subject,
-                description: input.description,
-                activeForm,
-              },
-              () => validateTaskCollision(input.subject as string, existingTasks)
-            )
-          ).deadline
+    const deadline = await resolveTaskCreateDeadline(
+      { ...input, subject: input.subject, description: input.description },
+      cwd,
+      storeKey,
+      activeForm
+    )
     const { task, created } = await createTaskWithOutcome({
       sessionId: projectKey,
-      storeKey: projectStoreKey(cwd),
+      storeKey,
       subject: input.subject,
       description: input.description,
       activeForm,
       ...(deadline ? { deadlineId: deadline.id } : {}),
       cwd,
     })
-    if (deadline) await bindTaskDeadline(deadline.id, task.id, projectStoreKey(cwd))
+    if (deadline) await bindTaskDeadline(deadline.id, task.id, storeKey)
     const tasks = projectQueueTasks(await readProjectQueueWithPrune(projectKey))
     const headline = `${created ? "Created" : "Recovered"} #${task.id} — ${truncateForLine(task.subject)}${created ? "" : " (no change)"}`
     const advice = await discoverRelatedTaskAdvice(cwd, task)

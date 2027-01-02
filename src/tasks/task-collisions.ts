@@ -11,7 +11,11 @@ export class DuplicateTaskError extends Error {
 }
 
 /** Find an incomplete task whose subject collides with the requested subject. */
-export function findCollidingTask(subject: string, incompleteTasks: readonly Task[]): Task | null {
+export function findCollidingTask(
+  subject: string,
+  incompleteTasks: readonly Task[],
+  excludeTaskId?: string
+): Task | null {
   const matches = createSubjectMatcher(subject)
-  return incompleteTasks.find((task) => matches(task.subject)) ?? null
+  return incompleteTasks.find((task) => task.id !== excludeTaskId && matches(task.subject)) ?? null
 }

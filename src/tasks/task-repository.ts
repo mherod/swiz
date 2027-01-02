@@ -72,6 +72,8 @@ export interface Task {
   startedAt?: number | null
   /** Epoch milliseconds when the task most recently entered completed. */
   completedAt?: number | null
+  /** ISO timestamp of initial task creation (immutable across status/field updates). */
+  createdAt?: string
   /** ISO timestamp of last status change (used for elapsed-time tracking) */
   statusChangedAt?: string
   /**

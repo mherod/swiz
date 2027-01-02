@@ -1,5 +1,5 @@
 import { readFile, stat } from "node:fs/promises"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { resolveTranslationAgent } from "../agent-paths.ts"
 import { type AgentDef, translateMatcher } from "../agents.ts"
 import { RESET } from "../ansi.ts"
@@ -15,6 +15,7 @@ import {
 } from "../settings.ts"
 import { computeSubjectFingerprint } from "../subject-fingerprint.ts"
 import { createDefaultTaskStore } from "../task-roots.ts"
+import { getLockPathForFile, withFileLock } from "../utils/file-lock.ts"
 import { splitJsonlLines, tryParseJsonLine } from "../utils/jsonl.ts"
 import { DuplicateTaskError, findCollidingTask } from "./task-collisions.ts"
 import { pendingCompletionRefusal } from "./task-evidence.ts"
@@ -30,6 +31,7 @@ import {
   sessionPrefix,
   type Task,
   type TaskStoreKey,
+  taskStoreDirName,
   writeAudit,
   writeTask,
 } from "./task-repository.ts"
@@ -38,6 +40,7 @@ import { readTaskStorePath } from "./task-store-layout.ts"
 import { taskStoreId } from "./task-store-path.ts"
 import { detect, formatMessage } from "./task-subject-validation.ts"
 import { verifyTaskSubject } from "./task-subject-verification.ts"
+import { parseIsoTimestampMs } from "./task-timing.ts"
 
 export { compareTaskIds, legacySessionPrefix, parseTaskId, sessionPrefix }
 
@@ -69,6 +72,45 @@ async function highestAuditedSequence(storeKey: TaskStoreKey, prefix: string): P
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
 
+/**
+ * Window in which an identical TaskCreate (same subject, description, activeForm and
+ * deadlineId) is treated as an idempotent retry / concurrent duplicate and returns the
+ * existing incomplete task instead of throwing DuplicateTaskError (#993).
+ *
+ * Covers concurrent tool batches as well as the MCP daemon timeout (5s) + restart retry
+ * (3s) + second timeout (5s) + in-process fallback path.
+ */
+export const IDEMPOTENT_CREATE_WINDOW_MS = 30_000
+const IDEMPOTENT_CREATE_CLOCK_SKEW_MS = 1_000
+
+const inProcessCreateQueues = new Map<string, Promise<unknown>>()
+
+/**
+ * Serialize task creation per store both within this process (zero-poll promise queue)
+ * and across processes (file lock), preventing duplicate ID allocation and races between
+ * concurrent creates or daemon-to-fallback retries (#993).
+ */
+async function withTaskCreateLock<T>(storeKey: TaskStoreKey, fn: () => Promise<T>): Promise<T> {
+  const root = resolve(createDefaultTaskStore().tasksDir)
+  const lockPath = getLockPathForFile(`${root}\0${taskStoreDirName(storeKey)}\0create`)
+  const previous = inProcessCreateQueues.get(lockPath) ?? Promise.resolve()
+  let release!: () => void
+  const current = new Promise<void>((resolveQueue) => {
+    release = resolveQueue
+  })
+  const tail = previous.then(() => current)
+  inProcessCreateQueues.set(lockPath, tail)
+  await previous
+  try {
+    return await withFileLock(lockPath, fn)
+  } finally {
+    release()
+    if (inProcessCreateQueues.get(lockPath) === tail) {
+      inProcessCreateQueues.delete(lockPath)
+    }
+  }
+}
+
 export interface CreateTaskOptions {
   sessionId: string
   /** Explicit address for callers that already know the store kind. */
@@ -82,6 +124,8 @@ export interface CreateTaskOptions {
   cwd?: string
   /** Skip compound-subject validation. Used by internal callers (e.g. mergeActionPlanIntoTasks). */
   skipSubjectValidation?: boolean
+  /** Clock override for deterministic window tests; defaults to `Date.now()`. */
+  nowMs?: number
 }
 
 /**
@@ -92,7 +136,7 @@ export async function createTaskInProcess(opts: CreateTaskOptions): Promise<Task
   return (await createTaskWithOutcome(opts)).task
 }
 
-/** Expose actual insertion separately from recovery of an idempotent deadline request. */
+/** Expose actual insertion separately from recovery of an idempotent request. */
 export async function createTaskWithOutcome(
   opts: CreateTaskOptions
 ): Promise<{ task: Task; created: boolean }> {
@@ -101,58 +145,120 @@ export async function createTaskWithOutcome(
 
   validateTaskSubject(subject, opts.skipSubjectValidation)
 
-  const tasks = await readTaskStore(storeKey)
-  // A retry after the task write but before its deadline binding must recover the same task.
-  const retry = retriedDeadlineTask(tasks, opts.deadlineId)
-  if (retry) return { task: retry, created: false }
+  return withTaskCreateLock(storeKey, async () => {
+    const nowMs = opts.nowMs ?? Date.now()
+    const nowIso = new Date(nowMs).toISOString()
+    const tasks = await readTaskStore(storeKey)
+    // A retry after the task write but before its deadline binding must recover the same task.
+    const retry = retriedDeadlineTask(tasks, opts.deadlineId)
+    if (retry) return { task: retry, created: false }
 
-  validateTaskCollision(subject, tasks)
+    // Concurrent identical creates or transport retries within a short window are idempotent (#993).
+    const recentIdentical = findRecentIdenticalTask(tasks, opts, nowMs)
+    if (recentIdentical) return { task: recentIdentical, created: false }
 
-  const prefix = sessionPrefix(taskStoreId(storeKey))
-  const maxFileSeq = tasks.reduce((m, t) => Math.max(m, sequenceFor(t.id, prefix)), 0)
-  // Pruning deletes task files, so the highest file alone moves backwards and reissues ids that
-  // audit entries, blocker edges and commit messages still name (#972). The audit log is
-  // append-only and every create writes to it, so it is the high-water mark.
-  const maxSeq = Math.max(maxFileSeq, await highestAuditedSequence(storeKey, prefix))
-  const id = `${prefix}-${maxSeq + 1}`
+    validateTaskCollision(subject, tasks)
 
-  const task: Task = {
-    id,
-    subject,
-    description,
-    activeForm: opts.activeForm,
-    ...(opts.deadlineId ? { deadlineId: opts.deadlineId } : {}),
-    status: "pending",
-    startedAt: null,
-    completedAt: null,
-    statusChangedAt: new Date().toISOString(),
-    elapsedMs: 0,
-    subjectFingerprint: computeSubjectFingerprint(subject),
-    blocks: [],
-    blockedBy: [],
-  }
+    const prefix = sessionPrefix(taskStoreId(storeKey))
+    const maxFileSeq = tasks.reduce((m, t) => Math.max(m, sequenceFor(t.id, prefix)), 0)
+    // Pruning deletes task files, so the highest file alone moves backwards and reissues ids that
+    // audit entries, blocker edges and commit messages still name (#972). The audit log is
+    // append-only and every create writes to it, so it is the high-water mark.
+    const maxSeq = Math.max(maxFileSeq, await highestAuditedSequence(storeKey, prefix))
+    const id = `${prefix}-${maxSeq + 1}`
 
-  await writeTask(storeKey, task, cwd)
-  await writeAudit(storeKey, {
-    timestamp: new Date().toISOString(),
-    taskId: id,
-    action: "create",
-    newStatus: "pending",
-    subject,
-    ...(opts.deadlineId ? { deadlineId: opts.deadlineId } : {}),
+    const task: Task = {
+      id,
+      subject,
+      description,
+      activeForm: opts.activeForm,
+      ...(opts.deadlineId ? { deadlineId: opts.deadlineId } : {}),
+      status: "pending",
+      startedAt: null,
+      completedAt: null,
+      createdAt: nowIso,
+      statusChangedAt: nowIso,
+      elapsedMs: 0,
+      subjectFingerprint: computeSubjectFingerprint(subject),
+      blocks: [],
+      blockedBy: [],
+    }
+
+    await writeTask(storeKey, task, cwd)
+    await writeAudit(storeKey, {
+      timestamp: nowIso,
+      taskId: id,
+      action: "create",
+      newStatus: "pending",
+      subject,
+      ...(opts.deadlineId ? { deadlineId: opts.deadlineId } : {}),
+    })
+
+    return { task, created: true }
   })
-
-  return { task, created: true }
 }
 
 function retriedDeadlineTask(tasks: Task[], deadlineId?: string): Task | undefined {
   return deadlineId ? tasks.find((task) => task.deadlineId === deadlineId) : undefined
 }
 
-export function validateTaskCollision(subject: string, tasks: readonly Task[]): void {
+function taskCreatedAtMs(task: Task): number | null {
+  const explicit = parseIsoTimestampMs(task.createdAt)
+  if (explicit !== null) return explicit
+  // Legacy records without `createdAt` only reflect creation time while still pending.
+  return task.status === "pending" ? parseIsoTimestampMs(task.statusChangedAt) : null
+}
+
+function matchesCreateRequest(
+  task: Task,
+  opts: Pick<CreateTaskOptions, "subject" | "description" | "activeForm" | "deadlineId">
+): boolean {
+  return (
+    isIncompleteTaskStatus(task.status) &&
+    task.subject === opts.subject &&
+    task.description === opts.description &&
+    (task.activeForm ?? undefined) === (opts.activeForm ?? undefined) &&
+    (task.deadlineId ?? undefined) === (opts.deadlineId ?? undefined)
+  )
+}
+
+function recentCreatedAtMs(task: Task, nowMs: number): number | null {
+  const createdAtMs = taskCreatedAtMs(task)
+  if (createdAtMs === null) return null
+  const ageMs = nowMs - createdAtMs
+  if (ageMs < -IDEMPOTENT_CREATE_CLOCK_SKEW_MS || ageMs > IDEMPOTENT_CREATE_WINDOW_MS) {
+    return null
+  }
+  return createdAtMs
+}
+
+function findRecentIdenticalTask(
+  tasks: readonly Task[],
+  opts: Pick<CreateTaskOptions, "subject" | "description" | "activeForm" | "deadlineId">,
+  nowMs: number
+): Task | undefined {
+  let best: Task | undefined
+  let bestCreatedAt = -Infinity
+  for (const task of tasks) {
+    if (!matchesCreateRequest(task, opts)) continue
+    const createdAtMs = recentCreatedAtMs(task, nowMs)
+    if (createdAtMs !== null && createdAtMs >= bestCreatedAt) {
+      best = task
+      bestCreatedAt = createdAtMs
+    }
+  }
+  return best
+}
+
+export function validateTaskCollision(
+  subject: string,
+  tasks: readonly Task[],
+  excludeTaskId?: string
+): void {
   const collision = findCollidingTask(
     subject,
-    tasks.filter((task) => isIncompleteTaskStatus(task.status))
+    tasks.filter((task) => isIncompleteTaskStatus(task.status)),
+    excludeTaskId
   )
   if (collision) throw new DuplicateTaskError(subject, collision)
 }
@@ -213,13 +319,16 @@ async function tryCreateMergedStepTask(
 
   try {
     const description = resolveStepText(step.description, ctx.translate, ctx.agent)
-    return await createTaskInProcess({
+    const { task, created } = await createTaskWithOutcome({
       sessionId: ctx.sessionId,
       subject,
       description: description ?? subject,
       cwd: ctx.cwd,
       skipSubjectValidation: true,
     })
+    if (!created) return null
+    incomplete.push(task)
+    return task
   } catch (err) {
     if (err instanceof DuplicateTaskError) return null
     throw err
@@ -428,7 +537,7 @@ export async function ensureFileBackedTask({
   // Check subject collision with existing incomplete tasks
   const existing = await readTasks(sessionId)
   const incomplete = existing.filter((t) => isIncompleteTaskStatus(t.status))
-  if (findCollidingTask(resolved.subject, incomplete)) return false
+  if (findCollidingTask(resolved.subject, incomplete, taskId)) return false
 
   const stubTask = buildStubTask(taskId, resolved.subject, { description, activeForm, status })
   const storeKey = await resolveLegacyTaskStoreKey(sessionId, filterCwd ?? process.cwd())
