@@ -115,56 +115,57 @@ describe.each(["thin", "full"] as const)("%s CLI native daemon replies", (entryp
       command_source: "skill",
       invoked_by: "user",
     }
-    let calls = 0
-    let receivedAgent: unknown
-    const server = Bun.serve({
-      port: 0,
-      async fetch(request) {
-        calls++
-        receivedAgent = (await request.json())._agent
-        return Response.json(reply)
-      },
-    })
-    try {
-      let command = [process.execPath, index, "dispatch"]
-      if (entrypoint === "full") {
-        const entry = join(cwd, "full-dispatch.ts")
-        await Bun.write(
-          entry,
-          `import { dispatchCommand } from ${JSON.stringify(join(import.meta.dir, "dispatch.ts"))}
+    // Exercise the actual child CLI and wire format without racing loopback
+    // connection setup against the injected command's dispatch deadline.
+    const preload = join(cwd, "daemon-reply.ts")
+    await Bun.write(
+      preload,
+      `globalThis.fetch = async (url, init) => {
+  const request = new Request(url, init)
+  const { pathname, searchParams } = new URL(request.url)
+  const { _agent } = await request.json()
+  process.stderr.write([request.method, pathname, searchParams.get("event"),
+    searchParams.get("hookEventName"), _agent].join(" ") + "\\n")
+  return Response.json(${JSON.stringify(reply)})
+}`
+    )
+    const command = [process.execPath, "--preload", preload]
+    if (entrypoint === "full") {
+      const entry = join(cwd, "full-dispatch.ts")
+      await Bun.write(
+        entry,
+        `import { dispatchCommand } from ${JSON.stringify(join(import.meta.dir, "dispatch.ts"))}
 await dispatchCommand.run(process.argv.slice(2))`
-        )
-        command = [process.execPath, entry]
-      }
-      command.push("--agent", "claude", canonical, native)
-      const child = Bun.spawn(command, {
-        cwd,
-        env: {
-          PATH: process.env.PATH,
-          HOME: cwd,
-          TMPDIR: cwd,
-          CODEX_THREAD_ID: "conflicting-parent-agent",
-          SWIZ_DIRECT: "1",
-          SWIZ_NO_DAEMON: "",
-          SWIZ_DAEMON_PORT: String(server.port),
-          SWIZ_CAPTURE_INCOMING: "0",
-          AI_TEST_NO_BACKEND: "1",
-        },
-        stdin: new Blob([JSON.stringify(payload)]),
-        stdout: "pipe",
-        stderr: "pipe",
-      })
-      const [stdout, stderr, code] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ])
-      expect(code, stderr).toBe(0)
-      expect(calls).toBe(1)
-      expect(receivedAgent).toBe("claude")
-      expect(JSON.parse(stdout.trim())).toEqual(reply)
-    } finally {
-      await server.stop(true)
+      )
+      command.push(entry)
+    } else {
+      command.push(index, "dispatch")
     }
+    command.push("--agent", "claude", canonical, native)
+    const child = Bun.spawn(command, {
+      cwd,
+      env: {
+        PATH: process.env.PATH,
+        HOME: cwd,
+        TMPDIR: cwd,
+        CODEX_THREAD_ID: "conflicting-parent-agent",
+        SWIZ_DIRECT: "1",
+        SWIZ_NO_DAEMON: "",
+        SWIZ_DAEMON_PORT: "1",
+        SWIZ_CAPTURE_INCOMING: "0",
+        AI_TEST_NO_BACKEND: "1",
+      },
+      stdin: new Blob([JSON.stringify(payload)]),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    expect(code, stderr).toBe(0)
+    expect(stderr.trim()).toBe(`POST /dispatch ${canonical} ${native} claude`)
+    expect(JSON.parse(stdout.trim())).toEqual(reply)
   })
 })
