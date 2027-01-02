@@ -1,4 +1,3 @@
-import { basename, isAbsolute, normalize } from "node:path"
 import { fileURLToPath } from "node:url"
 import { verifiedSigningFingerprint } from "./git-signing.ts"
 import {
@@ -9,7 +8,6 @@ import {
   runIdentityCommand,
   updateRepositoryGitConfig,
 } from "./github-identity.ts"
-import { identicalFiles } from "./utils/identical-files.ts"
 import { quotePosixShellArg, tokenizeShellSegment } from "./utils/shell-patterns.ts"
 
 const HOOK_NAME = "swiz-offline-signatures"
@@ -105,17 +103,10 @@ async function matchesVerifierCommand(command: string, signal?: AbortSignal): Pr
   // Rebuild the entire command so only Bun's absolute path can vary. Even bunx
   // can have the same bytes as Bun but behave differently based on argv[0].
   const [bun] = tokenizeShellSegment(command)
-  if (
-    !bun ||
-    !isAbsolute(bun) ||
-    normalize(bun) !== bun ||
-    !["bun", "bun.exe"].includes(basename(bun)) ||
-    command !== verifierCommand(bun) ||
-    !Bun.which(bun)
-  )
-    return false
+  if (!bun || command !== verifierCommand(bun)) return false
   try {
-    return await identicalFiles(process.execPath, bun, signal)
+    const { identicalBunExecutables } = await import("./commands/daemon/bun-comparison.ts")
+    return await identicalBunExecutables(process.execPath, bun, signal)
   } catch {
     signal?.throwIfAborted()
     return false

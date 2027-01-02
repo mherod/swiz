@@ -16,6 +16,11 @@ export function swizBoomerangRoot(uid: number): string {
   return `${PUBLIC_TMP_ROOT}/swiz-boomerang-${uid}`
 }
 
+/** launchd and the CLI may use different TMPDIRs. The directory must be owner-only. */
+export function swizBunComparisonRoot(uid: number): string {
+  return `${PUBLIC_TMP_ROOT}/swiz-bun-comparisons-${uid}`
+}
+
 export function swizDispatchLogPath(): string {
   return `${TMP_ROOT}/swiz-dispatch.log`
 }

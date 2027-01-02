@@ -13,6 +13,7 @@ import { GhCallLimitReached } from "../../gh-call-window.ts"
 import { isGithubIncidentError } from "../../github-incident.ts"
 import { GithubNetworkError } from "../../github-network.ts"
 import { getIssueStoreReader } from "../../issue-store.ts"
+import { BUN_COMPARISON_ROUTE, handleBunComparison } from "./bun-comparison.ts"
 import type { CiWatchRegistry } from "./ci-watch-registry.ts"
 import { readProjectRequestCwd, registerProjectAndTouch } from "./route-helpers.ts"
 import {
@@ -213,6 +214,7 @@ const CACHE_ROUTE_TABLE: Record<string, CacheRouteHandler> = {
   "/hooks/cooldown": handleCooldownCheck,
   "/hooks/cooldown/mark": handleCooldownMark,
   "/git/state": handleGitState,
+  [BUN_COMPARISON_ROUTE]: (req) => handleBunComparison(req),
   "/sessions/last-user-message": handleLastUserMessage,
   "/session-edits/list": handleSessionEditsList,
 }
